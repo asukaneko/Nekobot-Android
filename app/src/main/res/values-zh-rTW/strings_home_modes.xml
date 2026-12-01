@@ -57,6 +57,7 @@
     <string name="home_agent_console_next">發送後進入會話頁</string>
     <string name="home_agent_placeholder">交代目標，或直接提問…</string>
     <string name="home_agent_send">發送</string>
+    <string name="home_agent_attach">新增附件</string>
     <string name="home_agent_drawer_title">會話與模式</string>
     <string name="home_agent_drawer_home">返回主頁</string>
     <string name="home_agent_drawer_modes">切換模式</string>

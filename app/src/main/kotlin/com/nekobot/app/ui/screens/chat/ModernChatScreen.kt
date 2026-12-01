@@ -4,7 +4,6 @@ import androidx.compose.ui.platform.LocalResources
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -449,7 +448,12 @@ private enum class ModernComposerAction {
     STOP
 }
 
-private sealed interface ChatCommandCandidate {
+/**
+ * 斜杠命令补全候选：原生/插件命令，以及 `/skill` 的 Skill 候选。
+ *
+ * 与「新建 Agent 会话」欢迎页共用，因此是 internal 而不是 private。
+ */
+internal sealed interface ChatCommandCandidate {
     val key: String
     val insertion: String
 
@@ -514,11 +518,11 @@ private fun parseWorkspaceMentionFiles(element: JsonElement): List<WorkspaceFile
     }
 }
 
-private fun buildChatCommandCandidates(
+internal fun buildChatCommandCandidates(
     input: String,
     skills: List<Skill>,
     skillsEnabled: Boolean,
-    context: android.content.Context
+    context: android.content.Context? = null
 ): List<ChatCommandCandidate> {
     val value = input.trimStart()
     if (!value.startsWith('/') || '\n' in value) return emptyList()
@@ -654,7 +658,7 @@ private fun QueuedMessagesBar(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun CommandSuggestionPanel(
+internal fun CommandSuggestionPanel(
     candidates: List<ChatCommandCandidate>,
     showAllCommands: Boolean,
     onPick: (ChatCommandCandidate) -> Unit
@@ -1277,13 +1281,13 @@ private fun ModernChatComposer(
             try {
                 val staged = withContext(Dispatchers.IO) {
                     uris.mapNotNull { uri ->
-                        val payload = modernReadUriFile(context, uri)
+                        val payload = chatReadUriFile(context, uri)
                         if (payload == null) {
                             failedCount++
                             return@mapNotNull null
                         }
                         val (name, bytes) = payload
-                        PendingAttachmentStore.stage(context, sessionId, name, modernGuessMime(name), bytes)
+                        PendingAttachmentStore.stage(context, sessionId, name, chatGuessAttachmentMime(name), bytes)
                             ?: run {
                                 failedCount++
                                 null
@@ -1310,7 +1314,7 @@ private fun ModernChatComposer(
             try {
                 uris.forEach { uri ->
                     try {
-                        val payload = withContext(Dispatchers.IO) { modernReadUriFile(context, uri) }
+                        val payload = withContext(Dispatchers.IO) { chatReadUriFile(context, uri) }
                         if (payload == null) {
                             failedCount++
                             return@forEach
@@ -1319,7 +1323,7 @@ private fun ModernChatComposer(
                         val part = MultipartBody.Part.createFormData(
                             "file",
                             name,
-                            bytes.toRequestBody(modernGuessMime(name).toMediaTypeOrNull())
+                            bytes.toRequestBody(chatGuessAttachmentMime(name).toMediaTypeOrNull())
                         )
                         when (ServiceContainer.unified.uploadWorkspaceFile(sessionId, part)) {
                             is Resource.Success -> uploadedCount++
@@ -1341,69 +1345,20 @@ private fun ModernChatComposer(
     }
 
     // 发送前把候选附件真正上传到工作区；任一个失败则返回 null（保留候选附件，输入内容不丢）
+    // 上传细节与「新建 Agent 会话」页共用同一实现（见 ChatAttachmentSupport.kt）
     suspend fun uploadPendingAttachments(source: List<Map<String, Any>>): List<Map<String, Any>>? {
         if (source.isEmpty()) return emptyList()
-        val uploaded = mutableListOf<Map<String, Any>>()
-        var failedCount = 0
-        for (attachment in source) {
-            val name = attachment["name"] as? String ?: continue
-            val path = attachment["path"] as? String
-            val file = path?.let { java.io.File(it) }?.takeIf { it.isFile }
-            if (file == null) {
-                failedCount++
-                continue
-            }
-            try {
-                val mime = attachment["type"] as? String ?: modernGuessMime(name)
-                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                val part = MultipartBody.Part.createFormData(
-                    "file",
-                    name,
-                    bytes.toRequestBody(mime.toMediaTypeOrNull())
-                )
-                when (val result = ServiceContainer.unified.uploadWorkspaceFile(sessionId, part)) {
-                    is Resource.Success -> {
-                        val baseAttachment = buildWorkspaceChatAttachment(
-                            uploadResult = result.data,
-                            sessionId = sessionId,
-                            originalName = name,
-                            fallbackMime = mime
-                        )
-                        val uploadedName = baseAttachment["name"]?.toString() ?: name
-                        val uploadedMime = baseAttachment["type"]?.toString() ?: mime
-                        // 本地模式记录工作区绝对路径，供文件卡片与附件解析使用
-                        val localFile = if (ServiceContainer.prefs.isLocalMode) {
-                            resolveLocalWorkspaceFile(context, sessionId, uploadedName)
-                        } else {
-                            null
-                        }
-                        uploaded += buildWorkspaceChatAttachment(
-                            uploadResult = result.data,
-                            sessionId = sessionId,
-                            originalName = uploadedName,
-                            fallbackMime = uploadedMime,
-                            localPath = localFile?.absolutePath
-                        )
-                    }
-                    is Resource.Error -> failedCount++
-                    Resource.Loading -> Unit
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                failedCount++
-            }
-        }
-        if (failedCount > 0) {
-            toast(context.getString(R.string.chat_attachments_failed, failedCount))
+        val result = uploadStagedChatAttachments(context, sessionId, source)
+        if (!result.allUploaded) {
+            toast(context.getString(R.string.chat_attachments_failed, result.failedCount))
             return null
         }
-        return uploaded
+        return result.attachments
     }
 
     // 图片：系统照片选择器，可一次多选
     val pickImages = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_BATCH_ATTACHMENT_PICK)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_CHAT_ATTACHMENT_PICK)
     ) { uris ->
         val mode = filePickMode ?: "send"
         filePickMode = null
@@ -1466,7 +1421,7 @@ private fun ModernChatComposer(
                     if (!file.isFile) {
                         return@mapNotNull null
                     }
-                    val mime = attachment.mimeType.ifBlank { modernGuessMime(attachment.name) }
+                    val mime = attachment.mimeType.ifBlank { chatGuessAttachmentMime(attachment.name) }
                     PendingAttachmentStore
                         .stageFromFile(context, sessionId, file, attachment.name, mime)
                         ?.also { runCatching { file.delete() } }
@@ -4373,37 +4328,6 @@ internal fun estimateModernChatDraftTokens(text: String): Int {
     val chineseCount = text.count { it.code in 0x4E00..0x9FFF }
     val otherCount = text.length - chineseCount
     return (chineseCount + otherCount / 4).coerceAtLeast(1)
-}
-
-/** 单次批量上传的附件数量上限（图片/文件选择器） */
-private const val MAX_BATCH_ATTACHMENT_PICK = 20
-
-private fun modernReadUriFile(
-    context: android.content.Context,
-    uri: android.net.Uri
-): Pair<String, ByteArray>? = runCatching {
-    val name = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else uri.lastPathSegment
-    } ?: uri.lastPathSegment ?: "file"
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-    name to bytes
-}.getOrNull()
-
-private fun modernGuessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-    "txt" -> "text/plain"
-    "json" -> "application/json"
-    "xml" -> "application/xml"
-    "html", "htm" -> "text/html"
-    "pdf" -> "application/pdf"
-    "jpg", "jpeg" -> "image/jpeg"
-    "png" -> "image/png"
-    "gif" -> "image/gif"
-    "webp" -> "image/webp"
-    "mp4" -> "video/mp4"
-    "mp3" -> "audio/mpeg"
-    "m4a" -> "audio/mp4"
-    else -> "application/octet-stream"
 }
 
 private fun modernFormatDuration(seconds: Int): String =

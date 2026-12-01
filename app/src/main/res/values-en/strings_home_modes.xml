@@ -57,6 +57,7 @@
     <string name="home_agent_console_next">Sending opens the chat</string>
     <string name="home_agent_placeholder">Give a goal or ask a question…</string>
     <string name="home_agent_send">Send</string>
+    <string name="home_agent_attach">Add attachment</string>
     <string name="home_agent_drawer_title">Sessions and modes</string>
     <string name="home_agent_drawer_home">Back to home</string>
     <string name="home_agent_drawer_modes">Switch mode</string>

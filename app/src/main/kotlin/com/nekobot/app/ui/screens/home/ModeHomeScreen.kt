@@ -3,6 +3,7 @@ package com.nekobot.app.ui.screens.home
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -30,6 +31,7 @@ fun ModeHomeScreen(
         return
     }
     val viewModel: ModeHomeViewModel = viewModel()
+    val context = LocalContext.current
     val rows by viewModel.rows.collectAsStateWithLifecycle()
     val characters by viewModel.characters.collectAsStateWithLifecycle()
     val creating by viewModel.creating.collectAsStateWithLifecycle()
@@ -49,7 +51,9 @@ fun ModeHomeScreen(
             onChatCreated = onOpenNewChat,
             onOpenSessions = { onOpenSessions(HomeMode.AGENT) },
             onSwitchMode = onSwitchMode,
-            onCreateSession = { text, onReady -> viewModel.createAgentSession(text, onReady) }
+            onCreateSession = { text, attachments, onReady ->
+                viewModel.createAgentSession(context, text, attachments, onReady)
+            }
         )
 
         HomeMode.CHARACTER -> CharacterModeScreen(

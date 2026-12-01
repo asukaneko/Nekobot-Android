@@ -57,6 +57,7 @@
     <string name="home_agent_console_next">보내면 대화 화면으로 이동</string>
     <string name="home_agent_placeholder">목표를 말하거나 질문하기…</string>
     <string name="home_agent_send">보내기</string>
+    <string name="home_agent_attach">첨부 추가</string>
     <string name="home_agent_drawer_title">세션과 모드</string>
     <string name="home_agent_drawer_home">홈으로</string>
     <string name="home_agent_drawer_modes">모드 전환</string>

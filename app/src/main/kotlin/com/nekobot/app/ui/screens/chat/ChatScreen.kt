@@ -832,7 +832,8 @@ fun ChatScreen(
     LaunchedEffect(sessionId, initialDataReady) {
         if (!initialDataReady) return@LaunchedEffect
         val pending = ChatPendingPrompt.take(sessionId) ?: return@LaunchedEffect
-        viewModel.sendMessage(pending, allowDelay = false)
+        // 欢迎页可以带附件进来：附件此时已上传到本会话工作区，直接随第一句话发送
+        viewModel.sendMessage(pending.text, attachments = pending.attachments, allowDelay = false)
     }
     // 角色卡立绘/头像变更后刷新当前会话，使顶栏头像和消息头像跟随更新
     LaunchedEffect(Unit) {

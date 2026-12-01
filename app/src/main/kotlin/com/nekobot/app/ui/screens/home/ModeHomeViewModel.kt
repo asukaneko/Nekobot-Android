@@ -9,7 +9,9 @@ import com.nekobot.app.data.model.Session
 import com.nekobot.app.data.repository.Resource
 import com.nekobot.app.ui.BaseViewModel
 import com.nekobot.app.ui.components.resolveAvatarUrl
+import com.nekobot.app.ui.screens.chat.ChatAttachmentUploadResult
 import com.nekobot.app.ui.screens.chat.ChatPendingPrompt
+import com.nekobot.app.ui.screens.chat.uploadStagedChatAttachments
 import com.nekobot.app.ui.screens.sessions.SessionListRow
 import com.nekobot.app.ui.screens.sessions.buildSessionListRows
 import kotlinx.coroutines.Dispatchers
@@ -67,10 +69,18 @@ class ModeHomeViewModel : BaseViewModel() {
      * 创建 Agent 会话，并把用户输入的第一句话交给会话页发送。
      *
      * 欢迎页本身不建会话：只有点了发送才走到这里。
+     * 欢迎页选好的文件先上传到新会话的工作区，再随这句话一起交给会话页，
+     * 因此 [onReady] 会带回上传失败的附件数量（0 表示全部成功）。
      */
-    fun createAgentSession(firstText: String, onReady: (String) -> Unit) {
+    fun createAgentSession(
+        context: android.content.Context,
+        firstText: String,
+        attachments: List<Map<String, Any>>,
+        onReady: (sessionId: String, failedAttachments: Int) -> Unit
+    ) {
         if (_creating.value) return
         _creating.value = true
+        val appContext = context.applicationContext
         viewModelScope.launch {
             try {
                 val request = CreateSessionRequest(
@@ -89,8 +99,14 @@ class ModeHomeViewModel : BaseViewModel() {
                             showError(string(R.string.common_unknown_error))
                             return@launch
                         }
-                        ChatPendingPrompt.put(sessionId, firstText)
-                        onReady(sessionId)
+                        // 附件必须挂在真实会话下：会话创建后再上传，失败的部分仍可继续发送文字
+                        val upload = if (attachments.isEmpty()) {
+                            ChatAttachmentUploadResult(emptyList(), 0)
+                        } else {
+                            uploadStagedChatAttachments(appContext, sessionId, attachments)
+                        }
+                        ChatPendingPrompt.put(sessionId, firstText, upload.attachments)
+                        onReady(sessionId, upload.failedCount)
                     }
                     is Resource.Error -> showError(result.message)
                     is Resource.Loading -> Unit
