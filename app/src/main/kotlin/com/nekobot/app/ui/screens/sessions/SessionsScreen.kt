@@ -1935,7 +1935,8 @@ internal fun SessionItem(
 
     // 等待用户处理的状态占用「最后一条消息」的位置：直接说清在等什么，
     // 比只在头像上亮一个小圆点更容易在列表里被发现。
-    val subtitleText = attention?.text ?: row.lastMessage ?: noMessageText
+    // 普通角色会话的标题是会话名，第二行用「角色名 · 摘要」补回角色信息。
+    val subtitleText = attention?.text ?: row.subtitleWithCharacter(row.lastMessage ?: noMessageText)
 
     Surface(
         modifier = Modifier
@@ -1995,7 +1996,7 @@ internal fun SessionItem(
                                 modifier = Modifier.fillMaxSize()
                             )
                             row.modeLabel == SessionModeLabel.COMPANION -> Text(
-                                text = row.listTitle
+                                text = (row.characterLabel ?: row.listTitle)
                                     .takeIf(String::isNotBlank)
                                     ?.let { it.substring(0, it.offsetByCodePoints(0, 1)) }
                                     ?: textResources.getString(R.string.single_role_c),

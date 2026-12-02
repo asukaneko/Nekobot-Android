@@ -806,7 +806,8 @@ private fun PinnedRoleSheet(
                 items(sessions, key = { it.key }) { row ->
                     val id = row.id.orEmpty()
                     NekoChoiceRow(
-                        title = row.name.ifBlank { row.listTitle },
+                        // 列表标题已经是会话名（改过名也一致），这里直接用即可
+                        title = row.listTitle,
                         // 同一角色的会话名常常相同，带上日期才好区分
                         subtitle = listOfNotNull(
                             row.listDate,
@@ -817,7 +818,7 @@ private fun PinnedRoleSheet(
                             BannerAvatar(
                                 portraitUrl = row.portraitUrl,
                                 modeLabel = row.modeLabel,
-                                fallbackText = row.listTitle,
+                                fallbackText = row.characterLabel ?: row.listTitle,
                                 isGroupSession = row.isGroupSession,
                                 size = 38.dp,
                                 characterId = row.characterId

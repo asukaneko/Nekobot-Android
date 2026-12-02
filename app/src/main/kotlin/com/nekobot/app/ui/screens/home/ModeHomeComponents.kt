@@ -60,7 +60,7 @@ internal fun ModeSessionRow(
     ) {
         ModeSessionAvatar(
             url = row.portraitUrl,
-            fallback = row.listTitle,
+            fallback = row.characterLabel ?: row.listTitle,
             tint = tint,
             size = 42.dp
         )
@@ -75,7 +75,7 @@ internal fun ModeSessionRow(
             )
             Spacer(Modifier.height(3.dp))
             Text(
-                text = row.lastMessage ?: stringResource(R.string.sessions_no_message),
+                text = row.subtitleWithCharacter(row.lastMessage ?: stringResource(R.string.sessions_no_message)),
                 style = nekoRowSubtitleStyle(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

@@ -146,7 +146,7 @@ class SessionListPresentationTest {
     }
 
     @Test
-    fun listTitle_usesPeopleForRolesAndTasksForAgentEvenWithInheritedCharacter() {
+    fun listTitle_usesSessionNameForCharacterSessionsAndRoleNameForCompanion() {
         val characters = listOf(CharacterPreset(id = "lin", name = "林小满"))
         val rows = buildSessionListRows(listOf(
             Session(id = "role", name = "手帐记录", characterId = "lin", messageCount = 918),
@@ -154,13 +154,62 @@ class SessionListPresentationTest {
             Session(id = "agent", name = "九月日报整理", characterId = "lin", sessionMode = "agent", inheritCharacter = true),
             Session(id = "fallback", name = "无绑定角色")
         ), characters)
-        assertEquals("林小满", rows[0].listTitle)
+        // 角色会话是一个「对话」：标题用会话名，同一角色的多段剧情才能区分开
+        assertEquals("手帐记录", rows[0].listTitle)
+        // 单角色窗口就是这个角色本人：标题保持角色名
         assertEquals("林小满", rows[1].listTitle)
         assertEquals("九月日报整理", rows[2].listTitle)
         assertEquals("无绑定角色", rows[3].listTitle)
         // Presentation does not replace the stored title or drop the message total.
         assertEquals("手帐记录", rows[0].name)
         assertEquals(918, rows[0].messageCount)
+    }
+
+    @Test
+    fun subtitleKeepsCharacterNameWhenTitleIsTheSessionName() {
+        val characters = listOf(CharacterPreset(id = "lin", name = "林小满"))
+        val row = buildSessionListRows(
+            listOf(Session(id = "role", name = "手帐记录", characterId = "lin")),
+            characters
+        ).single()
+        assertEquals("林小满 · 她合上手帐。", row.subtitleWithCharacter("她合上手帐。"))
+
+        // 还没有会话名的角色会话：退回角色名，第二行不再重复角色名
+        val unnamed = buildSessionListRows(
+            listOf(Session(id = "unnamed", characterId = "lin", lastMessage = "雪停了。")),
+            characters
+        ).single()
+        assertEquals("林小满", unnamed.listTitle)
+        assertEquals("雪停了。", unnamed.subtitleWithCharacter("雪停了。"))
+
+        val companion = buildSessionListRows(
+            listOf(Session(id = "one", name = "唯一会话", characterId = "lin", sessionMode = "agent", companionMode = true)),
+            characters
+        ).single()
+        assertEquals("角色名与标题相同时不重复", "她合上手帐。", companion.subtitleWithCharacter("她合上手帐。"))    }
+
+    @Test
+    fun previewFlattensLeadingLineBreaksAndMarkdownSoTheRowIsReadable() {
+        // 模型回复常以换行开头：单行标题会只剩省略号，看起来像没有内容
+        assertEquals("她合上手帐。", sessionMessagePreview("\n\n  她合上手帐。\n"))
+        assertEquals("今天下雨了", sessionMessagePreview("![截图](https://example.com/a.png)\n今天下雨了"))
+        assertEquals("示例链接 你好", sessionMessagePreview("[示例链接](https://example.com/doc) 你好"))
+        assertEquals("第一段 第二段", sessionMessagePreview("第一段\n\n\n第二段"))
+    }
+
+    @Test
+    fun previewReturnsNullWhenNothingReadableIsLeft() {
+        assertNull(sessionMessagePreview(null))
+        assertNull(sessionMessagePreview("   \n  "))
+        assertNull(sessionMessagePreview("![](https://example.com/only-image.png)"))
+    }
+
+    @Test
+    fun previewIsBoundedWithoutKeepingTrailingSpaces() {
+        val preview = sessionMessagePreview("字".repeat(400))
+        assertEquals(161, preview!!.length)
+        assertTrue(preview.endsWith("…"))
+        assertEquals("短句", sessionMessagePreview("短句", maxChars = 8))
     }
 
     @Test
@@ -175,7 +224,7 @@ class SessionListPresentationTest {
         ), listOf(character))
         assertEquals("午后读书会", rows[0].listTitle)
         assertEquals("新的自动标题", rows[0].name)
-        assertEquals("林小满", rows[1].listTitle)
+        assertEquals("旧的自动标题", rows[1].listTitle)
         assertEquals("小满的聊天", rows[2].listTitle)
         assertEquals("整理报告", rows[3].listTitle)
         assertEquals("林小满", rows[0].characterLabel)

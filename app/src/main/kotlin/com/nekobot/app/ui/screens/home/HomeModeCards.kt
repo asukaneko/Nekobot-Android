@@ -43,8 +43,9 @@ fun homeModeCards(
         ?: characterRow?.characterId
     val coverCharacterName = latestCharacter?.displayName
         ?: coverCharacter?.displayName
+        ?: characterRow?.characterLabel
         ?: characterRow?.listTitle
-    val coverInitial = (characterRow?.listTitle ?: coverCharacter?.displayName)
+    val coverInitial = (characterRow?.characterLabel ?: coverCharacter?.displayName)
         ?.takeIf { it.isNotBlank() }
         ?.let { it.substring(0, it.offsetByCodePoints(0, 1)) }
 
@@ -53,7 +54,9 @@ fun homeModeCards(
             mode = HomeMode.CHARACTER,
             order = 1,
             badge = stringResource(R.string.home_mode_card_character),
-            title = characterRow?.listTitle ?: stringResource(R.string.home_mode_card_character_empty),
+            // 模式卡代表「角色」这一整类：标题用最近会话的角色名，不是会话名
+            title = characterRow?.characterLabel ?: characterRow?.listTitle
+                ?: stringResource(R.string.home_mode_card_character_empty),
             subtitle = characterRow?.lastMessage ?: stringResource(R.string.home_mode_card_character_hint),
             meta = characterRow?.listDate.orEmpty(),
             action = listAction,

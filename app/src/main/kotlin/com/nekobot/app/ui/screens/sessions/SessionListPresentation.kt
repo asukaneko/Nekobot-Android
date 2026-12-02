@@ -51,13 +51,35 @@ data class SessionListRow(
     /** 单角色会话头像兜底地址（列表无立绘时使用）。 */
     val avatarFallbackUrl: String? = null
 ) {
-    /** Tool chats are tasks; companion and character chats are people. */
-    val listTitle: String get() = com.nekobot.app.data.model.sessionTitle(listTitleOverride, when (modeLabel) {
-        SessionModeLabel.CHARACTER, SessionModeLabel.COMPANION -> characterLabel?.takeIf(String::isNotBlank) ?: displayName
-        SessionModeLabel.AGENT, SessionModeLabel.GROUP -> displayName
-    })
+    /**
+     * 列表标题：普通角色会话用会话名，同一角色的多段剧情才能靠标题区分；
+     * 单角色窗口与角色本身一一对应，标题仍是角色名；Agent / 群聊仍是会话名。
+     * 手动改过的标题始终优先。
+     */
+    val listTitle: String
+        get() {
+            // 改过名的会话在任何模式下都用改名后的标题（与聊天顶栏、详情页一致）
+            val custom = com.nekobot.app.data.model.sessionTitle(listTitleOverride, "")
+            if (custom.isNotEmpty()) return custom
+            val characterName = characterLabel?.takeIf(String::isNotBlank)
+            return when (modeLabel) {
+                SessionModeLabel.COMPANION -> characterName ?: displayName
+                // 还没有会话名的角色会话退回角色名，比「未命名会话」好认
+                SessionModeLabel.CHARACTER -> if (name.isNotBlank()) displayName else characterName ?: displayName
+                SessionModeLabel.AGENT, SessionModeLabel.GROUP -> displayName
+            }
+        }
     val listDate: String? get() = updatedAt?.let {
         if (it.length == 10 && it[4] == '-' && it[7] == '-') it.substring(5) else it
+    }
+
+    /**
+     * 列表第二行：标题已改成会话名时，用「角色名 · 最新消息」补回角色信息。
+     * 角色名与标题相同（单角色窗口）时不重复显示。
+     */
+    fun subtitleWithCharacter(preview: String): String {
+        val label = characterLabel?.takeIf { it.isNotBlank() && it != listTitle } ?: return preview
+        return "$label · $preview"
     }
 }
 
@@ -71,6 +93,41 @@ data class SessionAttentionStatus(
     val kind: AgentAttentionKind,
     val text: String
 )
+
+/** 列表预览上限：只用于一行摘要，再长也会被 UI 省略。 */
+private const val SESSION_PREVIEW_MAX_CHARS = 160
+
+/** Markdown 图片：图片地址对摘要没有意义，整段去掉。 */
+private val PREVIEW_IMAGE_MARKDOWN = Regex("!\\[[^\\]]*]\\([^)]*\\)")
+
+/** Markdown 链接：保留可读文字，去掉地址。 */
+private val PREVIEW_LINK_MARKDOWN = Regex("\\[([^\\]]*)]\\([^)]*\\)")
+
+/** 空白（含全角空格与换行）：摘要压成单行。 */
+private val PREVIEW_WHITESPACE = Regex("[\\s\u3000]+")
+
+/**
+ * 会话列表里的一行“最新消息摘要”。
+ *
+ * 消息正文是原始 Markdown，且模型经常以换行开头；直接交给单行 Text，
+ * 首行是空行时只会渲染出一个省略号，看起来像完全没有内容。
+ * 这里统一去掉 Markdown 图片 / 链接地址，把换行与连续空白压成单行，
+ * 清理后为空（例如只有一张图片）时返回 null，由调用方显示占位文案。
+ */
+internal fun sessionMessagePreview(
+    raw: String?,
+    maxChars: Int = SESSION_PREVIEW_MAX_CHARS
+): String? {
+    val text = raw?.takeIf(String::isNotBlank) ?: return null
+    val cleaned = text
+        .replace(PREVIEW_IMAGE_MARKDOWN, " ")
+        .replace(PREVIEW_LINK_MARKDOWN) { it.groupValues[1] }
+        .replace(PREVIEW_WHITESPACE, " ")
+        .trim()
+    if (cleaned.isEmpty()) return null
+    if (cleaned.length <= maxChars) return cleaned
+    return cleaned.take(maxChars).trimEnd() + "…"
+}
 
 /**
  * 列表只展示日期部分，避免完整 ISO 时间戳挤占会话标题和消息预览的空间。
@@ -224,7 +281,7 @@ fun buildSessionListRows(
                 com.nekobot.app.data.model.characterAvatarPath(null, fallbackCharacter?.portrait ?: session.portrait)?.let(portraitUrlResolver) else null,
             characterLabel = characterLabel,
             updatedAt = formatSessionListDate(session.updatedAt),
-            lastMessage = session.lastMessage?.takeIf { it.isNotBlank() },
+            lastMessage = sessionMessagePreview(session.lastMessage),
             messageCount = session.messageCount,
             tags = session.tags.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
             pinned = session.pinned == true,
