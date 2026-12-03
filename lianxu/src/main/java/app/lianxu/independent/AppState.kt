@@ -81,12 +81,6 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         catch(e:CancellationException){throw e}catch(_:Exception){error="保存视频方式失败，请重试。";done(false)}
     }}
     internal fun companionRead(role:String,id:Long,stillVisible:()->Boolean){viewModelScope.launch{companion.markRead(role,id){page=="chat"&&activeId==role&&stillVisible()};companionReceipts=companion.receipts();companionNotifications.reconcile()}}
-    internal fun sourceControl(messageId:Long,forget:Boolean){val role=activeId;viewModelScope.launch{
-        val id=companion.sourceOfMessage(role,messageId)?:return@launch
-        runner.cancel(role,"source_control")
-        if(forget)companion.forget(role,id)else companion.stopReminder(role,id)
-        settleCompanion();reload()
-    }}
     internal var chatHostLifecycle: androidx.lifecycle.Lifecycle? = null
     internal fun isReadingChat(role: String) = page == "chat" && activeId == role &&
         chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) == true

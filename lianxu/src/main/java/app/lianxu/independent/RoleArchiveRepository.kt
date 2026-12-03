@@ -62,7 +62,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         val id=target?:UUID.randomUUID().toString()
         if(target!=null&&archive.scope=="records")clearRecords(db,id)
         // Old job snapshots must never commit into newly imported character settings.
-        if(target!=null)clearJobs(db,id)
+        if(target!=null && archive.scope=="role")clearJobs(db,id)
         val friend=root["character"].asJsonObject.deepCopy().apply{addProperty("id",id)}
         if(target==null)db.insertOrThrow("friends",null,values(friend)) else db.update("friends",values(friend),"id=?",arrayOf(id))
         checkpoint()
@@ -84,6 +84,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         checkpoint();check(lease.commit{true}){"导入已取消"};id
     }
     private fun clearJobs(db:SQLiteDatabase,id:String){
+        db.delete("preferences", "key IN (SELECT 'memory-dropped:' || id FROM memory_batches WHERE friend_id=?)", arrayOf(id))
         listOf("memory_operations","memory_batch_reviews").forEach{db.delete(it,"batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)",arrayOf(id))}
         db.delete("memory_batches","friend_id=?",arrayOf(id))
     }
@@ -93,10 +94,12 @@ internal class RoleArchiveRepository(private val store:Store) {
         val transientKeys=db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext()){val key=c.getString(0)
             if(key==ReplyAccountingQueue.batchKey(id)||turns.any{key=="memory-recall-usage:$it"||key.startsWith("memory-tools:$it:")||key==ChatReplyQuote.PREFIX+it||key==OrderedChatReply.PREFIX+it||key==ChatToolJournal.key(it)||key==ChatLedger.errorKey(it)||key==ChatLedger.errorMetaKey(it)||key==ReplyAccountingQueue.key(it)||key==ReplyAccountingQueue.readsKey(it)})add(key)}}}
         transientKeys.forEach{db.delete("preferences","key=?",arrayOf(it))}
+        db.delete("preferences", "key IN (SELECT ? || id FROM companion_opportunities WHERE role=?)",
+            arrayOf(ContactFailures.ERROR_PREFIX, id))
         listOf("companion_action_learning","companion_receipts","companion_opportunities","companion_uses","companion_blocks","companion_sources","companion_vectors","companion_state").forEach{db.delete(it,"role=?",arrayOf(id))}
         db.delete("relationship_snapshots","role=?",arrayOf(id))
         db.delete("memory_recall_state","friend_id=?",arrayOf(id))
-        listOf(RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
+        listOf(LearningControls.key(id),RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
         // No old message IDs: a baseline at epoch zero preserves the effective personality for all imported records.
         RelationStorage.write(db,id,RelationHistory(changes=listOf(RelationChange(0,view.parameters,view.parameters,view.label))))
         clearJobs(db,id)

@@ -317,12 +317,6 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
             }
         }}
     }
-    suspend fun stopReminder(role:String,id:Long)=repo.tx{db->
-        db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND source_id=? AND state IN('queued','running','send')",arrayOf<Any>(role,id))
-    }
-    suspend fun sourceOfMessage(role:String,id:Long):Long?=repo.read{db->
-        db.rawQuery("SELECT user_message_id FROM chat_turns WHERE friend_id=? AND (user_message_id=? OR assistant_message_id=?) UNION ALL SELECT COALESCE(o.source_id,r.message_id) FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id WHERE r.role=? AND r.message_id=? LIMIT 1",arrayOf(role,id.toString(),id.toString(),role,id.toString())).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
-    }
     suspend fun recall(role:String,terms:List<String>,limit:Int)=repo.read { db ->
         experiences(db,role)
             .map { entry -> entry to (terms.maxOfOrNull { MemoryRecall.relevance(it,entry.text) } ?: 0.0) }

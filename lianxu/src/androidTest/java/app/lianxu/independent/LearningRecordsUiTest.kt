@@ -162,7 +162,9 @@ class LearningRecordsUiTest {
         ui.waitUntil(8000){ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isEmpty()}
         ui.onNodeWithTag("inner-tab-0").assertIsSelected()
         ui.onNodeWithTag("mood-hero").assertIsDisplayed()
-        shot("04-mood-hero")
+        if (InstrumentationRegistry.getArguments().getString("captureMoodHero") == "true") {
+            shot("04-mood-hero")
+        }
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("role-processing-open").assertExists()
         assertEquals(0,calls.get())

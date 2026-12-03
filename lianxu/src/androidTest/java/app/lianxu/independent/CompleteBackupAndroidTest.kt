@@ -108,12 +108,9 @@ class CompleteBackupAndroidTest {
         deleteMessage(replyId)
         assertEquals(1, core.contactPace("a", now).streak)
         val ledger=ChatLedger(f.store)
-        val source=requireNotNull(core.sourceOfMessage("a",sent))
-        assertEquals(sent,source)
-        core.stopReminder("a",source)
         assertTrue(core.contactHistory("a").any { it.id==sent })
         assertTrue(ledger.completedMessages("a").any { it.id==sent })
-        core.forget("a",source)
+        core.forget("a",sent)
         assertFalse(core.contactHistory("a").any { it.id==sent })
         assertFalse(ledger.completedMessages("a").any { it.id==sent })
         assertTrue(f.store.messages().any { it.id==sent && it.text==text })
@@ -142,6 +139,93 @@ class CompleteBackupAndroidTest {
         }
         assertEquals(2, calls)
     }
+    @Test fun modelStopRemindingCancelsTheOpportunityButPreservesTheSource() = runBlocking {
+        val source = turn(body = "明天再问我读书的事").user
+        val core = CompanionRepository(f.store)
+        val ledger = ChatLedger(f.store)
+        val request = "不用再提醒我读书了"
+        val turn = ledger.begin("a", request, "service")
+        val snapshot = core.snapshot("a")
+        f.repo.tx { db ->
+            db.execSQL("""INSERT INTO companion_opportunities(id,role,source_id,revision,epoch,policy_version,not_before,expires_at,reason,state)
+                VALUES('reminder','a',?,1,0,0,0,1,'fixture','queued')""", arrayOf(source.id))
+        }
+        val args = JSONObject().put("authorization", "current_direct_request").put("action", "stop_reminding")
+            .put("quote", request).put("targets", org.json.JSONArray().put(source.id))
+        val proposal = JointControl.parse(args, request, core.clock(), snapshot.sources.map { it.turnId }.toSet(), null)
+        assertTrue(core.queued().any { it.id == "reminder" })
+        assertTrue(core.accept(turn, proposal, snapshot) { true })
+        assertFalse(core.queued().any { it.id == "reminder" })
+        assertTrue(ledger.completedMessages("a").any { it.id == source.id })
+    }
+
+    private suspend fun seedArchivePreferences(role: String) {
+        f.store.setPreference(LearningControls.key(role), """{"habit":{"pinned":true}}""")
+        f.repo.tx { db ->
+            db.execSQL("INSERT INTO memory_batches(id,friend_id,json,state) VALUES(?,?,'{}','COMMITTED')",
+                arrayOf("batch-$role", role))
+            db.execSQL("""INSERT INTO companion_opportunities(id,role,revision,epoch,policy_version,not_before,expires_at,reason,state)
+                VALUES(?,?,1,0,0,0,1,'fixture','cancelled')""", arrayOf("opportunity-$role", role))
+        }
+        f.store.setPreference("memory-dropped:batch-$role", "dropped-$role")
+        f.store.setPreference(ContactFailures.errorKey("opportunity-$role"), "error-$role")
+    }
+
+    private suspend fun assertArchivePreferences(role: String, present: Boolean) {
+        val expected = mapOf(
+            LearningControls.key(role) to """{"habit":{"pinned":true}}""",
+            "memory-dropped:batch-$role" to "dropped-$role",
+            ContactFailures.errorKey("opportunity-$role") to "error-$role"
+        )
+        for ((key, value) in expected) {
+            assertEquals(key, if (present) value else "absent", f.store.preference(key, "absent"))
+        }
+    }
+
+    private suspend fun previewOverwrite(records: Boolean): Pair<RoleArchiveRepository, RoleArchiveRepository.Preview> {
+        val archive = RoleArchiveRepository(f.store)
+        val pack = RoleArchive.validate(archive.export("b", records).toString().toByteArray())
+        return archive to archive.preview(pack, "a")
+    }
+
+    @Test fun recordsOverwriteClearsOnlyTheTargetsOwnedPreferences() = runBlocking {
+        seedArchivePreferences("a")
+        seedArchivePreferences("b")
+        val (archive, preview) = previewOverwrite(records = true)
+        archive.commit(preview, confirmOverwrite = true)
+        assertArchivePreferences("a", present = false)
+        assertArchivePreferences("b", present = true)
+        assertEquals(f.store.messagesFor("b").map { it.text }, f.store.messagesFor("a").map { it.text })
+    }
+
+    @Test fun roleOnlyOverwriteRetainsMessagesAndLearningControls() = runBlocking {
+        seedArchivePreferences("a")
+        seedArchivePreferences("b")
+        val oldMessages = f.store.messagesFor("a")
+        val (archive, preview) = previewOverwrite(records = false)
+        archive.commit(preview, confirmOverwrite = true)
+        assertEquals(oldMessages, f.store.messagesFor("a"))
+        assertTrue(f.repo.read { db -> LearningControls.read(db, "a").getValue("habit").pinned })
+        assertEquals("error-a", f.store.preference(ContactFailures.errorKey("opportunity-a"), "absent"))
+        assertArchivePreferences("b", present = true)
+    }
+
+    @Test fun interruptedRecordsOverwriteRestoresPreferencesAndTheirOwners() = runBlocking {
+        seedArchivePreferences("a")
+        seedArchivePreferences("b")
+        val oldMessages = f.store.messagesFor("a")
+        val (archive, preview) = previewOverwrite(records = true)
+        val interruption = IllegalStateException("fixture interruption")
+        val result = runCatching { archive.commit(preview, confirmOverwrite = true, checkpoint = { throw interruption }) }
+        assertEquals(interruption.message, result.exceptionOrNull()?.message)
+        assertArchivePreferences("a", present = true)
+        assertArchivePreferences("b", present = true)
+        assertEquals(oldMessages, f.store.messagesFor("a"))
+        // Retrying the same preview must still find the old batch and opportunity by role.
+        archive.commit(preview, confirmOverwrite = true)
+        assertArchivePreferences("a", present = false)
+    }
+
     @Test fun learningControlsAndDisputedNoteTravelWithRoleAndFullBackup()=runBlocking{
         val seed=LearningRecordsFixture(f.store)
         seed.now=System.currentTimeMillis()
