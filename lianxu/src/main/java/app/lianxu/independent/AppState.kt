@@ -54,15 +54,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     var notificationTarget by mutableStateOf<Long?>(null);private set
     internal suspend fun dailyPlanSettings()=processing.read{DailyPlanSettings.read(it)}
     internal suspend fun saveDailyPlanSettings(value:DailyPlanSettings){
-        processing.tx{db->
-            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(DailyPlanSettings.KEY,value.encode()))
-            refreshPlanDue(db,value,QuietHours.read(db))
-        }
+        processing.saveDailyPlanSettings(value)
         settleCompanion()
-    }
-    private fun refreshPlanDue(db:android.database.sqlite.SQLiteDatabase,plan:DailyPlanSettings,quiet:QuietHours){
-        val due=plan.nextPlanAt(AppServices.companionClock(),quiet,java.time.ZoneId.systemDefault())
-        db.execSQL("UPDATE companion_state SET plan_due=? WHERE policy='enabled' AND plan_retry=0 AND plan_due>0",arrayOf<Any>(due))
     }
     internal suspend fun queuedContacts(role:String)=companion.queuedForRole(role)
     internal suspend fun contactPlanStatus(role:String)=companion.planStatus(role)
@@ -75,10 +68,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     internal suspend fun quietHours()=QuietHours.decode(store.preference(QuietHours.KEY,QuietHours().encode()))
     internal suspend fun saveQuietHours(value:QuietHours){
-        processing.tx{db->
-            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(QuietHours.KEY,value.encode()))
-            refreshPlanDue(db,DailyPlanSettings.read(db),value)
-        }
+        processing.saveQuietHours(value)
         settleCompanion()
     }
     internal suspend fun settleCompanion(){MessageNotifications.ensureChannel(getApplication<Application>().getSystemService(android.app.NotificationManager::class.java));companionNotifications.reconcile();CompanionScheduler.enqueue(getApplication(),companion)}
@@ -180,6 +170,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     var processingRevision by mutableIntStateOf(0);private set
     var turns by mutableStateOf(emptyList<ChatTurn>());private set
     internal fun isReplying(role: String) = role in runner.sending
+    internal val chatReplyStarted get()=activeId in runner.replying
+    internal fun composerChanged(role:String, paused:Boolean)=runner.composerChanged(role,paused)
+    internal fun leaveChat(role:String)=runner.leaveChat(role)
     val chatSending get()=isReplying(activeId)
     internal val foregroundChatRequest get() = runner.foregroundRequests[activeId]
     private var notificationHintShown = false
@@ -383,10 +376,11 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     // A chat attempt belongs to its role, not to the currently visible page.
     fun open(page: String, id: String = "") {
+        if(this.page=="chat" && (page!="chat" || activeId!=id))leaveChat(activeId)
         goingBack=false
         ProcessDiagnostics.action(if(page=="models") ProcessAction.OPEN_MODELS else ProcessAction.OPEN)
         if (page == "detail") detailReturn = this.page
-        if (page == "settings-memory") memorySettingsReturn = if(this.page in setOf("processing-role","role-learning","role-relationship")) this.page else "home"
+        if (page == "settings-memory") memorySettingsReturn = if(this.page in setOf("processing-role","role-learning","role-relationship")) "processing-role" else "home"
         if (page in setOf("role-learning","role-relationship","processing-role")) processingReturn = if (this.page == "detail") "detail" else "home"
         maintenanceTarget = null
         voiceGuideNotice = null
@@ -399,6 +393,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         error = ""
     }
     fun back() {
+        if(page=="chat")leaveChat(activeId)
         goingBack=true
         if(page=="role-voice" && voiceGuideNotice!=null){open("chat",activeId);goingBack=true;return}
         if(page=="models" && !modelsReturnChatId.isNullOrBlank()){
@@ -410,7 +405,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(page=="chat" && memoryChatReturn){memoryChatReturn=false;memoryChatRequest.consume();page="processing-role";return}
         if(page=="search-detail")page="search" else if(page=="settings-memory")page=memorySettingsReturn else if(page=="role-companion")page="toolbox-contact" else if(page.startsWith("toolbox-"))page="toolbox" else if(page=="role-voice"||page=="role-prompts"||page=="role-learning"||page=="role-relationship")page="detail" else if(page=="processing-role")page=processingReturn else if(page=="detail") page=detailReturn else { cancelSearch(); page="home" }; error=""
     }
-    fun home() {cancelSearch(); page="home"; error="" }
+    fun home() {if(page=="chat")leaveChat(activeId);cancelSearch(); page="home"; error="" }
     fun startSearch(){cancelSearch();page="search";error=""}
     fun updateSearchRequirements(value:String){searchRequirements=value.take(2000)}
     fun findAgain(){

@@ -46,6 +46,19 @@ class RelationshipUiAndroidTest {
         ui.onNodeWithTag("relationship-tab-0").assertIsDisplayed();ui.onNodeWithText("还没有让她感觉变了的事").assertIsDisplayed()
         ui.runOnIdle{vm.open("role-relationship","seed-lin")};ui.waitUntil(10000){ui.onAllNodesWithTag("relationship-all").fetchSemanticsNodes().isNotEmpty()};shot("swipe-moments-role-returned")
     }
+    @Test fun unverifiedLegacyShowsPausedStatusAndPreservesTheOldState(){
+        seed()
+        val before=runBlocking{vm.companion.relationship("seed-lin").state}
+        runBlocking{vm.processing.tx{db->val saved=requireNotNull(RelationFeeling.read(db,"seed-lin"));RelationFeeling.write(db,"seed-lin",saved.copy(attributionIncomplete=true))}}
+        ui.runOnIdle{vm.open("role-relationship","seed-lin")}
+        ui.waitUntil(10000){ui.onAllNodesWithText(RelationshipPrompt.UNVERIFIED_STATUS).fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText(RelationshipPrompt.UNVERIFIED_STATUS).assertIsDisplayed()
+        ui.onNodeWithText("旧分值仅作历史查看，不提供给模型").assertIsDisplayed()
+        runBlocking{assertEquals(before.trust,vm.companion.relationship("seed-lin").state.trust,1e-6)}
+        shot("unverified-legacy-paused-status")
+        ui.activityRule.scenario.recreate()
+        ui.onNodeWithText(RelationshipPrompt.UNVERIFIED_STATUS).assertIsDisplayed()
+    }
     private fun shot(name:String){
         ui.waitForIdle();android.os.SystemClock.sleep(700)
         val i=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
@@ -95,6 +108,19 @@ class RelationshipUiAndroidTest {
         vm.refreshProcessing()
     }
     private fun await(text:String){ui.waitUntil(10000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}}
-    @Test fun relationshipRendersPendingBigAndFooter(){seed();enrich();ui.runOnIdle{vm.open("detail","seed-lin")};ui.onNodeWithTag("role-relationship-open").performScrollTo();shot("detail-entry");ui.runOnIdle{vm.open("role-relationship","seed-lin")};ui.waitUntil(10000){ui.onAllNodesWithText("心结 ·",substring=true).fetchSemanticsNodes().isNotEmpty()};shot("relationship-1");ui.onNodeWithText("心结 ·",substring=true).performClick();ui.onNodeWithText("你说：「合成失约原话」").assertIsDisplayed();assertTrue(ui.onAllNodesWithText("她一直记着",substring=true).fetchSemanticsNodes().isEmpty());assertTrue(ui.onAllNodesWithText("跟她说开就会好一些",substring=true).fetchSemanticsNodes().isEmpty());shot("relationship-ledger");ui.onNodeWithText("这些感受来自相处中的点滴，只供她参考").assertIsDisplayed();shot("relationship-2")}
-
+    @Test fun relationshipRendersPendingBigAndFooter(){seed();enrich();ui.runOnIdle{vm.open("detail","seed-lin")};ui.onNodeWithTag("role-inner-world-open").performScrollTo();shot("detail-entry");ui.runOnIdle{vm.open("role-relationship","seed-lin")};ui.waitUntil(10000){ui.onAllNodesWithText("心结 ·",substring=true).fetchSemanticsNodes().isNotEmpty()};shot("relationship-1");ui.onNodeWithText("心结 ·",substring=true).performClick();ui.onNodeWithText("你说：「合成失约原话」").assertIsDisplayed();assertTrue(ui.onAllNodesWithText("她一直记着",substring=true).fetchSemanticsNodes().isEmpty());assertTrue(ui.onAllNodesWithText("跟她说开就会好一些",substring=true).fetchSemanticsNodes().isEmpty());shot("relationship-ledger");ui.onNodeWithText("这些感受来自相处中的点滴，只供她参考").assertIsDisplayed();shot("relationship-2")}
+    @Test fun confirmReenterAndUndoOnlyOnce(){
+        seed();val old=runBlocking{vm.companion.relationship("seed-lin").parameters}
+        ui.runOnIdle{vm.open("chat","seed-lin")};await("就这样");shot("card-pending");ui.onNodeWithText("就这样").performScrollTo().assertIsDisplayed().performClick();await("✓ 已改，从现在起生效 ·")
+        runBlocking{assertEquals(old.copy(tone="温柔简洁"),vm.companion.relationship("seed-lin").parameters)}
+        ui.runOnIdle{vm.open("detail","seed-lin")};ui.waitForIdle();ui.runOnIdle{vm.open("chat","seed-lin")};await("✓ 已改，从现在起生效 ·")
+        shot("card-confirmed");ui.onNodeWithText("撤销").performScrollTo().assertIsDisplayed().performClick();await("已撤销")
+        runBlocking{
+            val receipt=vm.companion.relationshipParameterReceipts("seed-lin").single();assertTrue(receipt.undone)
+            val history=vm.companion.relationshipChangeHistory("seed-lin");assertEquals(2,history.size);assertEquals(history.first().new,history.last().old);assertEquals(old,history.last().new)
+            vm.companion.changeRelationshipParameters("seed-lin",old,"合成",receipt.source)
+            assertEquals(history,vm.companion.relationshipChangeHistory("seed-lin"))
+        }
+    }
+    @Test fun rejectLeavesParametersUnchanged(){seed();val old=runBlocking{vm.companion.relationship("seed-lin").parameters};ui.runOnIdle{vm.open("chat","seed-lin")};await("不用改");ui.onNodeWithText("不用改").performScrollTo().assertIsDisplayed().performClick();ui.waitUntil(10000){ui.onAllNodesWithText("不用改").fetchSemanticsNodes().isEmpty()};runBlocking{assertEquals(old,vm.companion.relationship("seed-lin").parameters);assertTrue(vm.companion.relationshipParameterReceipts("seed-lin").isEmpty())}}
 }

@@ -20,6 +20,18 @@ class ReplyAccountingAndroidTest {
         vault=ModelVault(context,name);vault.save(ModelConfig("fake","合成模型","custom","https://example.invalid","fake",128000,4096),"synthetic-only");vault.setPurpose(ModelPurpose.CHAT,"fake")
     }
     @After fun close(){vault.list().forEach{vault.delete(it.id)};store.close();context.deleteDatabase("$name.db")}
+    @Test fun contactGuideExampleSchedulesTheSameInstantOnAndroid():Unit=runBlocking {
+        core.setPolicy("a",true,CompanionRuntime.owner)
+        val now=java.time.Instant.parse("2026-11-13T10:00:00Z").toEpochMilli()
+        val zone=java.time.ZoneId.of("Asia/Shanghai")
+        val turn=ChatLedger(store).begin("a","明天 18:00 再聊","fake")
+        val source=core.sourceFor(turn)
+        assertTrue(ImmediateContact.definition(source.turnId,now,zone).toString().contains(ContactTime.GUIDE))
+        val wire="""{"future":{"kind":"follow_up","reason":"回头聊","when":"明天 18:00","evidence":[{"source":${source.turnId},"layer":"fact"}]}}"""
+        val action=ImmediateContact.parse(wire,"明天 18:00 再聊",core.roleContext("a",source),now,zone)
+        assertEquals(true,core.contact(turn,action,core.snapshot("a"),now){true}["success"])
+        assertEquals(now+86_400_000,core.queued().single().notBefore)
+    }
     private suspend fun closed(role:String="a",text:String="合成用户原话",spoken:String="确实显示的正文"):ChatTurn {
         val ledger=ChatLedger(store);val t=ledger.begin(role,text,"fake")
         assertTrue(ledger.finish(t.id,t.attempt,spoken));return ledger.all().single{it.id==t.id}

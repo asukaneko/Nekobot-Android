@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
             Text(summary,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,color=Ink)
             SheetBadge("尚未导入")
         }
+        LianxuStepTrack(when { impact!=null->2;mode.isNotBlank()->1;else->0 })
         Text("导入不会自动调用模型，也不恢复进行中的任务。",style=MaterialTheme.typography.bodySmall,color=Muted)
         val choice=when(mode){"ADD"->"导入方式：新增";"REPLACE"->"导入方式：覆盖";else->"选择新增或覆盖"}
         SheetSettingRow(choice,Modifier.testTag("backup-choose-mode"),enabled,chooseMode)
@@ -41,14 +42,14 @@ import androidx.compose.ui.unit.dp
             }
         }
         if(mode.isNotBlank()) SheetPrimary("查看导入范围",preview,Modifier.testTag("archive-preview"),enabled&&(!needsTarget||target.isNotBlank()))
-        if(impact!=null) {
+        androidx.compose.animation.AnimatedVisibility(impact!=null) { Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
             SheetPanel {
                 Text("导入范围预览",style=MaterialTheme.typography.titleSmall,color=Ink)
-                Text(impact,Modifier.testTag("archive-impact"),style=MaterialTheme.typography.bodyMedium,color=Ink)
+                Text(impact.orEmpty(),Modifier.testTag("archive-impact"),style=MaterialTheme.typography.bodyMedium,color=Ink)
             }
             val replace=mode=="REPLACE"
-            SheetPrimary(if(replace)"继续确认覆盖" else "确认新增角色",apply,Modifier.testTag("archive-import"),enabled,
+            SheetPrimary(if(replace)"继续确认覆盖" else "确认新增角色",apply,Modifier.testTag("archive-import"),enabled&&impact!=null,
                 if(replace)BackupConfirmTone.OVERWRITE else BackupConfirmTone.NORMAL)
-        }
+        }}
     }
 }

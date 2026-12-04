@@ -90,8 +90,29 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     internal suspend fun settleActivities(id:String,attempt:Int,committed:Boolean,recordSaved:Boolean,memorySaved:Boolean)=withContext(Dispatchers.IO){atomic{db->ChatToolJournal.settle(db,id,attempt,committed,recordSaved,memorySaved)}}
     suspend fun recoverInterrupted()=withContext(Dispatchers.IO){atomic{db->
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.INTERRUPTED.name);put("error_code",ChatFailure.INTERRUPTED.name)},
-            "state='PENDING' AND owner_session<>? AND NOT EXISTS(SELECT 1 FROM received_chat_replies r WHERE r.turn_id=chat_turns.id AND r.attempt=chat_turns.attempt)",arrayOf(session))
+            "state='PENDING' AND owner_session<>? AND NOT EXISTS(SELECT 1 FROM received_chat_replies r WHERE r.turn_id=chat_turns.id AND r.attempt=chat_turns.attempt) AND NOT EXISTS(SELECT 1 FROM preferences p WHERE p.key=?||friend_id AND p.value LIKE chat_turns.id||':%')",arrayOf(session,ReplyDelay.WAIT_PREFIX))
     }}
+    internal suspend fun waitingTurns() = withContext(Dispatchers.IO) { atomic { db ->
+        db.rawQuery("""SELECT t.id FROM chat_turns t JOIN preferences p ON p.key=?||t.friend_id
+            AND p.value LIKE t.id||':%' WHERE t.state='PENDING' AND t.owner_session<>?""",
+            arrayOf(ReplyDelay.WAIT_PREFIX,session)).use { c -> buildList {
+            while(c.moveToNext()) turn(db,c.getString(0))?.let(::add)
+        } }
+    } }
+
+    /** Consume the durable intent before a network request can leave this process. */
+    internal suspend fun claimWait(t:ChatTurn):Long? = withContext(Dispatchers.IO) { atomic { db ->
+        val key=ReplyDelay.WAIT_PREFIX+t.friendId
+        val value=ChatImages.setting(db,key)
+        val first=value.substringAfter(t.id+":","").toLongOrNull() ?: return@atomic null
+        val claimed=db.update("chat_turns",ContentValues().apply { put("owner_session",session) },
+            "id=? AND attempt=? AND state='PENDING'",arrayOf(t.id,t.attempt.toString()))
+        if(claimed!=1)return@atomic null
+        if(first<t.userMessageId) db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(ReplyDelay.BATCH_PREFIX+t.id,first.toString()))
+        db.delete("preferences","key=?",arrayOf(key))
+        first
+    } }
+
     internal suspend fun saveReceived(t:ChatTurn,reply:ReceivedChatReply,lease:ChatAttemptLease,current:()->Boolean)=withContext(Dispatchers.IO){
         val payload=com.google.gson.Gson().toJson(reply)
         atomic{db->lease.guard{
@@ -119,9 +140,16 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         for((t,_) in results)db.update("chat_turns",ContentValues().apply{put("owner_session",session)},"id=? AND attempt=?",arrayOf(t.id,t.attempt.toString()))
         results
     }}
-    suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null,sticker:StickerSnapshot?=null):ChatTurn = withContext(Dispatchers.IO){atomic{db->
+    suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null,sticker:StickerSnapshot?=null,waiting:Boolean=false,previousWaitId:String?=null):ChatTurn = withContext(Dispatchers.IO){atomic{db->
         check(expectedEpoch==null||expectedEpoch==AppMutationGate.epoch())
-        begin(db,friendId,input,configId,id,image,quote,sticker)
+        if(turn(db,id)!=null)return@atomic begin(db,friendId,input,configId,id,image,quote,sticker)
+        val key=ReplyDelay.WAIT_PREFIX+friendId
+        val prior=previousWaitId?.let { ChatImages.setting(db,key).substringAfter(it+":","").toLongOrNull() }
+        if(prior!=null)db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE id=? AND friend_id=? AND state='PENDING'",arrayOf(previousWaitId,friendId))
+        val t=begin(db,friendId,input,configId,id,image,quote,sticker)
+        if(waiting)db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(key,t.id+":"+(prior?:t.userMessageId)))
+        else db.delete("preferences","key=?",arrayOf(key))
+        t
     }}
     private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?,sticker:StickerSnapshot?=null):ChatTurn {
         require((input.isNotBlank()||image!=null||sticker!=null)&&input.length<=2000)
@@ -136,6 +164,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         check(!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",arrayOf(friendId)).use{it.moveToFirst()})
         // Once a new input follows, the old failed/recovered turn is immutable history, not retryable.
         // Its real user text and optional spoken prefix must then be eligible for memory compaction.
+        db.execSQL("DELETE FROM preferences WHERE key=(SELECT ?||id FROM chat_turns WHERE friend_id=? ORDER BY user_message_id DESC LIMIT 1)",arrayOf(ReplyDelay.BATCH_PREFIX,friendId))
         db.execSQL("UPDATE chat_turns SET state='SUPERSEDED' WHERE friend_id=? AND user_message_id=(SELECT MAX(user_message_id) FROM chat_turns WHERE friend_id=?) AND state IN ('FAILED','CANCELLED','INTERRUPTED')",arrayOf(friendId,friendId))
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",friendId);put("body",input);put("mine",1);put("created",System.currentTimeMillis())})
         sticker?.let{Stickers.attach(db,friendId,message,it)}
@@ -203,6 +232,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(sticker!=null) Stickers.attachAssistant(db,current.friendId,message,requireNotNull(position),sticker)
         if(displayReasoning.isNotEmpty())db.insertOrThrow("message_reasoning",null,ContentValues().apply{put("message_id",message);put("display_reasoning",displayReasoning)})
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.COMPLETED.name);put("assistant_message_id",message);putNull("error_code")},"id=?",arrayOf(id))
+        db.delete("preferences","key=?",arrayOf(ReplyDelay.BATCH_PREFIX+id))
         deleteError(db,id);onCompleted(db);true
     }}
         // Repository/tool writes already own the mutation gate before checking the attempt.
@@ -245,10 +275,11 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         return message
     }
     /** End a user-stopped reply without inventing an assistant message for its unseen tail. */
-    internal suspend fun interrupt(id:String,attempt:Int,spoken:String)=withContext(Dispatchers.IO){atomic{db->
+    internal suspend fun interrupt(id:String,attempt:Int,spoken:String,preserveWait:Boolean=false)=withContext(Dispatchers.IO){atomic{db->
         val t=turn(db,id)?:return@atomic false
         if(t.attempt!=attempt||t.state !in setOf(TurnState.PENDING,TurnState.CANCELLED,TurnState.FAILED))return@atomic false
         if(!db.rawQuery("SELECT 1 FROM chat_turns WHERE id=? AND owner_session=?",arrayOf(id,session)).use{it.moveToFirst()})return@atomic false
+        if(preserveWait && ChatImages.setting(db,ReplyDelay.WAIT_PREFIX+t.friendId).startsWith(t.id+":"))return@atomic false
         val message=saveSpoken(db,t,spoken)
         db.update("chat_turns",ContentValues().apply{
             put("state",TurnState.SUPERSEDED.name);putNull("error_code")
@@ -263,6 +294,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val changed=try{
             val moved=db.update("chat_turns",ContentValues().apply{put("state",state.name);if(error==null)putNull("error_code") else put("error_code",error.name)},"id=? AND attempt=? AND state='PENDING' AND owner_session=?",arrayOf(id,attempt.toString(),session))==1
             if(moved){
+                db.delete("preferences","key=(SELECT ?||friend_id FROM chat_turns WHERE id=?) AND value LIKE ?",arrayOf(ReplyDelay.WAIT_PREFIX,id,"$id:%"))
                 deleteError(db,id)
                 if(detail.isNotBlank())db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",errorKey(id));put("value",detail.take(HttpsTextChatClient.DETAIL_LIMIT))},SQLiteDatabase.CONFLICT_REPLACE)
                 if(meta!=null&&meta.hasAny())db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",errorMetaKey(id));put("value",meta.encode())},SQLiteDatabase.CONFLICT_REPLACE)

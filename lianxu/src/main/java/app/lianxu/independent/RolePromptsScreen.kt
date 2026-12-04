@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.dp
         }
     }
     val tabs = rememberPageTabs(4)
-    Column(Modifier.fillMaxSize().background(Paper)) {
+    Column(Modifier.fillMaxSize().background(Chrome)) {
         AppTopBar("${friend.name} · 角色设定", { vm.back() }, extra = {
             CompactSaveAction(loaded && !vm.busy) {
                 vm.saveCharacter(friend.id,name,definition,expression,opening,extra,relationship,thinking.orEmpty())
@@ -58,7 +58,7 @@ import androidx.compose.ui.unit.dp
         RoleTabs(tabs)
         if (loaded) PageTabContent(tabs, Modifier.weight(1f)) { page ->
             Column(Modifier.fillMaxSize().testTag("role-page-$page").verticalScroll(rememberScrollState())
-                .padding(horizontal=UiSpace.page, vertical=16.dp),
+                .padding(horizontal=UiSpace.page, vertical=16.dp).background(Paper,backupPanel).padding(16.dp),
                 verticalArrangement=Arrangement.spacedBy(20.dp)) {
                 when (page) {
                     0 -> {

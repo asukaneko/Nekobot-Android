@@ -126,12 +126,21 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     // Existing default-id is read as the chat purpose until first explicit purpose write.
     // Saving/selecting never contacts a provider. A deleted selection is cleared, not switched silently.
+    internal class InvalidSelections(cause:Exception) : IllegalArgumentException("模型用途记录损坏", cause)
     private fun readSelections(file:AtomicFile):JSONObject {
-        val raw=String(file.readFully(),Charsets.UTF_8);require('\u0000' !in raw)
-        val parser=JSONTokener(raw);val value=parser.nextValue()
-        require(value is JSONObject)
-        while(parser.more())require(parser.next() in charArrayOf(' ','\t','\r','\n'))
-        return value
+        val raw=String(file.readFully(),Charsets.UTF_8)
+        try {
+            require('\u0000' !in raw)
+            val parser=JSONTokener(raw)
+            val value=parser.nextValue()
+            require(value is JSONObject)
+            while(parser.more()) require(parser.next() in charArrayOf(' ','\t','\r','\n'))
+            return value
+        } catch (e:org.json.JSONException) {
+            throw InvalidSelections(e)
+        } catch (e:IllegalArgumentException) {
+            throw InvalidSelections(e)
+        }
     }
     private fun purposeValues():JSONObject {
         val file=File(directory,"purpose-selections")

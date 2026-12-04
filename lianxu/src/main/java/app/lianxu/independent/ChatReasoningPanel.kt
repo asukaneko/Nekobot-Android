@@ -95,7 +95,7 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
             Text("思考内容",style=MaterialTheme.typography.labelSmall.copy(fontSize=13.sp,lineHeight=18.sp),color=faint)
             TimelineChevron(expanded, faint)
         }
-        if(expanded){
+        TimelineReveal(expanded){
             val scroll = rememberScrollState()
             val shape = RoundedCornerShape(11.dp)
             val paper = timelinePaper
@@ -190,7 +190,7 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
         }
         }
         if(item.state in setOf("running","staged")&&item.detail.isNotBlank())Text(item.detail,style=MaterialTheme.typography.bodySmall,color=Muted)
-        if(expanded){
+        TimelineReveal(expanded){
             if(item.state !in setOf("running","staged")&&item.detail.isNotBlank())Text(item.detail,Modifier.heightIn(max=220.dp).verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall,color=Muted)
             if(canOpen)Surface(Modifier.widthIn(max=280.dp).testTag("memory-peek-${item.id}"),shape=RoundedCornerShape(14.dp),color=Paper,border=BorderStroke(.5.dp,Line)){
                 Column(Modifier.heightIn(max=220.dp).verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
@@ -233,5 +233,13 @@ internal fun memoryPeekOf(saved:StoredMemory?):ChatMemoryPeek = when{
             }
             if(capsules)ChatToolReceipt(item,loadMemory=loadMemory,loadRecall=loadRecall,first=index==0,last=index==items.lastIndex)
         }
+    }
+}
+
+@Composable private fun TimelineReveal(expanded:Boolean,content:@Composable ColumnScope.()->Unit){
+    androidx.compose.animation.AnimatedVisibility(expanded,
+        enter=androidx.compose.animation.expandVertically(expandFrom=Alignment.Top)+androidx.compose.animation.fadeIn(),
+        exit=androidx.compose.animation.shrinkVertically(shrinkTowards=Alignment.Top)+androidx.compose.animation.fadeOut()){
+        Column(content=content)
     }
 }

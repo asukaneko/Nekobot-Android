@@ -53,7 +53,7 @@ internal fun contactPolicyText(policy:String)=when(policy){
         catch(e:CancellationException){throw e}catch(_:Exception){failed=true}
     }
     ToolboxPage("主动联系",{vm.back()},"toolbox-contact-page"){
-        Text("按角色分别设置",style=MaterialTheme.typography.titleMedium)
+        Text("单个角色",style=MaterialTheme.typography.titleMedium)
         if(failed)Row(verticalAlignment=Alignment.CenterVertically){Text("暂时读不到联系状态。",Modifier.weight(1f),color=Muted);TextButton({reload++}){Text("重试")}}
         if(vm.friends.isEmpty())Text("还没有角色，创建后可在这里设置。",style=MaterialTheme.typography.bodyMedium,color=Muted)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)){
@@ -64,6 +64,7 @@ internal fun contactPolicyText(policy:String)=when(policy){
                 if(index<vm.friends.lastIndex)HorizontalDivider(Modifier.padding(start=72.dp,end=18.dp),color=Line)
             }
         }
+        Text("所有角色共用",style=MaterialTheme.typography.titleMedium)
         DailyPlanCard(vm)
         ContactHoursSettings(vm,edit=true)
         Text("应用通知",style=MaterialTheme.typography.titleMedium)
@@ -163,12 +164,12 @@ internal object CompanionHints {
     if(open)ChatFailureDialog(ContactFailureText.full(f)){open=false}
 }
 
-@Composable internal fun CompanionSwitchRow(title:String,hint:String,tag:String,checked:Boolean,enabled:Boolean,onChange:(Boolean)->Unit){
+@Composable internal fun CompanionSwitchRow(title:String,hint:String,tag:String,checked:Boolean,enabled:Boolean,ink:InkAction=remember(tag){InkAction()},onChange:(Boolean)->Unit){
     Row(Modifier.fillMaxWidth().heightIn(min=64.dp).padding(start=20.dp,end=16.dp),verticalAlignment=Alignment.CenterVertically){
         Text(title,style=MaterialTheme.typography.bodyLarge,color=Ink)
         InfoMark(title,hint,tag)
         Spacer(Modifier.weight(1f))
-        Switch(checked,onChange,Modifier.testTag(tag),enabled=enabled)
+        LianxuInkSwitch(checked,onChange,Modifier.testTag(tag),enabled=enabled,action=ink)
     }
 }
 

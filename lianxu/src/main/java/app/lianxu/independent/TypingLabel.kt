@@ -6,7 +6,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,13 +37,28 @@ internal fun TypingLabel(
             lerp(ink,gold,(.87 * exp(-x*x/2)).toFloat())
         }
     }
-    var textWidth by remember { mutableIntStateOf(0) }
-    val progress = phase.value
-    val radius = textWidth * .38f
-    val paint = if (progress > 0f && progress < 1f && radius > 0f) {
-        val center = progress * (textWidth + 2 * radius) - radius
-        style.copy(brush=Brush.horizontalGradient(colors,center-radius,center+radius))
-    } else style.copy(color=ink)
-    Text(text, modifier=modifier.onSizeChanged { textWidth=it.width },
-        style=paint,maxLines=maxLines,overflow=TextOverflow.Ellipsis)
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(text, modifier = modifier.drawWithCache {
+        val glyphs = layout
+        if (glyphs == null || size.isEmpty() || reduced) return@drawWithCache onDrawWithContent { drawContent() }
+        // Rasterize the moving ink into the measured glyph bounds. The window only composites a bitmap.
+        val image = ImageBitmap(kotlin.math.ceil(size.width).toInt(), kotlin.math.ceil(size.height).toInt())
+        val canvas = Canvas(image)
+        val software = CanvasDrawScope()
+        val radius = size.width * .38f
+        onDrawWithContent {
+            val progress = phase.value
+            if (progress <= 0f || progress >= 1f) {
+                drawContent()
+            } else {
+                val center = progress * (size.width + 2 * radius) - radius
+                val brush = Brush.horizontalGradient(colors, center - radius, center + radius)
+                software.draw(this, layoutDirection, canvas, size) {
+                    drawRect(Color.Transparent, blendMode = BlendMode.Clear)
+                    drawText(glyphs, brush)
+                }
+                drawImage(image)
+            }
+        }
+    }, style=style.copy(color=ink),maxLines=maxLines,overflow=TextOverflow.Ellipsis,onTextLayout={layout=it})
 }

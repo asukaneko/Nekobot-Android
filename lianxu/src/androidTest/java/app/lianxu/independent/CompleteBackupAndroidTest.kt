@@ -324,12 +324,19 @@ class CompleteBackupAndroidTest {
         assertTrue(Stickers.add(f.store, bytes.inputStream()))
         val shared = Stickers.list(f.store.readableDatabase).single()
         val snapshot = StickerSnapshot(shared.hash, "同一张表情", shared.origin)
-        for (role in listOf("a", "b")) {
+        val turns = listOf("a", "b").associateWith { role -> ChatLedger(f.store).all().first { it.friendId == role }.id }
+        for ((role, turn) in turns) {
+            f.store.setPreference(ReplyDelay.WAIT_PREFIX + role, turn)
+            f.store.setPreference(ReplyDelay.BATCH_PREFIX + turn, "local-$role")
             val message = f.store.messagesFor(role).first { it.mine }
             f.repo.tx { db -> Stickers.attach(db, role, message.id, snapshot) }
         }
         val (archive, preview) = previewOverwrite(records = true)
         archive.commit(preview, confirmOverwrite = true)
+        assertEquals("", f.store.preference(ReplyDelay.WAIT_PREFIX + "a", ""))
+        assertEquals("", f.store.preference(ReplyDelay.BATCH_PREFIX + turns.getValue("a"), ""))
+        assertEquals(turns.getValue("b"), f.store.preference(ReplyDelay.WAIT_PREFIX + "b", ""))
+        assertEquals("local-b", f.store.preference(ReplyDelay.BATCH_PREFIX + turns.getValue("b"), ""))
         val restored = f.store.messagesFor("a")
         val watermark = f.store.preference(ChatUnread.KEY_PREFIX + "a", "").toLong()
         assertEquals(ChatUnread.latest(restored), watermark)

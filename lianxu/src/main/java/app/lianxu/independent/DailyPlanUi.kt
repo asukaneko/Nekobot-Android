@@ -1,10 +1,13 @@
 package app.lianxu.independent
 
 import android.app.TimePickerDialog
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -96,7 +99,7 @@ private fun displayTime(at:Long):String {
     Column(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(UiSpace.radius)).padding(horizontal=16.dp,vertical=6.dp)){
         if(role==null){
             PlanRow("每日自动规划","忘了聊天时也会自动安排联系"){
-                Switch(plan.enabled,{save(plan.copy(enabled=it))},Modifier.testTag("daily-plan-enabled"),enabled=!busy)
+                LianxuInkSwitch(plan.enabled,{save(plan.copy(enabled=it))},Modifier.testTag("daily-plan-enabled"),enabled=!busy)
             }
         }
         if(role!=null || plan.enabled){
@@ -145,16 +148,33 @@ private fun displayTime(at:Long):String {
                     }
                     IconButton({sheet=false},Modifier.size(36.dp).background(Chrome,CircleShape).testTag("pending-plans-close")){Text("×")}
                 }
-                if(queue.isEmpty())Box(Modifier.fillMaxWidth().padding(vertical=18.dp),contentAlignment=Alignment.Center){
+                val exiting=remember(role){mutableStateListOf<CompanionOpportunity>()}
+                val visible=(queue+exiting).distinctBy{it.id}.sortedBy{it.notBefore}
+                if(visible.isEmpty())Box(Modifier.fillMaxWidth().padding(vertical=18.dp),contentAlignment=Alignment.Center){
                     Text("暂无待发时间，点下方「+ 添加时间」或「重新规划」",color=Muted,style=MaterialTheme.typography.bodySmall)
-                }else LazyVerticalGrid(GridCells.Fixed(2),Modifier.fillMaxWidth().heightIn(max=260.dp).testTag("pending-plans-grid"),
-                    horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    items(queue,key={it.id}){item->
-                        Row(Modifier.animateItem(placementSpec=spring(dampingRatio=0.85f,stiffness=420f)).height(46.dp)
-                            .background(Chrome,pill).border(.5.dp,Line,pill).padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){
-                            Text(displayTime(item.notBefore),Modifier.weight(1f),maxLines=1,color=Ink,fontWeight=FontWeight.Bold,
-                                style=MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings="tnum"))
-                            IconButton({change{if(vm.cancelQueuedContact(role,item.id))"" else "已开始处理，无法取消"}},Modifier.width(36.dp).testTag("plan-delete-${item.id}"),enabled=!busy){Text("×",color=Muted)}
+                }else LazyColumn(Modifier.fillMaxWidth().heightIn(max=260.dp).testTag("pending-plans-grid"),
+                    verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    visible.groupBy{local(it.notBefore).toLocalDate()}.forEach{(date,entries)->
+                        item(key="day-$date"){
+                            Text(displayTime(entries.first().notBefore).substringBefore(" "),style=MaterialTheme.typography.labelMedium,color=Muted)
+                        }
+                        items(entries,key={it.id}){item->
+                            val show=remember(item.id){MutableTransitionState(true)}
+                            val removed=item in exiting && queue.none{it.id==item.id}
+                            show.targetState=!removed
+                            LaunchedEffect(removed){if(removed){
+                                snapshotFlow{show.isIdle && !show.currentState}.first{it}
+                                exiting.remove(item)
+                            }}
+                            AnimatedVisibility(show,Modifier.animateItem()){
+                                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).background(Chrome,pill).border(.5.dp,Line,pill).padding(start=14.dp),
+                                    verticalAlignment=Alignment.CenterVertically){
+                                    Text(displayTime(item.notBefore).substringAfter(" "),Modifier.weight(1f),color=Ink,fontWeight=FontWeight.Bold)
+                                    TextButton({change{
+                                        if(vm.cancelQueuedContact(role,item.id)){exiting.add(item);""}else "已开始处理，无法取消"
+                                    }},Modifier.testTag("plan-delete-${item.id}"),enabled=!busy && !removed){Text("取消",color=Muted)}
+                                }
+                            }
                         }
                     }
                 }

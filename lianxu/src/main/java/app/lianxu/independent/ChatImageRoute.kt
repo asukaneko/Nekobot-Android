@@ -10,12 +10,12 @@ import java.util.UUID
 
 /** One attempt's explicit user-selected route. No capability lookup, provider fallback or auto-selection. */
 internal class ChatImageRoute(private val store:Store,private val vault:ModelVault,private val delegate:TextChatClient,
-    private val turn:ChatTurn,private val chat:ModelConfig,private val epoch:Long,private val active:()->Boolean):TextChatClient {
+    private val turn:ChatTurn,private val chat:ModelConfig,private val epoch:Long,private val batchFirst:Long=turn.userMessageId,private val active:()->Boolean):TextChatClient {
     private val routeStamp=ChatImages.routeStamp(store.readableDatabase)
     private val auxiliary=ChatImages.enabled(store.readableDatabase)
     private val videoMode=ToolboxPreferences.videoMode(store.readableDatabase)
     private val configVersion=ModelVaultCache.version(vault.statusNamespace)
-    private val sourceVersions=store.readableDatabase.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND (user_message_id=? OR user_message_id IN(SELECT message_id FROM chat_images WHERE friend_id=?))",arrayOf(turn.friendId,turn.userMessageId.toString(),turn.friendId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getLong(1))}}
+    private val sourceVersions=store.readableDatabase.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND (user_message_id BETWEEN ? AND ? OR user_message_id IN(SELECT message_id FROM chat_images WHERE friend_id=?))",arrayOf(turn.friendId,batchFirst.toString(),turn.userMessageId.toString(),turn.friendId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getLong(1))}}
     private var sensitive=false
     private val used=linkedMapOf<ChatImageRef,Long>()
     private val cached=linkedMapOf<ChatImageRef,ImageMemory.Cached>()
@@ -187,7 +187,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
         try {
             for((index,original) in request.messages.withIndex()) {
                 val id=original.sourceMessageId.toLongOrNull() ?: continue
-                if(original.role!="user" || id != turn.userMessageId || id !in sourceVersions)continue
+                if(original.role!="user" || id !in batchFirst..turn.userMessageId || id !in sourceVersions)continue
                 val sticker=Stickers.snapshot(store.readableDatabase,id) ?: continue
                 sensitive=true
                 requireCurrent()

@@ -40,11 +40,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Lianxu content-first memory browser. Operational metadata lives in details and maintenance. */
-@Composable internal fun MemoryExperience(vm:AppState,friend:Friend,worldTabs:@Composable ()->Unit={},onDetail:(Boolean)->Unit={}){
+@Composable internal fun MemoryExperience(vm:AppState,friend:Friend,navigation:MemoryNavigation){
     val repo=vm.processing;val scope=rememberCoroutineScope()
     val summaryRoles by repo.store.memorySummary.roles.collectAsState();val summarizing=friend.id in summaryRoles
-    var memories by remember(friend.id){mutableStateOf(emptyList<StoredMemory>())};var candidates by remember(friend.id){mutableStateOf(emptyList<ProcessingRepository.Candidate>())}
-    var reviews by remember(friend.id){mutableStateOf(emptyList<MemoryBatchRepository.Review>())};var budget by remember(friend.id){mutableStateOf<CoreBudgetState?>(null)}
+    var memories by remember(friend.id){mutableStateOf(emptyList<StoredMemory>())};var candidates by navigation.candidates
+    var reviews by navigation.reviews;var budget by navigation.budget
     var task by remember(friend.id){mutableStateOf<ProcessingRepository.TaskStatus?>(null)}
     var mine by rememberSaveable(friend.id){mutableStateOf(false)}
     var clarity by remember{mutableStateOf(emptyMap<String,Double>())}
@@ -55,11 +55,9 @@ import kotlinx.coroutines.launch
     }
     val memoryLists=key(friend.id){listOf(rememberLazyListState(),rememberLazyListState())}
 
-    var listMenu by remember{mutableStateOf(false)}
-    var detailId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
-    var mode by rememberSaveable(friend.id){mutableStateOf("browse")}
-    val directMaintenance=rememberSaveable(friend.id){vm.maintenanceTarget==friend.id}
-    var maintenanceOpen by rememberSaveable(friend.id){mutableStateOf(directMaintenance)}
+    var detailId by navigation.detailId
+    var mode by navigation.mode
+    var maintenanceOpen by navigation.maintenanceOpen
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editorSession by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var editorTarget by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
@@ -84,7 +82,7 @@ import kotlinx.coroutines.launch
     }
     fun action(block:suspend()->Unit){if(busy)return;busy=true;error="";scope.launch{try{block();vm.refreshProcessing()}catch(e:CancellationException){throw e}catch(e:Exception){error=processingMessage((e as? ProcessingRejected)?.code?:"FORMAT")}finally{busy=false}}}
     fun back(){if(detailId!=null)detailId=null else if(mode!="browse")mode="browse" else vm.back()}
-    fun closeMaintenance(){maintenanceOpen=false;if(directMaintenance)vm.back()}
+    fun closeMaintenance(){maintenanceOpen=false;if(navigation.directMaintenance)vm.back()}
     BackHandler(detailId!=null||mode!="browse"){back()}
     val detail=memories.firstOrNull{it.id==detailId}
     var deleting by remember{mutableStateOf<StoredMemory?>(null)}
@@ -92,16 +90,14 @@ import kotlinx.coroutines.launch
     var dialogue by remember(detailId){mutableStateOf<SourceDialogue?>(null)}
     LaunchedEffect(detail,vm.processingRevision){dialogue=detail?.evidence?.firstOrNull()?.let{e->repo.sources(friend.id).let{memorySourceDialogue(it,e)}}}
     Column(Modifier.fillMaxSize().background(Chrome)){
-        LaunchedEffect(detailId,mode){onDetail(detailId!=null || mode!="browse")}
-        AppTopBar(if(detailId!=null)"记忆详情" else if(mode=="candidates")"待确认" else friend.name,{back()},extra={if(detail!=null)Box{
+        if(navigation.inDetail)AppTopBar(if(detailId!=null)"记忆详情" else "待确认",{back()},extra={if(detail!=null)Box{
             TextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
             DropdownMenu(detailMenu,{detailMenu=false}){
                 DropdownMenuItem({Text(if(detail.core)"改为普通记忆" else "设为核心")},{detailMenu=false;if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},enabled=!summarizing)
                 DropdownMenuItem({Text(if(detail.locked)"解锁" else "锁定")},{detailMenu=false;action{repo.setLock(friend.id,detail.id,!detail.locked)}},enabled=!summarizing,modifier=Modifier.testTag("memory-lock-toggle"))
                 DropdownMenuItem({Text("查看来源快照")},{detailMenu=false;evidence=detail})
             }
-        } else if(mode=="browse")Box{TextButton({listMenu=true}){Text(if(reviews.any{!it.acknowledged}||budget?.overGoal==true)"更多 •" else "更多")};DropdownMenu(listMenu,{listMenu=false}){DropdownMenuItem({Text("总结记忆与维护")},{listMenu=false;maintenanceOpen=true},modifier=Modifier.testTag("memory-maintenance"));if(candidates.isNotEmpty())DropdownMenuItem({Text("待核对 ${candidates.size} 条")},{listMenu=false;mode="candidates"},modifier=Modifier.testTag("memory-candidates"))}}})
-        if(detailId==null && mode=="browse")worldTabs()
+        }})
         if(summarizing)Text("正在总结记忆，暂不能修改。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("memory-summary-guard"),style=MaterialTheme.typography.bodySmall,color=Muted)
         if(error.isNotEmpty()&&!maintenanceOpen)Text(error,Modifier.padding(horizontal=UiSpace.page,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.error)
         SoftPage(mode to detail?.id,{from,to->if(to.second!=null || from.first=="browse"&&to.first!="browse")1 else -1}){panel->

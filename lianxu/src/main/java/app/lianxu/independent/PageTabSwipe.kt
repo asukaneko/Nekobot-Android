@@ -8,7 +8,16 @@ import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,7 +44,7 @@ internal class PageTabs(val pager:PagerState,private val scope:CoroutineScope){
     return remember(pager,scope){PageTabs(pager,scope)}
 }
 
-@Composable internal fun PageTabContent(tabs:PageTabs,modifier:Modifier=Modifier,enabled:Boolean=true,content:@Composable (Int)->Unit){
+@Composable internal fun PageTabContent(tabs:PageTabs,modifier:Modifier=Modifier,enabled:Boolean=true,retainedNeighbours:Int=0,content:@Composable (Int)->Unit){
     val density=LocalDensity.current
     val insets=WindowInsets.systemGestures
     val edge=with(density){24.dp.toPx()}
@@ -59,13 +68,28 @@ internal class PageTabs(val pager:PagerState,private val scope:CoroutineScope){
     }
     val saved=rememberSaveableStateHolder()
     HorizontalPager(state=tabs.pager,modifier=modifier.fillMaxSize().then(edges),userScrollEnabled=enabled,
-        verticalAlignment=androidx.compose.ui.Alignment.Top){page->
-        Box(Modifier.fillMaxSize().testTag("tab-panel-$page")){
+        beyondViewportPageCount=retainedNeighbours,verticalAlignment=androidx.compose.ui.Alignment.Top){page->
+        val active = page == tabs.selected
+        val interaction = if (retainedNeighbours > 0) Modifier.retainedPageInteraction(active) else Modifier
+        Box(Modifier.fillMaxSize().then(interaction).testTag("tab-panel-$page")){
             // A settled pager may keep a neighbour measured. Remove its focusable controls
             // until the next gesture, retaining saveable fields and the per-page list state.
-            if(tabs.pager.isScrollInProgress || page==tabs.selected){
+            if(retainedNeighbours > 0 || tabs.pager.isScrollInProgress || active){
                 saved.SaveableStateProvider(page){content(page)}
             }
         }
+    }
+}
+
+@Composable private fun Modifier.retainedPageInteraction(active: Boolean): Modifier {
+    val focus = LocalFocusManager.current
+    var hasFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(active) { if (!active && hasFocus) focus.clearFocus() }
+    val group = Modifier.focusProperties {
+        onEnter = { if (!active) cancelFocusChange() }
+    }.onFocusChanged { hasFocus = it.hasFocus }.focusGroup()
+    if (active) return then(group)
+    return clearAndSetSemantics {}.then(group).pointerInput(Unit) {
+        awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial).consume() }
     }
 }

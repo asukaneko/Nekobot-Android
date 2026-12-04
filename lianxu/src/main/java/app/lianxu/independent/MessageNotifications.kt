@@ -48,7 +48,7 @@ internal object MessageNotifications {
         }
 
     suspend fun build(store: Store, message: Message, name: String?, pending: PendingIntent) = withContext(Dispatchers.IO) {
-        val body = preview(message.text, message.image != null)
+        val body = preview(message.searchText, message.image != null)
         val bitmap = runCatching {
             val bytes = RoleAssets(ProcessingRepository(store)).avatar(message.friendId)?.bytes
             avatar(bytes?.let { decodeAvatar(it, 128) })

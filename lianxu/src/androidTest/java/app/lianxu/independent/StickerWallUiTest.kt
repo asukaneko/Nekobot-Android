@@ -151,6 +151,7 @@ class StickerWallUiTest {
         assertTrue(Stickers.add(store,StickerFixtures.gif.inputStream()))
         val entry=Stickers.list(store.readableDatabase).single()
         assertTrue(Stickers.update(store.writableDatabase,entry,"移动圆点"))
+        kotlinx.coroutines.runBlocking { store.setPreference(ReplyDelay.KEY,"0") }
         rejectImages=true
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("message-input").performTextReplacement("保留这句附文")
@@ -180,6 +181,7 @@ class StickerWallUiTest {
         assertTrue(Stickers.add(store,StickerFixtures.gif.inputStream()))
         val entry=Stickers.list(store.readableDatabase).single()
         assertTrue(Stickers.update(store.writableDatabase,entry,"移动圆点"))
+        kotlinx.coroutines.runBlocking { store.setPreference(ReplyDelay.KEY,"0") }
         rejectImages=true
         ui.runOnIdle{vm.open("chat","seed-lin")}
         ui.onNodeWithTag("chat-stickers").performClick()
