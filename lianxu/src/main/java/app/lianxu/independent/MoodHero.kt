@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
@@ -41,23 +42,43 @@ internal fun moodSky(s:RelationState):MoodSky {
     val morning=Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val period=when(morning){in 5..10->"清晨";in 11..16->"午后";in 17..19->"薄暮";else->"夜间"}
     val base=Chrome
-    val dark=base.luminance()<.3f
     val ink=Ink
     val outline=remember(sky){PathParser().parsePathString(sky.outline).toPath()}
-    BoxWithConstraints(Modifier.fillMaxWidth().fillMaxHeight(.42f).heightIn(min=130.dp).testTag("mood-hero")) {
-        Canvas(Modifier.matchParentSize()) {
-            listOf(sky.a to Offset(sky.x,.36f),sky.b to Offset(.85f,.30f),sky.c to Offset(.50f,.58f)).forEach { (color,point) ->
-                val center=Offset(size.width*point.x,size.height*point.y)
-                drawRect(Brush.radialGradient(listOf(color.copy(alpha=if(dark).20f else .86f),color.copy(alpha=0f)), center, size.width*.76f))
+    val background = remember(sky, base) {
+        Modifier.drawWithCache {
+            if (size.isEmpty()) return@drawWithCache onDrawBehind {}
+            // Rasterize the static sky once so pager frames only composite a bitmap.
+            val bitmap = ImageBitmap(size.width.toInt(), size.height.toInt())
+            CanvasDrawScope().draw(this, layoutDirection, Canvas(bitmap), size) {
+                val opacity = if (base.luminance() < .3f) .20f else .86f
+                fun wash(color: Color, x: Float, y: Float) {
+                    drawRect(Brush.radialGradient(
+                        listOf(color.copy(alpha = opacity), color.copy(alpha = 0f)),
+                        Offset(size.width * x, size.height * y), size.width * .76f
+                    ))
+                }
+                wash(sky.a, sky.x, .36f)
+                wash(sky.b, .85f, .30f)
+                wash(sky.c, .50f, .58f)
+                drawRect(Brush.verticalGradient(listOf(base.copy(alpha = 0f), base), startY = size.height * .48f))
+                drawRect(Brush.verticalGradient(0f to base, .28f to base.copy(alpha = .72f),
+                    .62f to base.copy(alpha = .24f), 1f to base.copy(alpha = 0f), endY = size.height * .36f))
             }
-            drawRect(Brush.verticalGradient(listOf(base.copy(alpha=0f),base),startY=size.height*.48f))
-            drawRect(Brush.verticalGradient(0f to base, .28f to base.copy(alpha=.72f),
-                .62f to base.copy(alpha=.24f), 1f to base.copy(alpha=0f), endY=size.height*.36f))
+            onDrawBehind { drawImage(bitmap) }
         }
-        Canvas(Modifier.align(Alignment.TopEnd).padding(14.dp).size(46.dp)) {
-            val factor=size.width/48f
-            scale(factor,factor,Offset.Zero){drawPath(outline, ink.copy(alpha=.7f),style=Stroke(1.4.dp.toPx()/factor,cap=StrokeCap.Round,join=StrokeJoin.Round))}
-        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().fillMaxHeight(.42f).heightIn(min=130.dp).testTag("mood-hero")) {
+        Spacer(Modifier.matchParentSize().then(background))
+        Spacer(Modifier.align(Alignment.TopEnd).padding(14.dp).size(46.dp).drawWithCache {
+            if (size.isEmpty()) return@drawWithCache onDrawBehind {}
+            val factor = size.width / 48f
+            val path = Path().apply {
+                addPath(outline)
+                transform(Matrix().apply { scale(factor, factor) })
+            }
+            val stroke = Stroke(1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            onDrawBehind { drawPath(path, ink.copy(alpha = .7f), style = stroke) }
+        })
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min=maxHeight).padding(horizontal=20.dp,vertical=12.dp),
             verticalArrangement=Arrangement.SpaceBetween) {
             Text(if(view.attributionIncomplete)period else "$period · "+(if(sky==MoodSky.HURT)RelationshipSummary.mood(view.state).primary.label else sky.label),color=Muted,style=MaterialTheme.typography.labelSmall)
