@@ -6,11 +6,13 @@ internal object ToolboxPreferences {
     const val ORDER_KEY="toolbox-order-v1"
     const val VIDEO_KEY="video-understanding-mode-v1"
     const val VIDEO_REVISION="video-understanding-revision-v1"
-    val defaultOrder=listOf("image","video","memory","contact")
+    val defaultOrder=listOf("image","video","memory","contact","stickers")
     enum class VideoMode { ORIGINAL, FRAMES }
     fun order(raw:String):List<String> {
         val array=JSONArray(raw)
         val values=(0 until array.length()).map{array.getString(it)}
+        val legacy=values.filterNot{it=="voice"}
+        if(legacy.size==4 && legacy.toSet()==defaultOrder.toSet()-"stickers" && values.count{it=="voice"}<=1)return legacy+"stickers"
         if (values.size == defaultOrder.size + 1 && values.toSet() == defaultOrder.toSet() + "voice") {
             return values.filterNot { it == "voice" }
         }

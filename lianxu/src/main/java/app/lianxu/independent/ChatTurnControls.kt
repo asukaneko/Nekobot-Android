@@ -88,10 +88,10 @@ internal object ChatFailureText {
 }
 @Composable internal fun ChatFailureDialog(text:String,guidance:FailureGuidance?,onAction:((FailureGuidanceAction)->Unit)?,dismiss:()->Unit){
     val clipboard=LocalClipboardManager.current
-    var copied by remember{mutableStateOf(false)}
+    val safe=remember(text){Diagnostics.redact(text)}
+    var expanded by remember(text){mutableStateOf(false)}
     val action=guidance?.action
-    val copy = { clipboard.setText(AnnotatedString(text)); copied=true }
-    val copyLabel = if(copied) "已复制" else "复制原文"
+    val copy = { clipboard.setText(AnnotatedString(safe)) }
     BackupSheet(guidance?.title?:"没发出去的原因",guidance?.summary?:"可以查看下面的详细原因，再决定是否重试。",dismiss,
         subtitleModifier=Modifier.testTag("turn-failure-guidance-summary"),footer={
             if(action!=null && onAction!=null && guidance.actionLabel.isNotBlank()) {
@@ -99,22 +99,23 @@ internal object ChatFailureText {
                     SheetPrimary(guidance.actionLabel,{onAction(action)},Modifier.testTag("turn-failure-action"))
                     SheetButtonRow {
                         BackupCancel(dismiss,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-dismiss"),"暂不")
-                        BackupCancel(copy,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-copy"),copyLabel)
+                        LianxuCopyButton("复制原文",Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-copy"),copy)
                     }
                 }
             } else SheetButtonRow {
                 BackupCancel(dismiss,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-dismiss"),"关闭")
-                SheetPrimary(copyLabel,copy,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-copy"))
+                LianxuCopyButton("复制原文",Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-copy"),copy)
             }
         }) {
         if(guidance!=null && guidance.steps.isNotEmpty()) SheetPanel(Modifier.testTag("turn-failure-guidance-steps"),accent=true) {
             guidance.steps.forEach { Text(it,style=MaterialTheme.typography.bodyMedium,color=Ink) }
         }
         SheetPanel {
-            SelectionContainer(Modifier.testTag("turn-failure-detail")) {
-                Text(text,Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState()),
+            SheetSettingRow(if(expanded)"收起技术详情" else "查看技术详情",Modifier.testTag("turn-failure-detail-toggle")){expanded=!expanded}
+            androidx.compose.animation.AnimatedVisibility(expanded){ SelectionContainer(Modifier.testTag("turn-failure-detail")) {
+                Text(safe,Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState()),
                     style=MaterialTheme.typography.bodySmall.copy(fontFamily=FontFamily.Monospace),color=Ink)
-            }
+            }}
         }
     }
 }

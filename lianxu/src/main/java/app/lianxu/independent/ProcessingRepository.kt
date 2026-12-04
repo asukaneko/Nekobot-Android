@@ -12,7 +12,8 @@ class ProcessingRepository(val store:Store) {
     suspend fun memoryRules()=read{memoryRules(it)}
     suspend fun saveMemoryRules(value:MemoryRules){saveMemorySetting { value }}
     private fun saveRules(db:SQLiteDatabase,value:MemoryRules):LocalResult {
-        require(value.valid());val old=memoryRules(db)
+        val old=memoryRules(db)
+        require(value.valid() && value.editedCountsValid(old.first))
         return if(old.first!=value||old.second==0)LocalResult.insert(db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",MemoryRules.KEY);put("value",value.json().put("version",old.second+1).toString())},SQLiteDatabase.CONFLICT_REPLACE)) else LocalResult.COMPLETED
     }
     /** Separate settings pages update only the fields they own, in the same transaction. */
@@ -52,14 +53,16 @@ class ProcessingRepository(val store:Store) {
 
     private fun sourceDialogues(db:SQLiteDatabase,friendId:String,after:Long,boundary:Long,recentOnly:Boolean):List<SourceDialogue> {
         val recent = if(recentOnly) NOT_RETIRED else ""
-        val sql = """SELECT t.id,t.user_message_id,t.assistant_message_id,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created
+        val sql = """SELECT t.id,t.user_message_id,t.assistant_message_id,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created,${Stickers.snapshotColumns("st")},${Stickers.snapshotColumns("ast")}
             FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id
+            LEFT JOIN message_stickers st ON st.message_id=u.id AND st.position=0
+            LEFT JOIN message_stickers ast ON ast.message_id=a.id
             $SOURCE_JOINS WHERE $VALID_SOURCE AND t.user_message_id>? AND t.user_message_id<=? $recent ORDER BY t.user_message_id"""
         return db.rawQuery(sql,arrayOf(friendId,after.toString(),boundary.toString())).use{c->buildList{
             while(c.moveToNext()){
                 val ref=SourceRef(friendId,c.getLong(1),c.getLong(3))
-                val user=Message(ref.turnId,friendId,c.getString(5),true,c.getLong(6),image=ChatImages.ref(db,ref.turnId))
-                val assistant=if(c.isNull(2))null else Message(c.getLong(2),friendId,c.getString(7),false,c.getLong(8))
+                val user=Message(ref.turnId,friendId,c.getString(5),true,c.getLong(6),image=ChatImages.ref(db,ref.turnId),sticker=Stickers.readSnapshot(c,9))
+                val assistant=if(c.isNull(2))null else Message(c.getLong(2),friendId,c.getString(7),false,c.getLong(8),sticker=Stickers.readSnapshot(c,13))
                 add(SourceDialogue(c.getString(0),ref,user,assistant,c.getString(4),ImageMemory.observations(db,ref)))
             }
         }}

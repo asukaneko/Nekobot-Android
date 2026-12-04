@@ -15,7 +15,8 @@ internal fun clusterMessages(messages:List<Message>,zone:ZoneId=ZoneId.systemDef
     messages.forEach {message->
         val minute=message.created/60000;val day=Instant.ofEpochMilli(message.created).atZone(zone).toLocalDate().toEpochDay()
         val old=lastOrNull()
-        if(old!=null&&old.friendId==message.friendId&&old.mine==message.mine&&old.minute==minute&&old.day==day){removeAt(lastIndex);add(old.copy(messages=old.messages+message))}
+        val separateRoleSticker=!message.mine && (message.sticker!=null || old?.messages?.lastOrNull()?.sticker!=null)
+        if(!separateRoleSticker&&old!=null&&old.friendId==message.friendId&&old.mine==message.mine&&old.minute==minute&&old.day==day){removeAt(lastIndex);add(old.copy(messages=old.messages+message))}
         else add(MessageCluster(message.id,message.mine,message.friendId,day,minute,listOf(message)))
     }
 }

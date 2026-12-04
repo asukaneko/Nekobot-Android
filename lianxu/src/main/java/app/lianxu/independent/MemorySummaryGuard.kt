@@ -5,6 +5,13 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** Process-local ownership. Starts, manual transactions and revocation share AppMutationGate. */
 internal class MemorySummaryGuard(private val now:()->Long={System.nanoTime()/1_000_000}) {
+    companion object {
+        // Stores keep their guard alive while a host or its running summary still uses the database.
+        private val databasePaths=java.util.WeakHashMap<MemorySummaryGuard,String>()
+        @Synchronized fun forDatabase(path:String):MemorySummaryGuard =
+            databasePaths.entries.firstOrNull{it.value==path}?.key
+                ?:MemorySummaryGuard().also{databasePaths[it]=path}
+    }
     class Ticket internal constructor(val friendId:String,val lease:ChatAttemptLease,val deadline:Long,val cancelled:()->Unit) {
         var timedOut=false;internal set
     }

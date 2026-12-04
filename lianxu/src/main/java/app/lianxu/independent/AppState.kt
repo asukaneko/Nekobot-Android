@@ -39,6 +39,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val ledger=ChatLedger(store)
     private val modelVault=ModelVault(application,vaultNamespace,store)
     private val diagnosticClient=LoggedTextChatClient(client)
+    internal val stickerClient:TextChatClient get()=diagnosticClient
     internal val backup=BackupRepository(store,modelVault)
     internal val modelAccess=ModelAccess(modelVault)
     internal val creationPolisher=RoleCreationPolish(viewModelScope,diagnosticClient,{modelAccess.credential(ModelPurpose.CHAT)},{modelAccess.current(ModelPurpose.CHAT,it)})
@@ -267,6 +268,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         Diagnostics.startLocalRecording(getApplication(), modelVault.statusNamespace)
         LianxuModule.roles.sync()
         HostModelSync.refresh(store,modelVault)
+        Stickers.collect(store)
         modelVault.list() // Register persisted model credentials before accepting user input.
         store.preference(EXPORT_DETAIL_PREF,"1")=="1"
     };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload(syncModels=false);markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { if(it is CancellationException)throw it;startupFailed=!ready;error="本地数据读取失败，请重试。" } } }
@@ -404,6 +406,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             open("chat",returnChat);goingBack=true
             return
         }
+        if(page=="toolbox-stickers" && activeId.isNotBlank()){open("chat",activeId);goingBack=true;return}
         if(page=="chat" && memoryChatReturn){memoryChatReturn=false;memoryChatRequest.consume();page="processing-role";return}
         if(page=="search-detail")page="search" else if(page=="settings-memory")page=memorySettingsReturn else if(page=="role-companion")page="toolbox-contact" else if(page.startsWith("toolbox-"))page="toolbox" else if(page=="role-voice"||page=="role-prompts"||page=="role-learning"||page=="role-relationship")page="detail" else if(page=="processing-role")page=processingReturn else if(page=="detail") page=detailReturn else { cancelSearch(); page="home" }; error=""
     }
@@ -435,6 +438,15 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(name.isBlank() || bio.isBlank()) { error="请填写名字和角色介绍。"; return }
         val f=Friend(UUID.randomUUID().toString(),name.trim(),bio.trim(),prompt.trim())
         save { store.add(listOf(f),demoGreeting=false); LianxuModule.roles.sync();reload(); open("chat",f.id) }
+    }
+    internal fun sendSticker(sticker:StickerSnapshot):Boolean {
+        if(saving||friends.none{it.id==activeId}||summaryGuard(activeId,false).sendBlocked)return false
+        return runner.sendSticker(activeId,sticker)
+    }
+    internal fun retryStickerLabel(turn:ChatTurn) {
+        if (turn.friendId == activeId && !summaryGuard(activeId,false).sendBlocked) {
+            runner.retry(turn, useStickerLabel=true)
+        }
     }
     fun send(text:String,onPersisted:()->Unit={}):Boolean=sendImage(text,null,onPersisted=onPersisted)
     fun sendImage(text:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,onPersisted:()->Unit={}):Boolean {

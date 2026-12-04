@@ -129,7 +129,7 @@ class HttpsTextChatClient(
                         if (capturedTrace?.links?.get("request_role") == "ordinary_chat") {
                             val tools = body.optJSONArray("tools")
                             put("voice_tool_provided", (0 until (tools?.length() ?: 0)).any { i ->
-                                tools?.optJSONObject(i)?.optJSONObject("function")?.optString("name") == "send_short_voice"
+                                tools?.optJSONObject(i)?.optJSONObject("function")?.optString("name") == OrderedChatReply.TOOL_NAME
                             })
                         }
                     }
@@ -329,7 +329,7 @@ class HttpsTextChatClient(
                 if(!legacyContentResult||allowedTools.isEmpty())visibility.append(content).takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))}
             }
             if(!choice.isNull("finish_reason")){
-                if(calls.values.any { "send_short_voice".contentEquals(it.name) }) observeVoice()
+                if(calls.values.any { OrderedChatReply.TOOL_NAME.contentEquals(it.name) }) observeVoice()
                 val reason=choice.getString("finish_reason")
                 if(reason in setOf("length","max_tokens","max_output_tokens"))throw StreamRejected("finish_length",detail=outputLimit?.let{"模型达到了当前配置的输出上限（$it token），回复未生成完。"}?:"模型达到了输出上限，回复未生成完。",reason=ChatFailure.TRUNCATED)
                 if(reason !in setOf("stop","end_turn","tool_calls"))reject("finish_value")
@@ -366,7 +366,7 @@ class HttpsTextChatClient(
             (Regex("model.{0,100}(?:does not support|doesn’t support|cannot support) (?:the )?(?:tools?|function calling)\\b|(?:tools?|function calling) (?:is|are) not supported (?:by|for|with) (?:this |the )?model").containsMatchIn(message))
     }.getOrDefault(false)
     private fun hasVoiceName(calls:JSONArray) = (0 until minOf(calls.length(),8)).any {
-        calls.optJSONObject(it)?.optJSONObject("function")?.optString("name")=="send_short_voice"
+        calls.optJSONObject(it)?.optJSONObject("function")?.optString("name")==OrderedChatReply.TOOL_NAME
     }
     internal fun parse(raw:String,key:String,allowedTools:Set<String> = emptySet(),retainContinuation:Boolean=false,outputLimit:Int?=null,observeVoice:()->Unit={}):TextChatResult {
         val choice=JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)?:return TextChatResult.Failure(ChatFailure.FORMAT)

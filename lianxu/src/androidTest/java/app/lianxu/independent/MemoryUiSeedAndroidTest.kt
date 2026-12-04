@@ -54,7 +54,7 @@ class MemoryUiSeedAndroidTest {
       } finally { bitmap.recycle() }
     }
   shot("after_list")
-  ui.onNodeWithText("更多").performClick();shot("after_list_menu");ui.onNodeWithText("总结记忆与维护").performClick();ui.onNodeWithTag("back").performClick()
+  ui.onNodeWithText("更多").performClick();shot("after_list_menu");ui.onNodeWithText("总结记忆与维护").performClick();ui.dismissMemoryMaintenance()
   ui.onNodeWithText("我写的").performClick();shot("after_mine")
   ui.onNodeWithText("她记下的").performClick();ui.onNodeWithTag("memory-$detailId").performClick();shot("after_detail")
   ui.onNodeWithTag("memory-detail-menu").performClick();shot("after_more")

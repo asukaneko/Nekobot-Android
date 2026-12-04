@@ -248,20 +248,26 @@ internal object ChatToolJournal {
     }
 }
 
-/**
- * Protocol C: the visible reply is plain text, so the normal path streams everything through.
- * The first non-whitespace character decides once: '{' keeps compatibility with a model that still
- * answers in the old JSON envelope (only its `reply` field is surfaced), anything else is prose and
- * never gets swallowed as JSON.
- */
+/** Wait for the first object key before interpreting an opening brace as a legacy envelope. */
 internal class ChatDisplayDecoder {
-    private val prefix=StringBuilder();private val json=ReplyTextPreview();private var mode=0
-    fun append(text:String):String {
-        if(mode==1)return json.append(text)
-        if(mode==2)return text
-        prefix.append(text);val first=prefix.firstOrNull{!it.isWhitespace()}?:return ""
-        mode=if(first=='{')1 else 2
-        val buffered=prefix.toString();prefix.clear()
-        return if(mode==1)json.append(buffered)else buffered
+    private val prefix = StringBuilder()
+    private val json = ReplyTextPreview()
+    private var prose = false
+    private var envelope = false
+
+    fun append(text: String): String {
+        if (prose) return text
+        if (envelope) return json.append(text)
+        prefix.append(text)
+        val start = prefix.indexOfFirst { !it.isWhitespace() }
+        if (start < 0) return ""
+        if (prefix[start] == '{') {
+            val next = (start + 1 until prefix.length).firstOrNull { !prefix[it].isWhitespace() } ?: return ""
+            envelope = prefix[next] == '"' || prefix[next] == '}'
+        }
+        prose = !envelope
+        val buffered = prefix.toString()
+        prefix.clear()
+        return if (prose) buffered else json.append(buffered)
     }
 }

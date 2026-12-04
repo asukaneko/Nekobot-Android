@@ -175,6 +175,7 @@ class LianxuActivity : FragmentActivity() {
             "toolbox"->ToolboxScreen(vm)
             "role-voice"->BreezeRoleSettings(vm)
             "toolbox-image"->ToolboxImageScreen(vm)
+            "toolbox-stickers"->StickerLibrary(vm)
             "toolbox-video"->ToolboxVideoScreen(vm)
             "toolbox-memory"->ToolboxMemoryScreen(vm)
             "toolbox-contact"->ToolboxContactScreen(vm)

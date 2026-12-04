@@ -35,6 +35,7 @@ class MemoryVectorTest {
         db.execSQL("CREATE TABLE message_history(message_id INTEGER NOT NULL,revision INTEGER NOT NULL,body TEXT NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(message_id,revision))")
         db.execSQL("INSERT INTO memory_history VALUES(?,1,'{}')", arrayOf(kept.id))
         db.execSQL("INSERT INTO message_history VALUES(?,1,'旧版本',0)", arrayOf(turn.userMessageId))
+        for (table in listOf("message_stickers", "sticker_library", "sticker_assets")) db.execSQL("DROP TABLE $table")
         db.execSQL("DROP TABLE memory_vectors")
         db.execSQL("INSERT INTO preferences VALUES('memory-vectors-v1:a','old cache')")
         db.version = 21
@@ -42,13 +43,13 @@ class MemoryVectorTest {
         store = Store(c, name)
         repo = ProcessingRepository(store)
         val upgraded = store.readableDatabase
-        assertEquals(23, upgraded.version)
+        assertEquals(24, upgraded.version)
         val tables = upgraded.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { rows ->
             buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
         }
         assertFalse("memory_history" in tables)
         assertFalse("message_history" in tables)
-        assertTrue("memory_vectors" in tables)
+        assertTrue(tables.containsAll(listOf("memory_vectors", "sticker_assets", "sticker_library", "message_stickers")))
         assertEquals(kept.id, repo.memories("a").single().id)
         assertEquals("升级前的原话", store.messagesFor("a").single { it.id == turn.userMessageId }.text)
         assertEquals("", store.preference("memory-vectors-v1:a", ""))
@@ -57,12 +58,13 @@ class MemoryVectorTest {
     @Test fun upgrading22DropsOnlyRebuildableVectorRows()=runBlocking {
         val m=memory()
         val db=store.writableDatabase
+        for (table in listOf("message_stickers", "sticker_library", "sticker_assets")) db.execSQL("DROP TABLE $table")
         db.execSQL("DROP TABLE memory_vectors")
         db.execSQL("INSERT INTO preferences VALUES(?,?)",arrayOf("memory-vectors-v1:a","x".repeat(3*1024*1024)))
         db.execSQL("INSERT INTO preferences VALUES('retained-setting','kept')")
         db.version=22;store.close()
         store=Store(c,name);repo=ProcessingRepository(store)
-        assertEquals(23,store.readableDatabase.version)
+        assertEquals(24,store.readableDatabase.version)
         assertEquals("kept",store.preference("retained-setting",""))
         assertEquals("",store.preference("memory-vectors-v1:a",""))
         assertEquals(m.id,repo.memories("a").single().id)

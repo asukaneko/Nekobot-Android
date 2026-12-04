@@ -83,17 +83,20 @@ class ToolboxUiTest {
             screenshot.recycle()
         }
     }
-    @Test fun allFourCardsNavigateAndOldControlsAreReallyMoved(){
+    @Test fun allFiveCardsNavigateAndOldControlsAreReallyMoved(){
         val old=MemoryRules(52,19,17,proactiveRecall=false,immediateWrite=true,recallRounds=8,recallTokens=6000,recallPerCall=2000,adaptiveContext=true,reviewRounds=7)
         runBlocking{vm.processing.saveMemoryRules(old);vm.processing.read{ChatImages.setEnabled(it,true)}}
         home();ui.onNodeWithTag("toolbox-subtitle").assertTextEquals("为陪伴增添更多可能");shot("01-toolbox-compact")
+        ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("tool-card-stickers"))
+        ui.onNodeWithTag("tool-card-stickers").performClick();ui.onNodeWithTag("sticker-import").assertIsDisplayed();back()
+        ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("tool-card-image"))
         ui.onNodeWithTag("tool-card-image").performClick();ui.onNodeWithTag("auxiliary-vision-switch").assertIsOn();ui.onNodeWithTag("purpose-select-aux-vision").assertIsDisplayed();shot("02-image-settings")
         ui.onNodeWithTag("auxiliary-vision-switch").performClick();ui.waitUntil(10000){runBlocking{vm.processing.read{!ChatImages.enabled(it)}}};back()
         ui.onNodeWithTag("tool-card-memory").performClick();ui.onNodeWithTag("rules-recall-enabled").assertIsOff();ui.onNodeWithTag("rules-write-enabled").assertIsOn()
         ui.onNodeWithTag("rules-recall-info").performClick();ui.onNodeWithText("聊天时，她可以主动查找相关记忆和过往聊天。").assertIsDisplayed();ui.onNodeWithTag("rules-help-close").performClick()
         ui.onNodeWithTag("rules-recall-enabled").performClick();ui.onNodeWithTag("rules-write-enabled").performClick()
         assertEquals(old,runBlocking{vm.processing.memoryRules().first})
-        ui.onNodeWithTag("memory-tools-save").performClick();ui.waitUntil(10000){runBlocking{vm.processing.memoryRules().first==old.copy(proactiveRecall=true,immediateWrite=false)}};shot("03-memory-tools");back()
+        ui.onNodeWithTag("memory-tools-save").performClick();ui.waitUntil(10000){runBlocking{vm.processing.memoryRules().first==old.copy(proactiveRecall=true,immediateWrite=false)}};ui.waitUntil(10000){ui.onAllNodesWithTag("memory-tools-status").fetchSemanticsNodes().isNotEmpty()};shot("03-memory-tools");back()
         ui.onNodeWithTag("tool-card-video").performClick()
         ui.waitUntil(10000){runCatching{ui.onNodeWithTag("video-mode-frames").assertIsSelected();true}.getOrDefault(false)}
         ui.onNodeWithText("智能均匀抽帧（推荐）").assertIsDisplayed()

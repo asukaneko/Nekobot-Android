@@ -50,6 +50,7 @@ internal class ReplyDelivery {
      * assistant content when it was still a draft, and retain prefixes from previous rounds. */
     fun finishOrdered(parts: List<ReplyPart>): List<ReplyPart>? {
         if(stopped) return null
+        if (shown > 0 && parts.any { it.sticker }) nextResponse()
         var repeated=0
         while(repeated<minOf(restored.size,parts.size) && restored[repeated]==parts[repeated].text) repeated++
         val planned = parts.drop(repeated)
@@ -59,7 +60,8 @@ internal class ReplyDelivery {
         } ?: 0
         val tail = planned.drop(overlap)
         if(current.take(shown)!=tail.take(shown).map { it.text }) return null
-        current=tail.map { it.text }
+        // Only text can have streamed. Structured media is published with the final transaction.
+        current=tail.filterNot { it.sticker }.map { it.text }
         finished=true
         settle()
         return earlier.dropLast(overlap).map { ReplyPart(it,false) } + planned

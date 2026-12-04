@@ -26,7 +26,17 @@ class PendingChatImage private constructor(val mime:String,internal val source:I
     override fun toString()="PendingChatImage($mime,${source.size} bytes)"
 }
 
-data class ChatImageRef(val friendId:String,val messageId:Long,val path:String,val mime:String,val hash:String,val width:Int,val height:Int,val revision:Long=1,val storageKind:String="legacy-normalized")
+internal object ChatImageStorage {
+    const val LEGACY = "legacy-normalized"
+    const val ORIGINAL = "original"
+    const val CHUNKED = "chunked-original"
+    fun checked(kind:String):String {
+        require(kind==LEGACY || kind==ORIGINAL || kind==CHUNKED)
+        return kind
+    }
+}
+
+data class ChatImageRef(val friendId:String,val messageId:Long,val path:String,val mime:String,val hash:String,val width:Int,val height:Int,val revision:Long=1,val storageKind:String=ChatImageStorage.LEGACY)
 class WireImage private constructor(val mime:String,private val data:ByteArray?,private val file:java.io.File?,val description:String,internal val videoFrame:Boolean=false) {
     constructor(mime:String,bytes:ByteArray,description:String=""):this(mime,bytes,null,description,false)
     internal val size:Long get()=data?.size?.toLong()?:requireNotNull(file).length()
@@ -84,7 +94,7 @@ internal object ChatImages {
         val path="chat-images/${UUID.randomUUID()}/"+if(large)"original.json"else "original."+when(image.mime){"image/png"->"png";"image/webp"->"webp";else->"jpg"}
         if(large)OriginalChunks.put(db,friendId,path,image.source,image.hash)
         else db.insertOrThrow("role_assets",null,ContentValues().apply{put("friend_id",friendId);put("path",path);put("kind","attachment");put("mime",image.mime);put("data",image.source.bytes())})
-        db.insertOrThrow("chat_images",null,ContentValues().apply{put("friend_id",friendId);put("message_id",messageId);put("path",path);put("mime",image.mime);put("hash",image.hash);put("width",image.width);put("height",image.height);put("revision",1);put("storage_kind",if(large)"chunked-original"else"original")})
+        db.insertOrThrow("chat_images",null,ContentValues().apply{put("friend_id",friendId);put("message_id",messageId);put("path",path);put("mime",image.mime);put("hash",image.hash);put("width",image.width);put("height",image.height);put("revision",1);put("storage_kind",if(large) ChatImageStorage.CHUNKED else ChatImageStorage.ORIGINAL)})
     }
     fun ref(db:SQLiteDatabase,messageId:Long):ChatImageRef?=db.rawQuery("SELECT friend_id,message_id,path,mime,hash,width,height,revision,storage_kind FROM chat_images WHERE message_id=?",arrayOf(messageId.toString())).use{c->if(!c.moveToFirst())null else ChatImageRef(c.getString(0),c.getLong(1),c.getString(2),c.getString(3),c.getString(4),c.getInt(5),c.getInt(6),c.getLong(7),c.getString(8))}
     private val cacheGate=Any()
@@ -95,7 +105,7 @@ internal object ChatImages {
         val temp=java.io.File.createTempFile("read-",".image",root)
         try{
             fun size(path:String)=db.rawQuery("SELECT length(data) FROM role_assets WHERE friend_id=? AND path=?",arrayOf(ref.friendId,path)).use{check(it.moveToFirst());it.getInt(0)}
-            if(ref.storageKind=="chunked-original"){
+            if(ref.storageKind==ChatImageStorage.CHUNKED){
                 val m=OriginalChunks.parse(RoleAssets.read(db,ref.friendId,ref.path,size(ref.path)),ref.path);check(m.hash==ref.hash)
                 OriginalChunks.extract(m,temp){p->RoleAssets.read(db,ref.friendId,p.path,p.size)}
             }else{
