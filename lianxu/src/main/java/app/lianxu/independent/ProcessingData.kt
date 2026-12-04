@@ -51,7 +51,11 @@ data class StoredMemory(val id:String,val friendId:String,val category:MemoryCat
         return StoredMemory(j.getString("id"),j.getString("character"),category,j.getString("text"),MemoryLife.valueOf(j.optString("life","ACTIVE")),j.optBoolean("core"),j.optBoolean("locked"),j.optBoolean("manual"),j.getInt("version"),j.optBoolean("valid",true),if(j.isNull("dateExpression"))null else j.getString("dateExpression"),if(j.isNull("eventDate"))null else j.getString("eventDate"),(0 until a.length()).map{MemoryEvidence.from(a.getJSONObject(it))},if(category.modern)MemoryAbout.valueOf(j.getString("about")) else null,if(category.modern)(0 until tags.length()).map{tags.getString(it)} else emptyList(),if(category.modern&&!j.isNull("dueExpression"))j.getString("dueExpression") else null,if(category.modern&&!j.isNull("dueDate"))j.getString("dueDate") else null,if(j.has("expiresAt")&&!j.isNull("expiresAt"))j.getLong("expiresAt") else null,if(j.isNull("dateType"))null else j.getString("dateType"),if(j.isNull("annualMonthDay"))null else MemoryDates.monthDay(j.getString("annualMonthDay")),createdAt=if(j.has("createdAt"))j.getLong("createdAt")else (0 until a.length()).map{a.getJSONObject(it).getLong("at")}.minOrNull()?:AppServices.companionClock(),importance=runCatching{MemoryImportance.valueOf(j.optString("importance"))}.getOrNull(),gist=j.optString("gist").takeIf{it.isNotBlank()&&it!="null"}?.take(40),trace=j.optString("trace").takeIf{it.isNotBlank()&&it!="null"}?.take(8),userDeleted=j.optBoolean("userDeleted",false),deletedAt=if(j.isNull("deletedAt"))null else j.getLong("deletedAt")).also{it.createdAtStored=j.has("createdAt")}
     }}
 }
-internal fun stableDigest(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString(""){"%02x".format(it)}
+internal fun ByteArray.hexDigest():String {
+    val alphabet="0123456789abcdef"
+    return buildString(size*2){for(value in this@hexDigest){val n=value.toInt() and 255;append(alphabet[n ushr 4]);append(alphabet[n and 15])}}
+}
+internal fun stableDigest(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).hexDigest()
 /** Program-resolved single days only; ambiguous expressions never fall back to invented model dates. */
 object MemoryDates {
     fun monthDay(value:String):String {

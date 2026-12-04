@@ -63,7 +63,11 @@ class MemoryV2UiTest {
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-link-film-rain").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-link-film-rain").performClick()
         ui.onNodeWithText("那天一直下雨").assertIsDisplayed()
-        ui.onNodeWithTag("memory-detail-menu").performClick();ui.onNodeWithTag("memory-lock-toggle").performClick()
+        ui.onNodeWithTag("memory-detail-menu").performClick()
+        ui.onNodeWithText("查看来源快照").assertIsDisplayed()
+        ui.onNodeWithText("版本历史").assertDoesNotExist()
+        ui.captureSheet("06-memory-detail-menu-light")
+        ui.onNodeWithTag("memory-lock-toggle").performClick()
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="rain"}.locked}}
         ui.onNodeWithTag("back").performClick();ui.onNodeWithTag("memory-timeline").assertExists()
         ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()

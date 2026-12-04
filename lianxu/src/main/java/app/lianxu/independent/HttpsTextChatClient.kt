@@ -273,7 +273,7 @@ class HttpsTextChatClient(
     private fun readSse(reader:BufferedReader,onEvent:(TextStreamEvent)->Unit,key:String,allowedTools:Set<String>,retainContinuation:Boolean,legacyContentResult:Boolean,guard:SseStreamGuard,observeVoice:()->Unit,beforeRead:()->Unit,onProgress:(SseStreamGuard)->Unit,outputLimit:Int?=null):TextChatResult {
         data class Partial(val id:StringBuilder=StringBuilder(),val name:StringBuilder=StringBuilder(),val args:StringBuilder=StringBuilder())
         val data=StringBuilder();val text=StringBuilder();val reasoning=StringBuilder();val protocolReasoning=StringBuilder();val calls=sortedMapOf<Int,Partial>()
-        val events=TextStreamEventCoalescer(onEvent);var reasoningField:String?=null
+        val visibility=StreamVisibleText();val events=TextStreamEventCoalescer(onEvent);var reasoningField:String?=null
         var finished=false;var done=false;var finish=""
         // Every rejection names the check that fired, so the log never has to guess "format error".
         fun reject(check:String,detail:String=""):Nothing=throw StreamRejected(check,detail)
@@ -326,7 +326,7 @@ class HttpsTextChatClient(
                 if(text.length>100000)reject("content_limit","chars=${text.length}")
                 // Typed consumers preview draft content; legacy tool streams still wait for validation.
                 // Tool arguments are a different field and never enter either display channel.
-                if(!legacyContentResult||allowedTools.isEmpty())events.append(TextStreamEvent.Content(content))
+                if(!legacyContentResult||allowedTools.isEmpty())visibility.append(content).takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))}
             }
             if(!choice.isNull("finish_reason")){
                 if(calls.values.any { "send_short_voice".contentEquals(it.name) }) observeVoice()
@@ -338,14 +338,14 @@ class HttpsTextChatClient(
             }
         }
         var firstLine=true
-        while(true){beforeRead();if(guard.progressDue()){onProgress(guard);guard.progressed()}
+        while(!done){beforeRead();if(guard.progressDue()){onProgress(guard);guard.progressed()}
             var line=reader.readLine()?:break
             // A UTF-8 BOM belongs to the body, not to the first `data:` field.
             if(firstLine){firstLine=false;if(line.isNotEmpty()&&line[0]=='\uFEFF')line=line.removePrefix("\uFEFF")}
             guard.line(line)?.let{reject(it)}
             if(line.isEmpty())event() else if(line.startsWith("data:")){data.append(line.substring(5).removePrefix(" ")).append('\n');if(data.length>256*1024)reject("data_limit","chars=${data.length}")}
         }
-        event();events.flush();if(!done||!finished)throw StreamRejected("incomplete",reason=ChatFailure.TRUNCATED)
+        event();if(done && finished)visibility.finish().takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))};events.flush();if(!done||!finished)throw StreamRejected("incomplete",reason=ChatFailure.TRUNCATED)
         if(calls.isEmpty()&&finish=="tool_calls")reject("tool_calls_missing")
         if(calls.isNotEmpty()&&(finish!="tool_calls"||calls.keys.toList()!=(0 until calls.size).toList()))reject("tool_calls_shape")
         val message=JSONObject().put("content",text.toString())

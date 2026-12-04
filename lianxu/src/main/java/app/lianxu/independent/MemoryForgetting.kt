@@ -44,6 +44,24 @@ internal object MemoryForgetting:MemoryRecallSink {
             if(c.moveToFirst()&&(!m.createdAtStored||c.getLong(5)==m.createdAt))MemoryRecallState(c.getLong(0),c.getInt(1),c.getDouble(2),c.getDouble(3),if(c.isNull(4))null else c.getString(4))else null}
         return old?:MemoryRecallState(initial,0,importance(m).halfLife,100.0)
     }
+    /** A matching persisted creation identity already satisfies ensure without four statements per memory. */
+    fun clarities(db:SQLiteDatabase,role:String,values:List<StoredMemory>,at:Long,ensure:Boolean=false):Map<String,Double>{
+        if(values.isEmpty())return emptyMap()
+        if(ensure)check(db.inTransaction()&&!db.isReadOnly)
+        val saved=db.rawQuery("""SELECT memory_id,memory_created_at,last_recalled_at,recall_count,half_life_days,anchor_clarity,last_reinforce_day
+            FROM memory_recall_state WHERE friend_id=?""",arrayOf(role)).use{c->buildMap{
+            while(c.moveToNext())put(c.getString(0),c.getLong(1) to MemoryRecallState(c.getLong(2),c.getInt(3),c.getDouble(4),c.getDouble(5),c.getString(6)))
+        }}
+        return values.associate{m->
+            val row=saved[m.id]
+            val state=when{
+                row!=null && (row.first==m.createdAt || !ensure && !m.createdAtStored)->row.second
+                ensure->ensure(db,m,at)
+                else->MemoryRecallState(m.createdAt,0,importance(m).halfLife,100.0)
+            }
+            m.id to state.clarity(at)
+        }
+    }
     fun ensure(db:SQLiteDatabase,m:StoredMemory,now:Long):MemoryRecallState {
         check(db.inTransaction()&&!db.isReadOnly)
         // An overwritten ID with another creation identity is a new memory.

@@ -53,6 +53,7 @@ class DailyAgendaWorker(context:Context,params:WorkerParameters):CoroutineWorker
         val role=inputData.getString("role")?:return Result.failure()
         val core=CompanionRepository(store,AppServices.companionClock)
         if(core.contactPolicies()[role]!="enabled")return Result.success()
+        ChatLedger(store).recoverInterrupted()
         if(CompanionRuntime.busy(role)||core.inputPending(role))return Result.retry()
         val planner=DailyPlanner(core)
         try{coroutineScope {

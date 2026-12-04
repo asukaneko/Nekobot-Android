@@ -44,23 +44,33 @@ internal fun RoleContext.beforeCurrent():RoleContext {
 /** Internal evolution uses traced experiences/results, not approval or a satisfaction reward. */
 internal object RoleLearningProjector {
     fun project(entries:List<RoleEntry>,actualActions:List<RoleActualAction> = entries.mapNotNull{it.action},controls:Map<String,LearningControl> = emptyMap()):List<RoleLearningState> {
-        val states=linkedMapOf<String,RoleLearningState>()
         val actions=actualActions.associateBy{it.replyId}
-        for(entry in entries.sortedBy{it.source.turnId}){
+        val replay=Accumulator(controls, actions::get)
+        entries.sortedBy{it.source.turnId}.forEach(replay::append)
+        return replay.states.values.toList()
+    }
+
+    class Accumulator(private val controls:Map<String,LearningControl>,private val actionFor:(Long?)->RoleActualAction?) {
+        val states=linkedMapOf<String,RoleLearningState>()
+        private val results=mutableMapOf<String,MutableSet<Long>>()
+        private fun include(id:String, additions:Collection<Long>):Set<Long> =
+            results.getOrPut(id){linkedSetOf()}.apply{addAll(additions)}
+
+        fun append(entry:RoleEntry){
             val flow=entry.flow
             flow.learning?.let{change->
                 val previous=states[change.id]
                 when(change.phase){
                     "propose"->if(previous==null)states[change.id]=RoleLearningState(change.id,change.kind,change.scope,change.content,"candidate",entry.source,reason="候选尚无独立结果",origin=change.origin.orEmpty().ifBlank{"chat"},temperature=LearningHeat(at=entry.at))
                     "revise"->if(previous!=null){
-                        val priorResults=change.evidence.filter{it.layer=="action"&&it.source.turnId!=entry.source.turnId&&actions.containsKey(it.messageId)}.mapNotNull{it.messageId}.toSet()
+                        val priorResults=change.evidence.filter{it.layer=="action"&&it.source.turnId!=entry.source.turnId&&actionFor(it.messageId)!=null}.mapNotNull{it.messageId}.toSet()
                         val freshEvidence=change.evidence.any{it.layer=="fact"&&it.source==entry.source}
                         if(change.lightRevision){
                             // Rebuild in user-message order. A retry of the same message is not another confirmation.
                             if(!freshEvidence || entry.source.turnId<=previous.source.turnId)return@let
                             val anchor=controls[change.id]?.anchor(previous.temperature,entry.at) ?: previous.temperature
                             states[change.id]=previous.copy(temperature=anchor.reinforced(entry.at),content=change.content,
-                                state="active",source=entry.source,version=previous.version+1,supportingResults=previous.supportingResults+priorResults,
+                                state="active",source=entry.source,version=previous.version+1,supportingResults=include(change.id,priorResults),
                                 reason="这次交流中的原话印证或修订了先前的学习")
                             return@let
                         }
@@ -68,26 +78,25 @@ internal object RoleLearningProjector {
                             flow.appraisal.certainty in setOf("reported","inference") && flow.appraisal.eventRelation !in setOf("repetition","uncertain")
                         val supported=newResult && priorResults.isNotEmpty() && freshEvidence && entry.source!=previous.source &&
                             entry.claimKind in setOf("reported_event","interaction")
-                        states[change.id]=previous.copy(temperature=if(supported && priorResults.any{it !in previous.supportingResults})(controls[change.id]?.anchor(previous.temperature,entry.at) ?: previous.temperature).reinforced(entry.at) else previous.temperature,content=change.content,state=if(supported)"active"else"developing",source=entry.source,version=previous.version+1,supportingResults=if(supported)previous.supportingResults+priorResults else previous.supportingResults,
+                        states[change.id]=previous.copy(temperature=if(supported && priorResults.any{it !in previous.supportingResults})(controls[change.id]?.anchor(previous.temperature,entry.at) ?: previous.temperature).reinforced(entry.at) else previous.temperature,content=change.content,state=if(supported)"active"else"developing",source=entry.source,version=previous.version+1,supportingResults=if(supported)include(change.id,priorResults) else previous.supportingResults,
                             reason=if(supported)"先前候选、真实行动及新的有来源经历/结果共同支持本次有范围修订"else"依据不足以确定，保留可修正的变化候选")
                     }
                     "pause"->if(previous!=null)states[change.id]=previous.copy(state="paused",pausedAt=entry.at,source=entry.source,reason="有来源的反例或明确停止")
                 }
             }
             for(feedback in flow.feedback){
-                val action=actions[feedback.actionMessage]?:continue
+                val action=actionFor(feedback.actionMessage)?:continue
                 for(id in action.usedLearningIds){
                     val value=states[id]?:continue
                     if(feedback.verdict=="helpful" && action.replyId !in value.supportingResults){
                         val anchor=controls[id]?.anchor(value.temperature,entry.at) ?: value.temperature
-                        states[id]=value.copy(temperature=anchor.reinforced(entry.at),supportingResults=value.supportingResults+action.replyId)
+                        states[id]=value.copy(temperature=anchor.reinforced(entry.at),supportingResults=include(id,listOf(action.replyId)))
                     } else if(value.kind=="habit" && feedback.verdict=="unhelpful"){
                         states[id]=value.copy(state="paused",pausedAt=entry.at,source=entry.source,version=value.version+1,reason="实际结果显示此相处方法在该范围失效；暂停方法，不改变身份或惩罚用户")
                     }
                 }
             }
         }
-        return states.values.toList()
     }
 }
 
@@ -132,7 +141,7 @@ internal object RoleUnderstandingContract {
         }
         fun evidence(j:JsonObject):List<RoleEvidence> =j.array("evidence").map{element->
             val e=element.asJsonObject;val id=e.number("source");val layer=e.text("layer")
-            val ref=context.knownSources[id]?:fail("UNKNOWN_SOURCE")
+            val ref=context.knownSources[id] ?: context.actions.find{layer=="action" && it.source.turnId==id && it.replyId==id}?.source ?: fail("UNKNOWN_SOURCE")
             if(learningOnly && (ref.characterId!=context.role || ref.turnId>context.current.turnId))fail("UNKNOWN_SOURCE")
             if(layer !in setOf("fact","interpretation","action"))fail("EVIDENCE_LAYER")
             if(id==context.current.turnId&&layer!="fact")fail("SELF_SUPPORT")
@@ -238,7 +247,7 @@ internal object RoleUnderstandingContract {
         if(required!=flow.dependencies.toSet())fail("DEPENDENCY_SET")
         for(e in required){
             if(e.source.characterId!=context.role)fail("CROSS_ROLE_EVIDENCE")
-            if(context.knownSources[e.source.turnId]!=e.source)fail("SOURCE_CHANGED")
+            if(context.knownSources[e.source.turnId]!=e.source && !(e.layer=="action" && e.messageId==e.source.turnId && context.actions.any{it.source==e.source && it.replyId==e.messageId}))fail("SOURCE_CHANGED")
             when(e.layer){
                 "fact"->Unit
                 "interpretation"->if(context.entries.none{it.source==e.source&&it.flow.revision==e.interpretationRevision})fail("INVALID_INTERPRETATION_DEPENDENCY")

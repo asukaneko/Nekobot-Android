@@ -51,6 +51,16 @@ data class ModelConfig(val id:String,val name:String,val providerId:String,val b
     /** Missing/zero is the legacy contract: keep that saved configuration's original output. */
     fun memoryOutputLimit()=if(memoryOutputTokens==0)outputTokens else memoryOutputTokens
 }
+internal fun validModelMetadata(config:ModelConfig)=
+    config.id.matches(Regex("[a-zA-Z0-9-]{1,80}"))
+        && config.name.length<=200
+        && config.modelId.length<=200
+        && config.baseUrl.length<=2000
+        && ConfigRules.validate(config,"validation-placeholder")==null
+        && ThinkingMode.entries.any{it.key==config.thinkingMode}
+        && config.thinkingCustom.length<=4000
+        && ThinkingFields.customError(config.thinkingCustom)==null
+
 object ConfigRules {
     fun urlError(value:String):String? = try {
         val u=URI(value)

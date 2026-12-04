@@ -107,8 +107,15 @@ private suspend fun LazyListState.showEndOf(index:Int){
     memoryBatch?.let{batch->ChatMemoryPillDetails(vm,friend.id,batch){memoryBatch=null}}
     val parameterCards=rememberParameterCards(vm,friend.id)
     // Pending prefixes are durable already, but the attempt preview owns their one visible copy.
-    val pendingBodies=vm.turns.filter{it.friendId==friend.id&&it.state==TurnState.PENDING&&vm.chatPreview?.let{p->p.turnId==it.id&&p.attempt==it.attempt}==true}.mapNotNull{it.assistantMessageId}.toSet()
-    val messages=vm.messages.filter{it.friendId==friend.id&&it.id !in pendingBodies}
+    val turns=remember(vm.turns,friend.id){vm.turns.filter{it.friendId==friend.id}}
+    val byUser=remember(turns){turns.associateBy{it.userMessageId}}
+    val byAssistant=remember(turns){buildMap{turns.forEach{turn->turn.assistantMessageId?.let{putIfAbsent(it,turn)}}}}
+    val openTurn=turns.lastOrNull()?.takeIf{it.state!=TurnState.COMPLETED}
+    val preview=vm.chatPreview?.takeIf{openTurn?.state==TurnState.PENDING&&it.turnId==openTurn.id&&it.attempt==openTurn.attempt}
+    val previewTurn=vm.chatPreview?.turnId
+    val previewAttempt=vm.chatPreview?.attempt
+    val pendingBody=remember(turns,previewTurn,previewAttempt){turns.firstOrNull{it.id==previewTurn&&it.attempt==previewAttempt&&it.state==TurnState.PENDING}?.assistantMessageId}
+    val messages=remember(vm.messages,friend.id,pendingBody){vm.messages.filter{it.friendId==friend.id&&it.id!=pendingBody}}
     val entrance = remember(friend.id) { ChatBubbleEntranceTracker(messages.map { it.id }.toSet()) }
     val latestRoleMessageId=messages.lastOrNull{!it.mine}?.id
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
@@ -116,15 +123,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
     LaunchedEffect(friend.id, latestSettled, lifecycleState) {
         if (vm.isReadingChat(friend.id)) vm.markChatRead(friend.id)
     }
-    val pills=vm.memoryPills.filter{it.friendId==friend.id}
+    val pills=remember(vm.memoryPills,friend.id){vm.memoryPills.filter{it.friendId==friend.id}}
     val timeline=remember(messages,pills){chatTimeline(messages,pills)}
-    val openTurn=vm.turns.lastOrNull{it.friendId==friend.id}?.takeIf{it.state!=TurnState.COMPLETED}
-    val preview=vm.chatPreview?.takeIf{openTurn?.state==TurnState.PENDING&&it.turnId==openTurn.id&&it.attempt==openTurn.attempt}
-    val capsuleFrames=buildMap{
-        vm.turns.filter{it.friendId==friend.id}.forEach{turn->
-            putAll(chatCapsuleFrames(if(preview?.turnId==turn.id)preview.tools else turn.toolActivities,emptyList(),turn.id))
-        }
+    val staticFrames=remember(turns,pills,preview?.turnId){buildMap{
+        turns.forEach{turn->if(turn.id!=preview?.turnId && turn.toolActivities.isNotEmpty())putAll(chatCapsuleFrames(turn.toolActivities,emptyList(),turn.id))}
         putAll(chatCapsuleFrames(emptyList(),pills))
+    }}
+    val capsuleFrames=remember(staticFrames,preview?.turnId,preview?.tools){
+        if(preview==null)staticFrames else staticFrames+chatCapsuleFrames(preview.tools,emptyList(),preview.turnId)
     }
     val capsuleMotion=remember(friend.id){ChatCapsuleMotionTracker(capsuleFrames)}
     val durationScale=rememberCoroutineScope().coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor?:1f
@@ -183,6 +189,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     candidate=context.contentResolver.openInputStream(uri)?.let{if(video)ChatVideos.prepare(it,context.cacheDir,extract){jobContext.ensureActive()}else ChatImages.prepare(it,context.cacheDir)}?:error("无法打开图片或视频")
                 }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if(vm.chatDrafts[friend.id]!==draftState)return@launch
                 selectedImage?.close();selectedImage=requireNotNull(candidate);candidate=null;draftVersion++;imageError=""
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){imageError=e.message?:"无法读取图片或视频，请重新选择"}
@@ -318,26 +325,32 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     var bounds by remember(message.id){mutableStateOf(Rect.Zero)}
                                     val shape=RoundedCornerShape(topStart=if(!group.mine)6.dp else 18.dp,topEnd=if(group.mine)6.dp else 18.dp,bottomStart=18.dp,bottomEnd=18.dp)
                                     if(!message.mine){
-                                        val turn=vm.turns.firstOrNull{it.assistantMessageId==message.id}
+                                        val turn=byAssistant[message.id]
                                         val activities=turn?.toolActivities.orEmpty()
                                         // Receipts from the final attempt keep the thinking offset they were
                                         // first shown at; the stored reply carries the same accumulated text,
                                         // so the finished message shows thinking A, receipt, thinking B.
                                         val placed=placedReceipts(activities,turn?.attempt)
-                                        val interleaved=placed.isNotEmpty()&&message.displayReasoning.isNotBlank()
+                                        val reasoning=if(message.hasStoredReasoning) {
+                                            val loaded by produceState(message.displayReasoning,message){
+                                                value=vm.processing.store.reasoning(friend.id,message.id)
+                                            }
+                                            loaded
+                                        } else ""
+                                        val interleaved=placed.isNotEmpty()&&reasoning.isNotBlank()
                                         val outside=if(interleaved)activities.filterNot{it in placed} else activities
                                         CompositionLocalProvider(LocalChatCapsuleOwner provides turn?.id.orEmpty()){
                                         ChatToolActivities(outside,Modifier.width(width),loadMemory=memoryReader,loadRecall=recallReader)
-                                        if(interleaved)ChatThinkingStream("message-${message.id}",message.displayReasoning,false,
+                                        if(interleaved)ChatThinkingStream("message-${message.id}",reasoning,false,
                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.width(width),loadMemory=memoryReader,loadRecall=recallReader)
-                                        else ChatReasoningPanel("message-${message.id}",message.displayReasoning,false,Modifier.width(width))
+                                        else ChatReasoningPanel("message-${message.id}",reasoning,false,Modifier.width(width))
                                         }
                                     }
-                                    val voiceTurn=if(message.mine)null else vm.turns.firstOrNull{it.assistantMessageId==message.id}
+                                    val voiceTurn=if(message.mine)null else byAssistant[message.id]
                                     val voiceId=voiceTurn?.let{ChatVoiceDelivery.key(friend.id,it.id,it.attempt,message.text)}
                                     val voiceFile=remember(voiceId,voiceRevision,context,voiceFileFor){voiceId?.let{voiceFileFor(context,it)}?.takeIf{it.isFile}}
                                     val ordered=remember(voiceTurn?.replyLayout,message.text){ OrderedChatReply.decode(message.text,voiceTurn?.replyLayout) }
-                                    val replyQuote=if(message.mine) vm.turns.firstOrNull { it.userMessageId==message.id }?.replyQuote else null
+                                    val replyQuote=if(message.mine) byUser[message.id]?.replyQuote else null
                                     val reveal=remember(message.id) { BringIntoViewRequester() }
                                     LaunchedEffect(quoteHighlight) { if(message.id==quoteHighlight) reveal.bringIntoView() }
                                     val quoteFocus=Modifier.bringIntoViewRequester(reveal).then(if(message.id==quoteHighlight) Modifier.background(colors.primary.copy(alpha=.18f),shape) else Modifier)
@@ -402,7 +415,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             }
                             if(group.mine){Spacer(Modifier.width(8.dp));SelfAvatar(vm.userAvatar,32,"self-avatar-${group.messages.first().id}")}
                         }
-                        group.messages.mapNotNull{message->vm.turns.firstOrNull{it.userMessageId==message.id&&it.state !in setOf(TurnState.COMPLETED,TurnState.SUPERSEDED) &&
+                        group.messages.mapNotNull{message->byUser[message.id]?.takeIf{it.state !in setOf(TurnState.COMPLETED,TurnState.SUPERSEDED) &&
                                 (it.state!=TurnState.CANCELLED || it.assistantMessageId==null && it.toolActivities.isNotEmpty())}}.forEach{turn->
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))

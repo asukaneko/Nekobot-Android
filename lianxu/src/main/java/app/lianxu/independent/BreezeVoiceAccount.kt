@@ -1,5 +1,7 @@
 package app.lianxu.independent
 
+import androidx.core.content.edit
+
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
@@ -53,6 +55,15 @@ internal class BreezeVoiceAccount(context: Context) {
         @Volatile private var switching = false
     }
 
+    fun clearRole(role:String)=synchronized(stateLock){
+        prefs.edit {
+            remove("allow:$role")
+            remove("gen:$role")
+            prefs.all.keys.filter { key ->
+                (key.startsWith("voice:") || key.startsWith("blocked:")) && key.split(':', limit = 3).getOrNull(2) == role
+            }.forEach(::remove)
+        }
+    }
     fun enabled(role: String) = prefs.getBoolean("allow:$role", false)
     fun enable(role: String, on: Boolean) = synchronized(stateLock) {
         prefs.edit().putBoolean("allow:$role", on).putLong("gen:$role", System.nanoTime()).apply()
@@ -104,22 +115,21 @@ internal class BreezeVoiceAccount(context: Context) {
     private fun currentKey() = account.takeIf { it.isNotEmpty() }?.let { ModelVault.existingSecret(app.noBackupFilesDir,"breezeblue-speech","tts-$it") }
     internal fun keyFor(owner:String):String? = currentKey()?.takeIf { owner.isNotEmpty() && account==owner && stableDigest(it)==owner }
     suspend fun synthesize(role: String, reply: RequestedVoiceReply, moreVoiceParts:Boolean=false): ByteArray {
-        return synthesizeChecked(role, reply, moreVoiceParts) { target(role) }
+        return synthesizeChecked(role, reply) { target(role) }
     }
     suspend fun synthesizeManual(role: String, text: String, target: VoiceTarget): ByteArray =
-        synthesizeChecked(role, RequestedVoiceReply(text, target), true) {
+        synthesizeChecked(role, RequestedVoiceReply(text, target)) {
             (manualSpeechStatus(role) as? ManualSpeechStatus.Ready)?.target
         }
 
-    private suspend fun synthesizeChecked(role: String, reply: RequestedVoiceReply, moreVoiceParts: Boolean, current: () -> VoiceTarget?): ByteArray {
+    private suspend fun synthesizeChecked(role: String, reply: RequestedVoiceReply, current: () -> VoiceTarget?): ByteArray {
         check(current() == reply.target)
         val provider = BreezeBlueSpeechProvider({
             currentKey()?.takeIf { current() == reply.target && stableDigest(it) == reply.target.account }
         }, AppServices.voiceConnections)
         return try { provider.synthesize(reply.text,reply.target.voice) }
         catch (e: BreezeBlueSpeechException) {
-            val transient=e.code in 500..599 || e.reason in listOf(BreezeBlueSpeechException.Reason.NETWORK,BreezeBlueSpeechException.Reason.TIMEOUT)
-            if (e.code in listOf(401,403,404,429) || e.reason==BreezeBlueSpeechException.Reason.MISSING_CREDENTIAL || transient && !moreVoiceParts)
+            if (e.code in listOf(401,403,404) || e.reason==BreezeBlueSpeechException.Reason.MISSING_CREDENTIAL)
                 synchronized(stateLock) {
                     if (current()==reply.target) {
                         if(e.code==404) prefs.edit().putString("blocked:${reply.target.account}:$role",reply.target.voice).apply()
@@ -155,18 +165,21 @@ internal class BreezeVoiceAccount(context: Context) {
                 if(previous.isNotEmpty() && previous!=owner) vault.delete("tts-$previous")
                 list
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-                if (owner == account) prefs.edit().putBoolean("ready",false).apply()
+            catch (e: Exception) {
+                if (e is CatalogFailure && e.status in setOf(401,403) && owner == account) prefs.edit().putBoolean("ready",false).apply()
+                if(e is CatalogFailure && e.status==429)throw IOException("音色服务暂时限流，请稍后再试")
                 throw IOException("无法更新 BreezeBlue 音色，请检查密钥、权限或网络")
             } finally { switching=false }
         }
     }
+    private class CatalogFailure(val status:Int):IOException()
     private fun readCatalog(key:String,path:String):String {
         val c = AppServices.voiceConnections.open(URL("https://api.breeze.blue/v1/$path"))
         return try {
             c.instanceFollowRedirects=false; c.useCaches=false; c.connectTimeout=8000; c.readTimeout=15000
             c.setRequestProperty("xi-api-key",key)
-            if(c.responseCode != 200) throw IOException("音色列表不可用")
+            val status=c.responseCode
+            if(status!=200)throw CatalogFailure(status)
             val bytes=java.io.ByteArrayOutputStream()
             c.inputStream.use { input ->
                 val buf=ByteArray(8192)

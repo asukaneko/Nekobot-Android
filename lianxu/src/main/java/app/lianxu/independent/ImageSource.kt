@@ -23,7 +23,7 @@ internal object ImageDisk {
     @Volatile var cacheDirectory:File?=null
     fun directory()=cacheDirectory?:File(System.getProperty("java.io.tmpdir"))
     const val RESERVE=64L*1024*1024
-    fun clearReadCache(){root().listFiles()?.filter{it.name.matches(Regex("[a-f0-9]{64}\\.image"))}?.forEach{it.delete()}}
+    fun clearReadCache(){ChatVideos.clearThumbnails();root().listFiles()?.filter{it.name.matches(Regex("(?:[a-f0-9]{64}\\.image|video-[a-f0-9]{64}\\.thumb\\.jpg(?:\\.bak|\\.new)?)"))}?.forEach{it.delete()}}
     fun root(directory:File=directory()):File=File(directory,"lianxu-owned-chat-images").apply{check(mkdirs()||isDirectory){"无法建立私有图片目录"}}
     fun space(directory:File,next:Long,available:Long=directory.usableSpace){require(next>=0&&available>=next+RESERVE){"本机存储空间不足，需保留64 MiB余量；原件没有被压缩覆盖"}}
     fun copy(input:InputStream,target:File,valid:()->Unit={}){

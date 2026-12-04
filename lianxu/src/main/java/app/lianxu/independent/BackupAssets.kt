@@ -14,7 +14,7 @@ internal abstract class BackupAssets:AbstractMap<String,ByteArray>(),Closeable {
     override val keys get()=names
     override val size get()=names.size
     override fun containsKey(key:String)=key in names
-    override fun get(key:String):ByteArray?=if(key !in names)null else open(key).use{BackupArchive.bounded(it,BackupArchive.MAX_FILE)}
+    override fun get(key:String):ByteArray?=if(key !in names)null else open(key).use{it.readBytes()}
     override val entries:Set<Map.Entry<String,ByteArray>> get()=object:AbstractSet<Map.Entry<String,ByteArray>>(){
         override val size get()=names.size
         override fun iterator():Iterator<Map.Entry<String,ByteArray>> = names.map{n->object:Map.Entry<String,ByteArray>{override val key=n;override val value get()=this@BackupAssets.getValue(n)}}.iterator()

@@ -46,41 +46,60 @@ internal object MemoryRecall {
     fun diagnostics(hits:List<Hit>)=hits.map{h->val p=h.points;mapOf("memoryId" to h.memory.id,"totalPoints" to p.total,"directPoints" to p.direct,"associationPoints" to p.association,"path" to h.path)}
     private val date=Regex("(?<!\\d)(\\d{4})[-年/](\\d{1,2})[-月/](\\d{1,2})日?")
     private fun dates(text:String)=date.findAll(text).map{m->m.groupValues.drop(1).map(String::toInt).joinToString("-")}.toSet()
-    private fun terms(text:String):Map<String,Int> = Regex("[a-z0-9_]+|[\\p{IsHan}]+").findAll(text.lowercase(Locale.ROOT)).flatMap { m ->
+    private val wordPattern=Regex("[a-z0-9_]+|[\\p{IsHan}]+")
+    private fun terms(text:String):Map<String,Int> = wordPattern.findAll(text.lowercase(Locale.ROOT)).flatMap { m ->
         if(m.value.first().code>127) m.value.windowed(2).asSequence() else sequenceOf(m.value)
     }.groupingBy{it}.eachCount()
-    fun relevance(query:String,text:String):Double {
-        val q=terms(query);val t=terms(text)
-        if(q.isEmpty()||t.isEmpty())return 0.0
-        val dot=q.entries.sumOf{(term,n)->n.toDouble()*(t[term]?:0)}
-        val cosine=if(dot==0.0)0.0 else dot/sqrt(q.values.sumOf{it.toDouble()*it}*t.values.sumOf{it.toDouble()*it})
-        return cosine+(if(dates(query).intersect(dates(text)).isEmpty())0.0 else DATE_MATCH_BONUS)
+    private class Query(text:String){
+        private val words=terms(text)
+        private val norm=words.values.sumOf{it.toDouble()*it}
+        private val days=dates(text)
+        fun dateBonus(text:String)=if(days.isNotEmpty()&&dates(text).any{it in days})DATE_MATCH_BONUS else 0.0
+        fun relevance(text:String,bonus:Double=dateBonus(text)):Double {
+            if(words.isEmpty())return 0.0
+            val other=terms(text)
+            if(other.isEmpty())return 0.0
+            val dot=other.entries.sumOf{(word,n)->n.toDouble()*(words[word]?:0)}
+            return (if(dot==0.0)0.0 else dot/sqrt(norm*other.values.sumOf{it.toDouble()*it}))+bonus
+        }
     }
-    fun direct(query:String,m:StoredMemory)=relevance(query,m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty())
-    fun relationCandidates(query:String,existing:List<StoredMemory>)=existing.map{it to direct(query,it)}
-        .filter{it.second>0}.sortedWith(compareByDescending<Pair<StoredMemory,Double>>{it.second}.thenBy{it.first.id})
+    private fun searchText(m:StoredMemory)=m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty()
+    fun relevance(query:String,text:String)=Query(query).relevance(text)
+    fun direct(query:String,m:StoredMemory)=relevance(query,searchText(m))
+    private fun ranked(query:String,existing:List<StoredMemory>):List<Pair<StoredMemory,Double>> {
+        val prepared=Query(query)
+        return existing.map{it to prepared.relevance(searchText(it))}
+    }
+    private fun relationCandidates(scored:List<Pair<StoredMemory,Double>>)=scored.filter{it.second>0}
+        .sortedWith(compareByDescending<Pair<StoredMemory,Double>>{it.second}.thenBy{it.first.id})
         .take(RELATION_CANDIDATE_LIMIT).map{it.first}
-    fun summaryContext(query:String,existing:List<StoredMemory>)=(relationCandidates(query,existing)+existing.sortedWith(
-        compareByDescending<StoredMemory>{it.manual||it.locked}.thenByDescending{it.core}
-            .thenByDescending{direct(query,it)}.thenBy{it.id})).distinctBy{it.id}.take(SUMMARY_CONTEXT_LIMIT)
+    fun relationCandidates(query:String,existing:List<StoredMemory>)=relationCandidates(ranked(query,existing))
+    fun summaryContext(query:String,existing:List<StoredMemory>):List<StoredMemory>{
+        val scored=ranked(query,existing)
+        val remaining=scored.sortedWith(compareByDescending<Pair<StoredMemory,Double>>{it.first.manual||it.first.locked}
+            .thenByDescending{it.first.core}.thenByDescending{it.second}.thenBy{it.first.id})
+        return (relationCandidates(scored)+remaining.map{it.first}).distinctBy{it.id}.take(SUMMARY_CONTEXT_LIMIT)
+    }
 
     /** Callers supply only verified current rows. Score every direct candidate before selecting. */
     fun select(friendId:String,query:String,memories:List<StoredMemory>,edges:List<Edge>,limit:Int,vectors:Map<String,Double> = emptyMap()):List<Hit> {
         require(limit>0)
         val valid=memories.filter{it.friendId==friendId&&it.valid&&it.life==MemoryLife.ACTIVE&&(it.expiresAt==null||it.expiresAt>System.currentTimeMillis())}.distinctBy{it.id}.associateBy{it.id}
+        val prepared=Query(query)
         fun hybrid(m:StoredMemory):Double {
-            val lexical=direct(query,m)
-            val dateBonus=if(dates(query).intersect(dates(m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty())).isEmpty())0.0 else DATE_MATCH_BONUS
+            val text=searchText(m)
+            val dateBonus=prepared.dateBonus(text)
+            val lexical=prepared.relevance(text,dateBonus)
             val v=vectors["${m.id}@${m.version}"]?.takeIf{it.isFinite()&&it in 0.0..1.0}?:0.0
             return maxOf((lexical-dateBonus).coerceAtLeast(0.0),v)+dateBonus
         }
-        val ranked=valid.values.map{m->val s=hybrid(m);Hit(m,s,s)}
+        val scores=valid.values.associate{it.id to hybrid(it)}
+        val ranked=valid.values.map{m->val s=scores.getValue(m.id);Hit(m,s,s)}
             .filter{it.direct>0}.sortedWith(compareByDescending<Hit>{it.direct}.thenBy{it.memory.id})
         if(ranked.isEmpty())return emptyList()
         val strong=ranked.filter{!it.memory.core&&it.direct>=STRONG_DIRECT}.take(limit)
         val hits=ranked.filter{!it.memory.core}.associateBy{it.memory.id}.toMutableMap()
         // Validate every edge endpoint before building adjacency; the repository also checks source evidence.
-        val scores=valid.values.associate{it.id to hybrid(it)}
         val adjacent=mutableMapOf<String,MutableList<Pair<StoredMemory,Edge>>>()
         for(edge in edges){
             if(edge.friendId!=friendId||edge.sourceId==edge.targetId||edge.reliability<MIN_RELIABILITY)continue

@@ -1,10 +1,5 @@
 package app.lianxu.independent
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,10 +27,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -72,24 +64,11 @@ internal fun contactPolicyText(policy:String)=when(policy){
                 if(index<vm.friends.lastIndex)HorizontalDivider(Modifier.padding(start=72.dp,end=18.dp),color=Line)
             }
         }
+        DailyPlanCard(vm)
         ContactHoursSettings(vm,edit=true)
         Text("应用通知",style=MaterialTheme.typography.titleMedium)
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)){GlobalNotificationControl()}
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper)){MessageBannerEntry(toolbox=true)}
         Text("消息通知是本应用的系统权限，所有角色共用；不会替你开启任何角色的主动联系。",style=MaterialTheme.typography.bodySmall,color=Muted)
-    }
-}
-
-@Composable private fun GlobalNotificationControl(){
-    val context=LocalContext.current
-    fun allowed()=NotificationManagerCompat.from(context).areNotificationsEnabled()
-    var notifications by remember{mutableStateOf(allowed())};var asked by remember{mutableStateOf(false)}
-    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){notifications=allowed()}
-    val lifecycle=LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle){val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_RESUME)notifications=allowed()};lifecycle.addObserver(observer);onDispose{lifecycle.removeObserver(observer)}}
-    CompanionSwitchRow("允许消息通知",CompanionHints.NOTIFY,"companion-notification",notifications,true){want->
-        val canAsk=want&&Build.VERSION.SDK_INT>=33&&!asked&&ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED
-        if(canAsk){asked=true;permission.launch(Manifest.permission.POST_NOTIFICATIONS)}
-        else openNotificationSettings(context)
     }
 }
 
@@ -154,6 +133,7 @@ internal object CompanionHints {
                     }
                 }
             }
+            if(loaded && detail?.policy=="enabled")key(role){DailyPlanCard(vm,role)}
             ContactHoursSettings(vm,edit=false){backgroundHint=true}
             detail?.failure?.takeIf{loaded}?.let{ContactFailureCard(it)}
             if(loaded)Text(contactPolicyText(detail?.policy.orEmpty()),style=MaterialTheme.typography.bodySmall,color=Muted,modifier=Modifier.testTag("companion-policy-status"))
@@ -183,7 +163,7 @@ internal object CompanionHints {
     if(open)ChatFailureDialog(ContactFailureText.full(f)){open=false}
 }
 
-@Composable private fun CompanionSwitchRow(title:String,hint:String,tag:String,checked:Boolean,enabled:Boolean,onChange:(Boolean)->Unit){
+@Composable internal fun CompanionSwitchRow(title:String,hint:String,tag:String,checked:Boolean,enabled:Boolean,onChange:(Boolean)->Unit){
     Row(Modifier.fillMaxWidth().heightIn(min=64.dp).padding(start=20.dp,end=16.dp),verticalAlignment=Alignment.CenterVertically){
         Text(title,style=MaterialTheme.typography.bodyLarge,color=Ink)
         InfoMark(title,hint,tag)

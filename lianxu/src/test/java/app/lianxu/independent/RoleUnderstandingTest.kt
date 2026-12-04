@@ -4,6 +4,52 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RoleUnderstandingTest {
+    @Test fun threeThousandStoredUnderstandingsReplayInMillisecondsAndRespectChangedSources() {
+        val rows=(1L..3000L).map { n ->
+            val source=ref(n*2-1)
+            val own=RoleEvidence(source)
+            val evidence=if(n==1L)listOf(own) else listOf(own,RoleEvidence(ref(source.turnId-2),"action",source.turnId-1))
+            val learning=RoleLearning("puzzle","interest","共同解题","本轮共同结果 $n",if(n==1L)"propose" else "revise",evidence,lightRevision=n>1)
+            val base=flow(source.turnId,learning)
+            val dependencies=if(n==1L)evidence else evidence+RoleEvidence(ref(source.turnId-2),"interpretation",interpretationRevision=1)
+            val f=base.copy(judgment=base.judgment!!.copy(evidence=evidence),dependencies=dependencies)
+            RoleReplayRow(source,ExperienceProposal(understanding=f),true,source.turnId+1,"回复",null,null,"原话",n)
+        }
+        val known=rows.associate{it.source.turnId to it.source}
+        val actions=rows.map{action(it.source.turnId,it.proposal.understanding!!)}
+        val cache=RoleReplayCache()
+        val start=System.nanoTime()
+        val first=cache.resolve("a",rows,actions,known)
+        val ms=(System.nanoTime()-start)/1_000_000
+        println("role_replay_3000_ms=$ms")
+        assertEquals(3000,first.entries.size)
+        assertEquals(actions,first.actions)
+        val learned=first.learningFor(first.actions,emptyMap()).single()
+        assertEquals(3000,learned.version)
+        assertEquals(2999,learned.supportingResults.size)
+        assertEquals(rows.last().source,learned.source)
+        assertTrue("3000 条投影耗时 $ms 毫秒",ms<2000)
+        assertSame(first,cache.resolve("a",rows.toList(),actions.toList(),known.toMap()))
+        val changed=cache.resolve("a",rows,actions,known-ref(3).turnId)
+        assertEquals(listOf(ref(1)),changed.entries.map{it.source})
+        assertEquals(1,changed.actions.size)
+    }
+
+    @Test fun onlyAProactiveActionThatUsedWithdrawnLearningLosesItsInfluence(){
+        val first=flow(1,RoleLearning("interest","interest","解题","想继续解题","propose",listOf(RoleEvidence(ref(1)))))
+        val later=flow(3)
+        val rows=listOf(first to 1L,later to 3L).map{(f,id)->
+            RoleReplayRow(ref(id),ExperienceProposal(understanding=f),true,id+1,"回复",null,null,"原话",id)
+        }
+        val ordinary=action(3,later)
+        val influenced=ordinary.copy(replyId=7,situation="proactive_interest_share",usedLearningIds=listOf("interest"),consideredLearningIds=listOf("interest"))
+        val independent=influenced.copy(replyId=8,usedLearningIds=emptyList())
+        val actions=listOf(action(1,first),ordinary,influenced,independent)
+        val known=rows.associate{it.source.turnId to it.source}
+        assertEquals(actions,replayRoleHistory("a",rows,actions,known).actions)
+        assertEquals(listOf(ordinary,independent),replayRoleHistory("a",rows.drop(1),actions.drop(1),known-1L).actions)
+    }
+
     @Test fun chatProjectionOmitsOldAppraisals(){
         val entry=RoleEntry(ref(1),flow(1),null)
         val text=RoleContext("a",ref(2),emptyMap(),listOf(entry),emptyList(),emptyList(),emptyList()).prompt()

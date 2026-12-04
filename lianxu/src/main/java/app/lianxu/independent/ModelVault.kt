@@ -78,7 +78,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     private fun snapshot():ModelVaultCache.Snapshot = ModelVaultCache.getOrLoad(namespace,directory.canonicalPath,onMainThread()) {
         val dir=directory
-        val loaded=dir.listFiles().orEmpty().filter {it.extension=="enc"}.map {f ->
+        val loaded=dir.listFiles().orEmpty().filter {it.extension=="enc"}.mapNotNull {f -> try {
             val j=read(f.nameWithoutExtension)
             val provider=j.getString("provider");val base=j.getString("base");val model=j.getString("model")
             val context=j.optInt("contextTokens",ModelTokenPolicy.DEFAULT_CONTEXT)
@@ -88,8 +88,13 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
             // any other saved value stays exactly as the user set it.
             val (liftedContext,liftedOutput)=if(f.nameWithoutExtension.isHostModel()) context to output else ModelTokenPolicy.liftLegacy(context,output,provider,base,model)
             val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true))
-            config to j.getString("key")
-        }
+            val secret=j.getString("key")
+            require(validModelMetadata(config))
+            config to secret
+        } catch (e:Exception) {
+            Diagnostics.event("model.record.unreadable", mapOf("type" to e.javaClass.simpleName))
+            null
+        } }
         ModelVaultCache.Snapshot(dir.canonicalPath,loaded.map{it.first}.sortedBy {it.name},loaded.associate{it.first.id to it.second})
     }
     internal fun matchesCached(config:ModelConfig):Boolean=AppMutationGate.read {
@@ -152,8 +157,9 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     fun hasKey(id:String)=AppMutationGate.read {keyStore.containsAlias(alias(id))}
     internal fun backup(includeKeys:Boolean):Pair<List<BackupModel>,Map<ModelPurpose,String>> = AppMutationGate.read {
-        list().filterNot { it.id.isHostModel() }.map{BackupModel(it,if(includeKeys)secret(it.id) else null)} to
-            backupPurposeIds(::purposeId)
+        val models=list().filterNot { it.id.isHostModel() }.map{BackupModel(it,if(includeKeys)secret(it.id) else null)}
+        val ids=models.mapTo(hashSetOf()){it.config.id}
+        models to backupPurposeIds { purposeId(it).takeIf(ids::contains).orEmpty() }
     }
     internal class Prepared(val generation:String,val directory:File,val createdAliases:List<String>)
     internal fun prepareRestore(incoming:List<BackupModel>,selections:Map<ModelPurpose,String>,includeKeys:Boolean):Prepared = AppMutationGate.read {

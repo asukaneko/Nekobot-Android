@@ -34,7 +34,7 @@ class ChatMessageMenuUiTest {
     private lateinit var vm:AppState
     private val segment="晚饭记得趁热吃。"
 
-    private fun open(dark:Boolean):Long {
+    private fun open(dark:Boolean, showApp:Boolean=false):Long {
         ui.runOnUiThread { vm=ViewModelProvider(ui.activity)[AppState::class.java] }
         ui.waitUntil(15000) { vm.ready }
         val id=runBlocking {
@@ -52,7 +52,7 @@ class ChatMessageMenuUiTest {
                 val density=LocalDensity.current
                 CompositionLocalProvider(LocalDensity provides Density(density.density,if(dark) 1.6f else 1f)) {
                     Box(if(dark) Modifier.width(320.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
-                        LianxuTheme(dark) { Chat(vm) }
+                        LianxuTheme(dark) { if (showApp) ui.activity.Lianxu(vm, ui.activity::finish) else Chat(vm) }
                     }
                 }
             }
@@ -126,6 +126,16 @@ class ChatMessageMenuUiTest {
         ui.onNodeWithTag("message-input").assertTextContains("正在写的草稿")
         ui.onNodeWithTag("chat-composer-quote").assertExists()
         assertNull(vm.turns.last{it.friendId==original.friendId}.replyQuote)
+    }
+    @Test fun editedLongMessageShowsResendLengthFeedback(){
+        open(false, showApp=true)
+        val old=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
+        val edits=SourceChanges(vm.processing)
+        runBlocking{edits.confirm(edits.preview(old.friendId,old.id,"user","长".repeat(2001),false))}
+        runBlocking{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){vm.refreshChat()}};ui.waitUntil(10000){vm.messages.any{it.id==old.id && it.text.length==2001}}
+        ui.onNodeWithTag("bubble-${old.id}-0",true).performScrollTo().performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-resend").performClick()
+        ui.onNodeWithText("这条原话超过 2,000 字，请缩短后再重发。").assertIsDisplayed()
     }
     @Test fun lightMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(false)
     @Test fun darkMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(true)

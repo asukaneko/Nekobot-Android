@@ -39,8 +39,8 @@ internal object RelationshipRecall {
         return MemoryForgetting.text(m,clarity(m)){original}
     }
     fun resolver(repo:ProcessingRepository,db:android.database.sqlite.SQLiteDatabase,role:String,now:Long):(SourceRef)->String {
-        val memories=repo.usableMemories(db,role)
-        val clarity=memories.associate{it.id to MemoryForgetting.state(db,it,now).clarity(now)}
+        val memories by lazy(LazyThreadSafetyMode.NONE){repo.usableMemories(db,role)}
+        val clarity by lazy(LazyThreadSafetyMode.NONE){MemoryForgetting.clarities(db,role,memories,now)}
         return {source->val original=db.rawQuery("SELECT body FROM messages WHERE friend_id=? AND id=?",arrayOf(role,source.turnId.toString())).use{if(it.moveToFirst())it.getString(0)else ""}
             content(source,original,memories){clarity.getValue(it.id)}}
     }

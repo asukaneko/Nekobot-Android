@@ -3,59 +3,129 @@ package app.lianxu.independent
 import android.database.sqlite.SQLiteDatabase
 import com.google.gson.Gson
 
-/** Rebuildable views over source revisions, committed replies and delivery receipts. */
-internal suspend fun CompanionRepository.roleContext(role:String,current:SourceRef):RoleContext=ProcessingRepository(store).read{db->roleContext(db,role,current)}
-internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,current:SourceRef=SourceRef(role,0,0)):RoleContext {
-    data class Row(val source:SourceRef,val proposal:ExperienceProposal,val committed:Boolean,val replyId:Long?,val reply:String?,val readAt:Long?,val requestedAt:Long?,val input:String,val at:Long)
-    val gson=Gson()
+internal data class RoleReplayRow(val source:SourceRef,val proposal:ExperienceProposal,val committed:Boolean,val replyId:Long?,val reply:String?,val readAt:Long?,val requestedAt:Long?,val input:String,val at:Long)
+internal class RoleReplay(val entries:List<RoleEntry>,val actions:List<RoleActualAction>){
+    private var usedActions:List<RoleActualAction>?=null
+    private var usedControls:Map<String,LearningControl>?=null
+    private var learning=emptyList<RoleLearningState>()
+    fun learningFor(actual:List<RoleActualAction>,controls:Map<String,LearningControl>):List<RoleLearningState>{
+        if(usedActions!=actual || usedControls!=controls){
+            learning=RoleLearningProjector.project(entries,actual,controls)
+            usedActions=actual;usedControls=controls
+        }
+        return learning
+    }
+}
+
+/** Scoped to a single send. Check the actual projection inputs, including edits and read receipts. */
+internal class RoleReplayCache {
+    private val proposals=mutableMapOf<SourceRef,Pair<String,ExperienceProposal>>()
+    fun proposal(gson:Gson,ref:SourceRef,raw:String):ExperienceProposal {
+        val prior=proposals[ref]
+        if(prior!=null && prior.first==raw)return prior.second
+        return gson.fromJson(raw,ExperienceProposal::class.java).also{proposals[ref]=raw to it}
+    }
+    private var savedRole:String?=null
+    private var savedRows:List<RoleReplayRow>?=null
+    private var savedActions:List<RoleActualAction>?=null
+    private var savedKnown:Map<Long,SourceRef>?=null
+    private var saved:RoleReplay?=null
+    fun resolve(role:String,rows:List<RoleReplayRow>,raw:List<RoleActualAction>,known:Map<Long,SourceRef>):RoleReplay {
+        if(savedRole==role && savedRows==rows && savedActions==raw && savedKnown==known) return requireNotNull(saved)
+        return replayRoleHistory(role,rows,raw,known).also {
+            savedRole=role;savedRows=rows;savedActions=raw;savedKnown=known;saved=it
+        }
+    }
+}
+
+/** Rows arrive in increasing user-message order. Each stored flow needs only its declared evidence. */
+internal fun replayRoleHistory(role:String,rows:List<RoleReplayRow>,raw:List<RoleActualAction>,known:Map<Long,SourceRef>):RoleReplay {
+    val bySource=rows.associateBy{it.source}
+    val byReply=raw.associateBy{it.replyId}
+    val accepted=linkedMapOf<SourceRef,RoleEntry>()
+    val learningOrigins=mutableMapOf<String,Long>()
+    fun allowed(a:RoleActualAction):Boolean {
+        if(bySource[a.source]?.proposal?.understanding!=null && a.source !in accepted)return false
+        // A saved proactive reply can explicitly cite learning established by another turn.
+        // Withdrawing that origin invalidates this influence even if the opportunity source survives.
+        return !a.situation.startsWith("proactive_") || a.usedLearningIds.all { id ->
+            learningOrigins[id]?.let{it<a.replyId}==true
+        }
+    }
+    val learning=RoleLearningProjector.Accumulator(emptyMap()){id->byReply[id]?.takeIf(::allowed)}
+    for(row in rows) {
+        val flow=row.proposal.understanding?:continue
+        val valid=runCatching {
+            val considered=(flow.consideredLearningIds+flow.usedLearningIds+listOfNotNull(flow.learning?.id)).distinct().mapNotNull(learning.states::get)
+            val priorEntries=(flow.dependencies.map{it.source}+considered.map{it.source}).distinct().mapNotNull(accepted::get)
+            val priorActions=(flow.dependencies.mapNotNull{it.messageId}+flow.feedback.map{it.actionMessage}).distinct()
+                .mapNotNull(byReply::get).filter{it.replyId<row.source.turnId && allowed(it)}
+            val context=RoleContext(role,row.source,known,priorEntries,priorActions,considered,emptyList())
+            RoleUnderstandingContract.validateAccepted(flow,context,row.input,stored=true)
+        }.isSuccess
+        if(valid){
+            val entry=RoleEntry(row.source,flow,byReply[row.replyId],row.proposal.claimKind,row.at)
+            accepted[row.source]=entry
+            learning.append(entry)
+            flow.learning?.takeIf{it.phase=="propose"}?.let{learningOrigins.putIfAbsent(it.id,row.source.turnId)}
+        }
+    }
+    return RoleReplay(accepted.values.toList(),raw.filter(::allowed))
+}
+
+internal suspend fun CompanionRepository.roleContext(role:String,current:SourceRef,cache:RoleReplayCache?=null):RoleContext=ProcessingRepository(store).read{db->roleContext(db,role,current,cache)}
+internal fun CompanionRepository.roleContext(db:SQLiteDatabase,role:String,current:SourceRef=SourceRef(role,0,0),cache:RoleReplayCache?=null,relationView:RelationshipView?=null):RoleContext {
+    val revisions=mutableMapOf<Long,SourceRef>()
+    val completed=mutableMapOf<Long,SourceRef>()
+    db.rawQuery("""SELECT t.user_message_id,t.source_revision,t.state FROM chat_turns t
+        LEFT JOIN message_state m ON m.message_id=t.user_message_id
+        LEFT JOIN companion_blocks b ON b.role=t.friend_id AND b.source_id=t.user_message_id
+        WHERE t.friend_id=? AND COALESCE(m.deleted,0)=0 AND b.source_id IS NULL""",arrayOf(role)).use{c->
+        while(c.moveToNext()){
+            val ref=SourceRef(role,c.getLong(0),c.getLong(1))
+            revisions[ref.turnId]=ref
+            if(c.getString(2)=="COMPLETED")completed[ref.turnId]=ref
+        }
+    }
+    val blocked=db.rawQuery("SELECT source_id FROM companion_blocks WHERE role=?",arrayOf(role)).use{c->buildSet{while(c.moveToNext())add(c.getLong(0))}}
     val rows=db.rawQuery("SELECT s.source_id,s.revision,s.proposal,s.committed,t.assistant_message_id,m.body,r.read_at,r.requested_at,u.body,u.created FROM companion_sources s JOIN chat_turns t ON t.friend_id=s.role AND t.user_message_id=s.source_id AND t.source_revision=s.revision JOIN messages u ON u.id=t.user_message_id AND u.friend_id=s.role LEFT JOIN messages m ON m.id=t.assistant_message_id LEFT JOIN companion_receipts r ON r.message_id=t.assistant_message_id WHERE s.role=? ORDER BY s.source_id",arrayOf(role)).use{c->buildList{
         while(c.moveToNext()){
-            val ref=SourceRef(role,c.getLong(0),c.getLong(1));if(!refCurrent(db,ref) || !CompanionRepository.aiAllowed(db,role,ref.turnId))continue
-            val p=runCatching{gson.fromJson(c.getString(2),ExperienceProposal::class.java)}.getOrNull()?:continue
-            add(Row(ref,p,c.getInt(3)==1,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getString(5),if(c.isNull(6))null else c.getLong(6),if(c.isNull(7))null else c.getLong(7),c.getString(8),c.getLong(9)))
+            val ref=SourceRef(role,c.getLong(0),c.getLong(1));if(revisions[ref.turnId]!=ref)continue
+            val raw=c.getString(2)
+            val p=runCatching{cache?.proposal(gson,ref,raw)?:gson.fromJson(raw,ExperienceProposal::class.java)}.getOrNull()?:continue
+            add(RoleReplayRow(ref,p,c.getInt(3)==1,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getString(5),if(c.isNull(6))null else c.getLong(6),if(c.isNull(7))null else c.getLong(7),c.getString(8),c.getLong(9)))
         }
     }}
-    val known=rows.associate{it.source.turnId to it.source}.toMutableMap()
-    db.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND state='COMPLETED'",arrayOf(role)).use{c->while(c.moveToNext()){val ref=SourceRef(role,c.getLong(0),c.getLong(1));if(refCurrent(db,ref)&&CompanionRepository.aiAllowed(db,role,ref.turnId))known[ref.turnId]=ref}}
-    if(current.turnId>0&&refCurrent(db,current)&&CompanionRepository.aiAllowed(db,role,current.turnId))known[current.turnId]=current
+    val historyKnown=completed.apply { rows.forEach{put(it.source.turnId,it.source)} }
+    val currentValid=current.turnId>0 && revisions[current.turnId]==current
+    val known=if(currentValid && historyKnown[current.turnId]!=current) historyKnown+(current.turnId to current) else historyKnown
     val rawActions=rows.mapNotNull{row->
-        if(!row.committed||row.replyId==null||row.reply==null||!CompanionRepository.aiAllowed(db,role,row.source.turnId)||!CompanionRepository.aiAllowed(db,role,row.replyId))null else {
+        if(!row.committed||row.replyId==null||row.reply==null||row.replyId in blocked)null else {
             val flow=row.proposal.understanding
             RoleActualAction(row.source,runCatching{flow?.selectedChoice()?.action}.getOrNull()?:"legacy_reply",flow?.appraisal?.situation?:"unknown",row.replyId,row.reply,
                 flow?.usedLearningIds.orEmpty(),flow?.consideredLearningIds.orEmpty(),flow?.goal?.origin?:"unknown",row.readAt,row.requestedAt)
         }
     }.toMutableList()
-    db.rawQuery("SELECT o.source_id,o.revision,m.id,m.body,r.read_at,r.requested_at,s.proposal,a.considered,a.used FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id AND o.role=r.role JOIN messages m ON m.id=r.message_id AND m.friend_id=r.role LEFT JOIN companion_sources s ON s.role=o.role AND s.source_id=o.source_id AND s.revision=o.revision LEFT JOIN companion_action_learning a ON a.message_id=r.message_id AND a.role=r.role WHERE r.role=?",arrayOf(role)).use{c->while(c.moveToNext()){
-        val ref=SourceRef(role,c.getLong(0),c.getLong(1));val id=c.getLong(2)
-        val kind=if(c.isNull(6))"legacy_contact"else runCatching{gson.fromJson(c.getString(6),ExperienceProposal::class.java).understanding?.future?.kind}.getOrNull()?:"legacy_contact"
+    db.rawQuery("SELECT o.source_id,o.revision,m.id,m.body,r.read_at,r.requested_at,s.proposal,a.considered,a.used,o.id,COALESCE(ms.revision,1) FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id AND o.role=r.role JOIN messages m ON m.id=r.message_id AND m.friend_id=r.role LEFT JOIN message_state ms ON ms.message_id=m.id LEFT JOIN companion_sources s ON s.role=o.role AND s.source_id=o.source_id AND s.revision=o.revision LEFT JOIN companion_action_learning a ON a.message_id=r.message_id AND a.role=r.role WHERE r.role=? AND COALESCE(ms.deleted,0)=0",arrayOf(role)).use{c->while(c.moveToNext()){
+        val id=c.getLong(2)
+        val daily=c.isNull(0) && c.getString(9).startsWith("daily:")
+        val ref=if(daily)SourceRef(role,id,c.getLong(10))else SourceRef(role,c.getLong(0),c.getLong(1))
+        val kind=if(daily)"daily" else if(c.isNull(6))"legacy_contact"else runCatching{gson.fromJson(c.getString(6),ExperienceProposal::class.java).understanding?.future?.kind}.getOrNull()?:"legacy_contact"
         val share=kind in setOf("interest_share","shared_continuation")
         val (considered,used)=ProactiveLearningUse.decode(if(c.isNull(7))null else c.getString(7),if(c.isNull(8))null else c.getString(8))
         val origin=when(kind){"interest_share"->"role_interest";"shared_continuation"->"shared_goal";"follow_up","actual_result"->"current_request";else->"unknown"}
-        if(refCurrent(db,ref)&&CompanionRepository.aiAllowed(db,role,ref.turnId)&&CompanionRepository.aiAllowed(db,role,id))rawActions+=RoleActualAction(ref,if(share)"share"else"contact","proactive_$kind",id,c.getString(3),used,considered,origin,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getLong(5))
+        if((daily||revisions[ref.turnId]==ref)&&id !in blocked)rawActions+=RoleActualAction(ref,if(share)"share"else"contact","proactive_$kind",id,c.getString(3),used,considered,origin,if(c.isNull(4))null else c.getLong(4),if(c.isNull(5))null else c.getLong(5))
     }}
-    val entries=mutableListOf<RoleEntry>()
-    for(row in rows){
-        val flow=row.proposal.understanding
-        val valid=flow!=null&&runCatching{
-            val previousActions=rawActions.filter{it.replyId<row.source.turnId&&(rows.firstOrNull{r->r.source==it.source}?.proposal?.understanding==null||entries.any{e->e.source==it.source})}
-            RoleUnderstandingContract.validateAccepted(flow,RoleContext(role,row.source,known,entries,previousActions,RoleLearningProjector.project(entries,previousActions),emptyList()),row.input,stored=true)
-            flow.dependencies.all{e->
-            e.source.characterId==role&&CompanionRepository.aiAllowed(db,role,e.source.turnId)&&refCurrent(db,e.source)&&(e.source.turnId<row.source.turnId||e.source==row.source&&e.layer=="fact")&&when(e.layer){
-                "fact"->true
-                "interpretation"->entries.any{it.source==e.source&&it.flow.revision==e.interpretationRevision}
-                "action"->e.messageId!=null&&e.messageId<row.source.turnId&&rawActions.any{it.source==e.source&&it.replyId==e.messageId}&&(rows.firstOrNull{it.source==e.source}?.proposal?.understanding==null||entries.any{it.source==e.source})
-                else->false
-            }
-        }}.getOrDefault(false)
-        val actual=if(flow==null||valid)rawActions.firstOrNull{it.replyId==row.replyId}else null
-        if(valid)entries+=RoleEntry(row.source,requireNotNull(flow),actual,row.proposal.claimKind,row.at)
-    }
+    val replayKnown=if(current.turnId>(rows.lastOrNull()?.source?.turnId?:0))historyKnown else known
+    val replay=cache?.resolve(role,rows,rawActions,replayKnown)?:replayRoleHistory(role,rows,rawActions,replayKnown)
+    val entries=replay.entries
     val facts=rows.filter{it.proposal.memory.isNotBlank()}.map{CompanionExperience(it.source,it.proposal.memory,it.proposal.quote)}
-    val actions=rawActions.filter{a->(current.turnId==0L||a.replyId<current.turnId)&&(rows.firstOrNull{it.source==a.source}?.proposal?.understanding==null||entries.any{it.source==a.source})}
-    val relation=relationship(db,role).state
-    val relationRows=relationshipInputs(db,role).filter{(current.turnId==0L||it.source.turnId<current.turnId)&&CompanionRepository.aiAllowed(db,role,it.source.turnId)}
+    val actions=if(current.turnId==0L)replay.actions else replay.actions.filter{it.replyId<current.turnId}
+    val view=relationView?:relationship(db,role)
+    val relation=view.state
+    val relationRows=view.inputs.filter{current.turnId==0L||it.source.turnId<current.turnId}
     val controls=LearningControls.read(db,role);val at=clock()
-    return RoleContext(role,current,known,entries,actions,LearningControls.apply(RoleLearningProjector.project(entries,actions,controls),controls,at),facts,relationRows,relation.promises,RelationshipRecall.recent(relationRows,relation,clock(),RelationshipRecall.resolver(ProcessingRepository(store),db,role,clock())),relation,controls,at)
+    return RoleContext(role,current,known,entries,actions,LearningControls.apply(replay.learningFor(actions,controls),controls,at),facts,relationRows,relation.promises,RelationshipRecall.recent(relationRows,relation,clock(),RelationshipRecall.resolver(ProcessingRepository(store),db,role,clock())),relation,controls,at)
 }
 
 /** Model-facing history omits inactive learning while the local evidence ledger stays complete. */

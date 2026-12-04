@@ -99,7 +99,7 @@ internal object ChatImages {
                 val m=OriginalChunks.parse(RoleAssets.read(db,ref.friendId,ref.path,size(ref.path)),ref.path);check(m.hash==ref.hash)
                 OriginalChunks.extract(m,temp){p->RoleAssets.read(db,ref.friendId,p.path,p.size)}
             }else{
-                val length=size(ref.path);require(length in 1..BackupArchive.MAX_FILE);ImageDisk.space(root,length.toLong())
+                val length=size(ref.path);require(length>0);ImageDisk.space(root,length.toLong())
                 temp.outputStream().use{out->var at=0;while(at<length){val n=minOf(OriginalChunks.CHUNK,length-at);val bytes=db.rawQuery("SELECT substr(data,?,?) FROM role_assets WHERE friend_id=? AND path=?",arrayOf((at+1).toString(),n.toString(),ref.friendId,ref.path)).use{check(it.moveToFirst());it.getBlob(0)};check(bytes.size==n);out.write(bytes);at+=n}}
             }
             check(ImageSource(temp).hash()==ref.hash){"图片文件已损坏"};check(temp.renameTo(file));ImageSource(file)

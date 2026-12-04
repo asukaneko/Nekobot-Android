@@ -1,72 +1,217 @@
 package app.lianxu.independent
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private enum class CountField(val key:String,val title:String,val unit:String,val quick:List<Int>) {
+    Recent("recent","近期保留原话","轮",listOf(20,40,60,80)),
+    Summary("summary","每批总结记忆","轮",listOf(10,20,30,40)),
+    Related("related","相关记忆上限","条",listOf(10,15,20,30)),
+    Review("review","心情与关系回顾","轮",listOf(3,5,8,10));
+
+    fun value(r:MemoryRules)=when(this){
+        Recent->r.recentRounds;Summary->r.summaryRounds;Related->r.relatedCount;Review->r.reviewRounds
+    }
+    fun apply(r:MemoryRules,n:Int)=when(this){
+        Recent->r.copy(recentRounds=n,summaryRounds=minOf(r.summaryRounds,n))
+        Summary->r.copy(summaryRounds=n)
+        Related->r.copy(relatedCount=n)
+        Review->r.copy(reviewRounds=n)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun MemoryRulesScreen(vm:AppState){
-    var recent by rememberSaveable{mutableStateOf("")};var summary by rememberSaveable{mutableStateOf("")};var related by rememberSaveable{mutableStateOf("")}
-    var reviewRounds by rememberSaveable{mutableIntStateOf(5)}
-    var reviewSheet by rememberSaveable{mutableStateOf(false)};var reviewDraft by rememberSaveable{mutableStateOf("5")}
-    var loaded by remember{mutableStateOf(MemoryRules())}
-    var ready by remember{mutableStateOf(false)};var busy by remember{mutableStateOf(false)};var status by rememberSaveable{mutableStateOf("")};var failed by remember{mutableStateOf(false)}
+    val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
+    val colors=if(dark) darkColorScheme(
+        background=Color(0xFF1B1815),surface=Color(0xFF231F1B),onSurface=Color(0xFFEFE7DC),
+        onSurfaceVariant=Color(0xFFA19586),outlineVariant=Color(0xFF342E28),primary=Color(0xFF72A482),
+        primaryContainer=Color(0xFF283A2E),outline=Color(0xFF3E5D49),surfaceVariant=Color(0xFF312B25)
+    ) else lightColorScheme(
+        background=Color(0xFFF4EFE6),surface=Color(0xFFFBF8F2),onSurface=Color(0xFF2D261F),
+        onSurfaceVariant=Color(0xFF7C7062),outlineVariant=Color(0xFFE4DACB),primary=Color(0xFF3F6B4E),
+        primaryContainer=Color(0xFFE5F0E7),outline=Color(0xFFB9D4BE),surfaceVariant=Color(0xFFE8DFD0)
+    )
+    var saved by remember { mutableStateOf<MemoryRules?>(null) }
+    var editor by rememberSaveable { mutableStateOf<CountField?>(null) }
+    var help by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf("") }
     val scope=rememberCoroutineScope()
-    LaunchedEffect(Unit){val r=vm.processing.memoryRules().first;loaded=r;if(recent.isEmpty()){recent=r.recentRounds.toString();summary=r.summaryRounds.toString();related=r.relatedCount.toString();reviewRounds=r.reviewRounds};ready=true}
-    fun save(){if(busy||!ready)return;val r=loaded.copy(recentRounds=recent.toIntOrNull()?:0,summaryRounds=summary.toIntOrNull()?:0,relatedCount=related.toIntOrNull()?:0,reviewRounds=reviewRounds)
-        if(!r.valid()){failed=true;status="请填写正整数，总结记忆轮数不能超过近期轮数。";return}
-        busy=true;failed=false;status="";scope.launch{try{val saved=vm.processing.saveMemoryCounts(r);if(loaded.reviewRounds!=saved.reviewRounds)ReplyAccountingScheduler.recover(vm.processing.store);loaded=saved;vm.refreshProcessing();status="已保存，所有AI使用这套规则。"}catch(_:Exception){failed=true;status="保存未完成，请重试。"}finally{busy=false}}
-    }
-    Column(Modifier.fillMaxSize().background(Chrome).testTag("memory-rules-page")){
-        AppTopBar("记忆规则",{vm.back()},extra={TextButton({save()},enabled=ready&&!busy,modifier=Modifier.heightIn(min=48.dp).testTag("memory-rules-save")){Text(if(busy)"保存中" else "保存")}})
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
-            Text("按轮次保留，按条数回想",style=MaterialTheme.typography.titleLarge)
-            Text("适用于所有AI，记忆内容仍各自独立。",style=MaterialTheme.typography.bodyMedium,color=Muted)
-            AppField(recent,{recent=it.take(10);status=""},"近期原话（轮）","rules-recent",true)
-            Text("超过这个完整轮数后，总结最早的一批记忆。一轮是用户连续发言及其首条有效回复；正在输入或未完成的回复不计入。",style=MaterialTheme.typography.bodySmall,color=Muted)
-            AppField(summary,{summary=it.take(10);status=""},"每批总结记忆（轮）","rules-summary",true)
-            Text("仅在整批保存和来源校验成功后移出近期输入，聊天原文不删除。失败保留进度，可重试。",style=MaterialTheme.typography.bodySmall,color=Muted)
-            AppField(related,{related=it.take(10);status=""},"相关记忆最多（条）","rules-related",true)
-            Text("直接命中与可用关联补充按记忆去重，共用上限，不凑数。核心记忆单独保留。使用关键词、主题标签及有证据的两跳关联；向量仅在已配置时启用。",style=MaterialTheme.typography.bodySmall,color=Muted)
-            HorizontalDivider(color=Line)
-            Row(Modifier.fillMaxWidth().heightIn(min=56.dp).clickable(enabled=ready&&!busy){reviewDraft=reviewRounds.toString();reviewSheet=true}.testTag("rules-review-open"),verticalAlignment=Alignment.CenterVertically){
-                Text("心情与关系回顾",Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge)
-                Text("每 $reviewRounds 轮",color=Muted,style=MaterialTheme.typography.bodyMedium)
-            }
-            HorizontalDivider(color=Line)
-            Text("容量不足时会明确提示",style=MaterialTheme.typography.titleSmall)
-            Text("模型总容量仍有限。装不下完整原话、相关记忆或总结记忆批次时，请选择更大容量模型，或主动调整上述数量；不会暗中缩小批次或截断核心。",style=MaterialTheme.typography.bodySmall,color=Muted)
-            Text("保存本身不联网。修改会使正在运行的旧请求失效；已开始的固定批次保留，手动重试先补齐该批，再按新规则总结记忆。",style=MaterialTheme.typography.bodySmall,color=Muted)
-            if(status.isNotEmpty())Text(status,Modifier.testTag("memory-rules-status"),style=MaterialTheme.typography.bodyMedium,color=if(failed)MaterialTheme.colorScheme.error else GreenText)
+    LaunchedEffect(vm){saved=vm.processing.memoryRules().first}
+    fun save(next:MemoryRules){
+        val previous=saved?:return
+        if(busy)return
+        busy=true;failure=""
+        scope.launch{
+            try {
+                val result=vm.processing.saveMemoryCounts(next)
+                saved=result
+                editor=null
+                if(previous.reviewRounds!=result.reviewRounds)ReplyAccountingScheduler.recover(vm.processing.store)
+                vm.refreshProcessing()
+            } catch(e:CancellationException){throw e} catch(_:Exception){failure="保存未完成，请重试。"}
+            finally{busy=false}
         }
     }
-    if(reviewSheet)ModalBottomSheet(onDismissRequest={reviewSheet=false},containerColor=Paper){
-        val value=reviewDraft.toIntOrNull()
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal=UiSpace.page).padding(bottom=24.dp).testTag("rules-review-sheet"),verticalArrangement=Arrangement.spacedBy(20.dp)){
-            Text("回顾间隔",style=MaterialTheme.typography.titleLarge)
-            Text("聊满这些轮次后，她会一起回顾心情、关系和经历。聊天照常继续；新消息留给下一批。",style=MaterialTheme.typography.bodyMedium,color=Muted)
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp),verticalAlignment=Alignment.CenterVertically){
-                OutlinedButton({reviewDraft=((value?:5)-1).coerceAtLeast(1).toString()},enabled=value!=null&&value>1,modifier=Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp).testTag("rules-review-minus")){Text("−")}
-                OutlinedTextField(reviewDraft,{reviewDraft=it.filter(Char::isDigit).take(10)},Modifier.weight(1f).testTag("rules-review-value"),singleLine=true,label={Text("轮")},textStyle=MaterialTheme.typography.titleLarge.copy(textAlign=TextAlign.Center),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),isError=value==null||value<1)
-                OutlinedButton({reviewDraft=((value?:5)+1).toString()},enabled=value!=null&&value<Int.MAX_VALUE,modifier=Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp).testTag("rules-review-plus")){Text("+")}
+    MaterialTheme(colorScheme=colors){
+        Column(Modifier.fillMaxSize().background(colors.background).testTag("memory-rules-page")){
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
+                IconButton({vm.back()},modifier=Modifier.testTag("back").semantics{contentDescription="返回"}){ControlIcon("back",colors.onSurface)}
+                Text("记忆规则",Modifier.weight(1f),color=colors.onSurface,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                IconButton({help=true},modifier=Modifier.testTag("rules-info").semantics{contentDescription="规则说明"}){
+                    Box(Modifier.size(30.dp).border(1.dp,colors.outlineVariant,CircleShape),contentAlignment=Alignment.Center){Text("i",color=colors.onSurfaceVariant)}
+                }
             }
-            Text("默认 5 轮，与记忆总结分开。已开始的批次保持原样。",style=MaterialTheme.typography.bodySmall,color=Muted)
-            Button({reviewRounds=requireNotNull(value);reviewSheet=false;failed=false;status="已调整，点击右上角保存后生效。"},enabled=value!=null&&value>0,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("rules-review-confirm")){Text("完成")}
+            val r=saved
+            if(r!=null)Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=16.dp)){
+                RuleHeading("聊天与总结")
+                RulePaper{
+                    Column(Modifier.padding(horizontal=15.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+                        Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(colors.surfaceVariant)){
+                            Box(Modifier.fillMaxWidth(r.summaryRounds.toFloat()/r.recentRounds).fillMaxHeight().clip(CircleShape).background(colors.primary))
+                        }
+                        Text("满 ${r.recentRounds} 轮总结最早 ${r.summaryRounds} 轮，留 ${r.recentRounds-r.summaryRounds} 轮热聊 · 超 ${r.recentRounds.toLong()+r.summaryRounds} 轮暂停",
+                            Modifier.horizontalScroll(rememberScrollState()).testTag("rules-rhythm"),softWrap=false,color=colors.onSurfaceVariant,fontSize=12.sp)
+                        Row(horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                            for((recent,batch) in listOf(40 to 30,40 to 20,60 to 30)){
+                                RuleChip("$recent / $batch",r.recentRounds==recent&&r.summaryRounds==batch,!busy,Modifier.testTag("rules-preset-$recent-$batch")){
+                                    save(r.copy(recentRounds=recent,summaryRounds=batch))
+                                }
+                            }
+                        }
+                    }
+                    RuleDivider()
+                    CountRow(CountField.Recent,r,!busy){failure="";editor=it}
+                    RuleDivider()
+                    CountRow(CountField.Summary,r,!busy){failure="";editor=it}
+                }
+                Spacer(Modifier.height(12.dp))
+                RuleHeading("回想与回顾")
+                RulePaper{
+                    CountRow(CountField.Related,r,!busy){failure="";editor=it}
+                    RuleDivider()
+                    CountRow(CountField.Review,r,!busy){failure="";editor=it}
+                }
+                if(failure.isNotEmpty()&&editor==null)Text(failure,color=colors.error)
+            }
+        }
+        val field=editor
+        val showHelp=help
+        val rules=saved
+        if(showHelp || (field!=null && rules!=null)){
+            fun close(){if(!busy){help=false;editor=null;failure=""}}
+            ModalBottomSheet(onDismissRequest={close()},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=colors.surface,
+                dragHandle=null){
+                Box(Modifier.fillMaxWidth().padding(vertical=12.dp),contentAlignment=Alignment.Center){Box(Modifier.size(36.dp,4.dp).background(colors.outlineVariant,CircleShape))}
+                Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=18.dp).padding(bottom=20.dp)
+                    .testTag(if(showHelp)"rules-info-sheet" else "rules-${field?.key}-sheet"),verticalArrangement=Arrangement.spacedBy(16.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text(if(showHelp)"规则说明" else field?.title.orEmpty(),Modifier.weight(1f),color=colors.onSurface,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                        IconButton({close()},enabled=!busy,modifier=Modifier.testTag("rules-close").semantics{contentDescription="关闭"}){
+                            Box(Modifier.size(32.dp).background(colors.background,CircleShape),contentAlignment=Alignment.Center){Text("×",fontSize=20.sp,color=colors.onSurface)}
+                        }
+                    }
+                    if(showHelp){
+                        Text("所有角色共用这套规则，各自的记忆独立保存。修改立即生效，无需联网。",color=colors.onSurfaceVariant)
+                        Text("总结只将原话移出近期上下文，聊天记录随时可看。",color=colors.onSurfaceVariant)
+                        Text("容量不足时会提示，核心记忆会完整保留，每批总结按你设的轮数处理。",color=colors.onSurfaceVariant)
+                        RuleButton("知道了",true,Modifier.testTag("rules-info-done")){close()}
+                    } else if(field!=null && rules!=null) CountEditor(field,rules,busy,failure,::save)
+                }
+            }
         }
     }
+}
+
+@Composable private fun RuleHeading(text:String){
+    Text(text,Modifier.padding(start=3.dp,top=8.dp,bottom=9.dp),color=Ink,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+}
+@Composable private fun RulePaper(content:@Composable ColumnScope.()->Unit){
+    Surface(shape=RoundedCornerShape(16.dp),color=Paper,border=BorderStroke(1.dp,Line)){Column(Modifier.fillMaxWidth(),content=content)}
+}
+@Composable private fun RuleDivider(){HorizontalDivider(Modifier.padding(horizontal=15.dp),thickness=0.5.dp,color=Line)}
+@Composable private fun CountRow(field:CountField,r:MemoryRules,enabled:Boolean,open:(CountField)->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clickable(enabled=enabled){open(field)}.testTag("rules-${field.key}-open").padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){
+        Text(field.title,Modifier.weight(1f),color=Ink,fontSize=15.sp)
+        Text((if(field==CountField.Review)"每 " else "")+"${field.value(r)} ${field.unit}  ›",color=MaterialTheme.colorScheme.primary,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+    }
+}
+@Composable private fun RuleChip(label:String,on:Boolean,enabled:Boolean,modifier:Modifier=Modifier,click:()->Unit){
+    val c=MaterialTheme.colorScheme
+    Surface(onClick=click,enabled=enabled,modifier=modifier.semantics{selected=on},shape=CircleShape,
+        color=if(on)c.primaryContainer else c.background,border=BorderStroke(1.dp,if(on)c.outline else c.outlineVariant)){
+        Box(Modifier.padding(horizontal=11.dp,vertical=5.dp),contentAlignment=Alignment.Center){Text(label,color=if(on)c.primary else Muted,fontSize=12.sp,maxLines=1)}
+    }
+}
+@Composable private fun RuleButton(label:String,enabled:Boolean,modifier:Modifier,onClick:()->Unit){
+    val green=if(Paper.luminance()<0.5f)Color(0xFF496F53) else MaterialTheme.colorScheme.primary
+    Button(onClick,modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled,shape=RoundedCornerShape(14.dp),
+        colors=ButtonDefaults.buttonColors(containerColor=green,contentColor=Color(0xFFFFFDF9))){Text(label)}
+}
+@Composable private fun CountEditor(field:CountField,r:MemoryRules,busy:Boolean,failure:String,save:(MemoryRules)->Unit){
+    var raw by rememberSaveable(field){mutableStateOf(field.value(r).toString())}
+    val n=raw.toIntOrNull()
+    val limit=if(field==CountField.Summary)r.recentRounds else Int.MAX_VALUE
+    val error=when{
+        n==null || n<=0 || raw.any{it !in '0'..'9'}->"请输入可保存的正整数"
+        n>limit->"不能超过近期保留的 ${r.recentRounds} 轮"
+        else->""
+    }
+    val c=MaterialTheme.colorScheme
+    val base=n?:field.value(r)
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+        @Composable fun step(label:String,tag:String,enabled:Boolean,click:()->Unit){
+            Surface(onClick=click,enabled=enabled,modifier=Modifier.size(48.dp).testTag(tag),shape=RoundedCornerShape(14.dp),color=c.background,border=BorderStroke(1.dp,c.outlineVariant)){
+                Box(contentAlignment=Alignment.Center){Text(label,color=Ink,fontSize=20.sp)}
+            }
+        }
+        step("−","rules-minus",!busy && base>1){raw=(base-1).coerceIn(1,limit).toString()}
+        BasicTextField(raw,{raw=it},Modifier.weight(1f).testTag("rules-value").semantics{contentDescription=field.title},enabled=!busy,singleLine=true,
+            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
+            textStyle=MaterialTheme.typography.titleLarge.copy(color=Ink,textAlign=TextAlign.Center,fontWeight=FontWeight.SemiBold),
+            cursorBrush=SolidColor(c.primary),decorationBox={input->
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).border(1.dp,if(error.isEmpty())Line else c.error,RoundedCornerShape(14.dp)).padding(horizontal=6.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+                    Box(Modifier.widthIn(min=28.dp,max=135.dp).width(IntrinsicSize.Min)){input()}
+                    Spacer(Modifier.width(4.dp))
+                    Text(field.unit,color=Muted,fontSize=13.sp)
+                }
+            })
+        step("+","rules-plus",!busy && base<limit){raw=(base.toLong()+1).coerceIn(1,limit.toLong()).toString()}
+    }
+    val hint=when{error.isNotEmpty()->error;failure.isNotEmpty()->failure;field==CountField.Recent && n!=null && n<r.summaryRounds->"保存后，每批总结也会调为 $n 轮";else->""}
+    if(hint.isNotEmpty())Text(hint,Modifier.testTag("rules-hint"),color=if(error.isNotEmpty()||failure.isNotEmpty())c.error else Muted,fontSize=13.sp)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+        field.quick.filter{it<=limit}.forEach{v->RuleChip("$v ${field.unit}",n==v,!busy,Modifier.weight(1f).testTag("rules-quick-$v")){raw=v.toString()}}
+    }
+    RuleButton("保存",!busy && error.isEmpty(),Modifier.testTag("rules-save")){save(field.apply(r,requireNotNull(n)))}
 }

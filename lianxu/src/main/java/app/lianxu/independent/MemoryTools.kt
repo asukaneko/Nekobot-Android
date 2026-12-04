@@ -393,7 +393,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val raw=pref(stageKey)?:return
         rejectUnless(stableDigest(gson.toJson(repo.memoryRules(db)))==effects.rulesStamp&&rules.immediateWrite&&allowWrite,"SOURCE_CHANGED")
         val stages=JSONArray(raw)
-        val source=repo.sources(db,turn.friendId).firstOrNull{it.requestId==turn.id}?:throw ProcessingRejected("SOURCE_CHANGED")
+        val source=repo.sources(db,turn.friendId,turn.userMessageId-1,turn.userMessageId).firstOrNull{it.requestId==turn.id}?:throw ProcessingRejected("SOURCE_CHANGED")
         rejectUnless(source.user.text==input,"SOURCE_CHANGED")
         val written=mutableMapOf<String,Int>()
         /** stage digest -> the stored row it really produced, so its receipt can read that row later. */

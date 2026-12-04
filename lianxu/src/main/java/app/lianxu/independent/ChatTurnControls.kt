@@ -90,37 +90,31 @@ internal object ChatFailureText {
     val clipboard=LocalClipboardManager.current
     var copied by remember{mutableStateOf(false)}
     val action=guidance?.action
-    AlertDialog(
-        onDismissRequest=dismiss,
-        title={Text(guidance?.title?:"没发出去的原因")},
-        text={
-            Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                if(guidance!=null && guidance.steps.isNotEmpty()){
-                    Text(guidance.summary,style=MaterialTheme.typography.bodyMedium,color=Ink,modifier=Modifier.testTag("turn-failure-guidance-summary"))
-                    Column(verticalArrangement=Arrangement.spacedBy(4.dp),modifier=Modifier.testTag("turn-failure-guidance-steps")){
-                        guidance.steps.forEach{step->Text(step,style=MaterialTheme.typography.bodySmall,color=Muted)}
+    val copy = { clipboard.setText(AnnotatedString(text)); copied=true }
+    val copyLabel = if(copied) "已复制" else "复制原文"
+    BackupSheet(guidance?.title?:"没发出去的原因",guidance?.summary?:"可以查看下面的详细原因，再决定是否重试。",dismiss,
+        subtitleModifier=Modifier.testTag("turn-failure-guidance-summary"),footer={
+            if(action!=null && onAction!=null && guidance.actionLabel.isNotBlank()) {
+                Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    SheetPrimary(guidance.actionLabel,{onAction(action)},Modifier.testTag("turn-failure-action"))
+                    SheetButtonRow {
+                        BackupCancel(dismiss,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-dismiss"),"暂不")
+                        BackupCancel(copy,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-copy"),copyLabel)
                     }
-                    HorizontalDivider(color=Line,thickness=.5.dp)
                 }
-                SelectionContainer(Modifier.testTag("turn-failure-detail")){
-                    Text(text,style=MaterialTheme.typography.bodySmall.copy(fontFamily=FontFamily.Monospace),color=Ink)
-                }
+            } else SheetButtonRow {
+                BackupCancel(dismiss,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-dismiss"),"关闭")
+                SheetPrimary(copyLabel,copy,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-copy"))
             }
-        },
-        confirmButton={
-            if(action!=null && onAction!=null && guidance.actionLabel.isNotBlank()){
-                TextButton(onClick={onAction(action)},modifier=Modifier.testTag("turn-failure-action")){Text(guidance.actionLabel,color=GreenText)}
-            } else {
-                TextButton({clipboard.setText(AnnotatedString(text));copied=true},modifier=Modifier.testTag("turn-failure-copy")){Text(if(copied)"已复制" else "复制",color=GreenText)}
-            }
-        },
-        dismissButton={
-            Row{
-                if(action!=null && onAction!=null && guidance.actionLabel.isNotBlank()){
-                    TextButton({clipboard.setText(AnnotatedString(text));copied=true},modifier=Modifier.testTag("turn-failure-copy")){Text(if(copied)"已复制" else "复制",color=Muted)}
-                }
-                TextButton(dismiss,modifier=Modifier.testTag("turn-failure-dismiss")){Text(if(action!=null)"暂不" else "关闭",color=Muted)}
+        }) {
+        if(guidance!=null && guidance.steps.isNotEmpty()) SheetPanel(Modifier.testTag("turn-failure-guidance-steps"),accent=true) {
+            guidance.steps.forEach { Text(it,style=MaterialTheme.typography.bodyMedium,color=Ink) }
+        }
+        SheetPanel {
+            SelectionContainer(Modifier.testTag("turn-failure-detail")) {
+                Text(text,Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState()),
+                    style=MaterialTheme.typography.bodySmall.copy(fontFamily=FontFamily.Monospace),color=Ink)
             }
         }
-    )
+    }
 }

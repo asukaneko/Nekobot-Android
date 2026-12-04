@@ -50,7 +50,7 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
         }
         SectionLabel("数据")
         DirectoryGroup {
-            DirectoryRow("archive","备份与诊断","角色导出、全量加密备份与日志","settings-role-archive"){vm.open("role-archive")}
+            DirectoryRow("archive","备份与诊断","角色导出、完整备份与诊断日志","settings-role-archive"){vm.open("role-archive")}
         }
         SectionLabel("应用")
         DirectoryGroup {
