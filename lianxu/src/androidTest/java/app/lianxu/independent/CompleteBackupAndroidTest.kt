@@ -19,10 +19,11 @@ class CompleteBackupAndroidTest {
         return Fixture(s,p,v,BackupRepository(s,v),name).also{fixtures+=it}
     }
     @Before fun setup()=runBlocking{f=fixture();f.store.add(listOf(Friend("a","合成甲","成年角色甲","原人设"),Friend("b","合成乙","另一角色")),false);seed()}
-    @After fun cleanup(){fixtures.forEach{x->x.vault.list().forEach{x.vault.delete(it.id)};x.store.close();context.deleteDatabase("${x.name}.db");java.io.File(context.noBackupFilesDir,x.name).deleteRecursively()}}
+    @After fun cleanup(){fixtures.forEach{x->x.vault.list().forEach{x.vault.delete(it.id)};Stickers.directory(x.store).deleteRecursively();x.store.close();context.deleteDatabase("${x.name}.db");java.io.File(context.noBackupFilesDir,x.name).deleteRecursively()}}
     private fun config(id:String="service",endpoint:String="https://example.invalid/v1")=ModelConfig(id,"合成服务","custom",endpoint,"fake-model",32000,1024)
     private suspend fun turn(id:String="a",body:String="合成原话"):SourceDialogue {val l=ChatLedger(f.store);val t=l.begin(id,body,"service");check(l.finish(t.id,1,"合成回复，这是完整测试回答。"));return f.repo.sources(id).last()}
     private suspend fun seed(){
+        f.store.setPreference(ChatUnread.KEY_PREFIX+"a","2")
         val source=turn();turn("b","其他角色的原话")
         val m=StoredMemory("memory-a","a",MemoryCategory.STATE_FACT,"合成事实",core=true,locked=true,about=MemoryAbout.USER,evidence=listOf(MemoryEvidence(source.source,"user",source.user.text,source.user.text,source.user.created,source.zone)))
         val n=m.copy(id="memory-b",text="另一条合成事实")
@@ -42,6 +43,99 @@ class CompleteBackupAndroidTest {
     private fun pw()="合成备份密码-synthetic-0123456789".toCharArray()
     private fun pack(export:BackupRepository.Export):BackupArchive.Package=BackupArchive.read(ByteArrayOutputStream().also{BackupArchive.write(export.root,export.files,it)}.toByteArray().inputStream())
     private suspend fun roundTrip(target:Fixture,all:Boolean=false,keys:Boolean=false):List<String>{val p=pack(f.backup.export(if(all)null else "a",keys,if(keys)pw()else null));return target.backup.commit(target.backup.preview(p,if(all)"REPLACE"else"ADD"),all,password=if(keys)pw()else null)}
+    @Test fun replacingOrDeletingARoleRemovesOnlyItsPostedChatNotifications():Unit=runBlocking{
+        val manager=context.getSystemService(android.app.NotificationManager::class.java)
+        check(manager.areNotificationsEnabled()){"此用例需要专属模拟器测试包的通知权限"}
+        MessageNotifications.ensureChannel(manager)
+        val ids=listOf(700001,700002)
+        suspend fun present(id:Int)=manager.activeNotifications.any{it.tag==ChatReplyNotifications.TAG&&it.id==id}
+        fun post(id:Int,role:String){
+            val extras=android.os.Bundle().apply{putString(CompanionNotifications.ROLE,role)}
+            manager.notify(ChatReplyNotifications.TAG,id,android.app.Notification.Builder(context,CompanionNotifications.CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("合成回复").addExtras(extras).build())
+        }
+        try{
+            val p=pack(f.backup.export("a"))
+            post(ids[0],"a");post(ids[1],"b")
+            withTimeout(5000){while(!present(ids[0])||!present(ids[1]))delay(25)}
+            f.backup.commit(f.backup.preview(p,"REPLACE","a"),true)
+            withTimeout(5000){while(present(ids[0]))delay(25)};assertTrue(present(ids[1]))
+            f.backup.deleteRole(f.backup.previewRoleDeletion("b"),true)
+            withTimeout(5000){while(present(ids[1]))delay(25)}
+        }finally{ids.forEach{manager.cancel(ChatReplyNotifications.TAG,it)}}
+    }
+    @Test fun theTwoHundredAndFirstToolReceiptStillRoundTrips():Unit=runBlocking{
+        val turn=f.repo.sources("a").first()
+        fun receipt(n:Int)=ChatToolActivity("r$n",1,"读取","success",kind=ChatToolActivity.READ)
+        f.repo.tx{db->
+            db.execSQL("INSERT OR REPLACE INTO preferences VALUES(?,?)",arrayOf(ChatToolJournal.key(turn.requestId),Gson().toJson((1..200).map(::receipt))))
+            ChatToolJournal.put(db,turn.requestId,receipt(201))
+            assertEquals((2..201).map{"r$it"},ChatToolJournal.read(db,turn.requestId).map{it.id})
+        }
+        val other=fixture();val role=roundTrip(other).single()
+        assertEquals(200,ChatLedger(other.store).all().single{it.friendId==role}.toolActivities.size)
+    }
+    @Test fun settingsEditsRefreshGeneratedBioAndRetainAnImportedIndependentBio()=runBlocking {
+        for((id,bio) in listOf("generated" to "原设定","custom" to "独立简介")){
+            f.store.addConfigured(Friend(id,id,bio),RolePrompts(characterDefinition="原设定"))
+            f.store.saveConfigured(id,id){it.copy(characterDefinition="新设定")}
+        }
+        // Historical imports can carry an empty standalone bio and an empty definition.
+        f.repo.tx { db -> db.execSQL("UPDATE friends SET bio='' WHERE id='b'") }
+        f.store.setPreference(RolePromptStore.key("b"), RolePromptStore.encode(RolePrompts(characterDefinition="")))
+        f.store.saveConfigured("b", "历史角色") { it.copy(characterDefinition="新设定") }
+        val friends=f.store.friends().associateBy{it.id}
+        assertEquals("", friends.getValue("b").bio)
+        assertEquals("新设定",friends.getValue("generated").bio);assertEquals("独立简介",friends.getValue("custom").bio)
+    }
+    @Test fun sourceChangeCancelsOnlyUnverifiedAutomaticPlans()=runBlocking{
+        val turn=f.repo.sources("a").first()
+        val unrelated=turn(body="另一条约定").source
+        suspend fun setup(prefix:String){f.repo.tx{db->
+            for(key in listOf("daily:$prefix","daily:failed:$prefix","daily:manual:$prefix",prefix)){
+                val cited=key==prefix
+                db.insertOrThrow("companion_opportunities",null,ContentValues().apply{
+                    put("id",key);put("role","a");if(cited)put("source_id",unrelated.turnId)
+                    put("revision",if(cited)unrelated.version else 0L);put("epoch",0);put("policy_version",1);put("not_before",10);put("expires_at",20);put("reason","测试");put("state",when(key){"daily:$prefix"->"running";"daily:failed:$prefix"->"failed";else->"queued"})
+                })
+            }
+        }}
+        for(prefix in listOf("forget","retract")){
+            setup(prefix)
+            if(prefix=="forget")CompanionRepository(f.store).forget("a",turn.source.turnId)
+            else {val changes=SourceChanges(f.repo);changes.confirm(changes.preview("a",unrelated.turnId,"user","修订约定",false))}
+            val states=f.repo.read{db->db.rawQuery("SELECT id,state FROM companion_opportunities WHERE role='a'",null).use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getString(1))}}}
+            assertEquals("cancelled",states["daily:failed:$prefix"]);assertEquals("cancelled",states["daily:$prefix"]);assertEquals("queued",states["daily:manual:$prefix"])
+            assertEquals(if(prefix=="forget")"queued"else"cancelled",states[prefix])
+        }
+    }
+    @Test fun restorePreservesRealReadTimesAndSetsOnlyLocalWatermark()=runBlocking{
+        val source=turn(body="带已读事实的原话")
+        val previous=f.repo.sources("a").first()
+        f.repo.tx{db->for((row,time) in listOf(previous to null,source to 12345L)){
+            db.insertOrThrow("companion_receipts",null,ContentValues().apply{
+                put("role","a");put("message_id",row.assistant!!.id);put("delivery","unknown");put("read_at",time)
+            })
+        }}
+        val target=fixture();val role=roundTrip(target).single()
+        val times=target.repo.read{db->db.rawQuery("SELECT read_at FROM companion_receipts WHERE role=? ORDER BY message_id",arrayOf(role)).use{c->buildList{while(c.moveToNext())add(if(c.isNull(0))null else c.getLong(0))}}}
+        assertEquals(listOf(null,12345L),times)
+        val messages=target.store.messagesFor(role);val watermark=target.store.preference(ChatUnread.KEY_PREFIX+role,"0").toLong()
+        assertEquals(messages.maxOf{it.id},watermark);assertEquals(0,ChatUnread.count(ChatUnread.settled(messages,emptySet()),watermark))
+    }
+    @Test fun originalQuoteStaysOnScreenWhileModelUsesEditedTextOrOmitsWithdrawal()=runBlocking{
+        val original=turn(body="原话：火车七点开").user
+        val ledger=ChatLedger(f.store);val quote=ChatReplyQuote(original.id,true,"火车七点开")
+        val reply=ledger.begin("a","提到旧行程","service",quote=quote)
+        assertEquals(quote,ledger.context(reply.id).quote);assertTrue(ledger.finish(reply.id,1,"行"))
+        val edits=SourceChanges(f.repo);edits.confirm(edits.preview("a",original.id,"user","火车九点开",false))
+        val next=ledger.begin("a","复核","service",quote=quote)
+        assertEquals("火车九点开",ledger.context(next.id).quote?.snippet)
+        assertEquals("火车九点开",ledger.context(next.id).recentQuotes[reply.userMessageId]?.snippet)
+        assertEquals(quote,ledger.all().single{it.id==reply.id}.replyQuote)
+        edits.confirm(edits.preview("a",original.id,"user","",true))
+        assertNull(ledger.context(next.id).quote);assertTrue(ledger.context(next.id).recentQuotes.isEmpty())
+    }
     @Test fun quoteSurvivesRoleImportAndRejectsMissingTarget()=runBlocking {
         val ledger=ChatLedger(f.store)
         val original=turn(body="需要引用的旧消息").user
@@ -60,6 +154,30 @@ class CompleteBackupAndroidTest {
             .addProperty(ChatReplyQuote.PREFIX+t.id,quote.copy(messageId=Long.MAX_VALUE).encode())
         assertTrue(runCatching { other.backup.preview(pack(export),"ADD") }.isFailure)
     }
+    @Test fun manualTimesSurviveEditsAndReplanningWithAutomaticPlanningOff()=runBlocking {
+        val at=java.time.LocalDate.now().atTime(23,30).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        var clock=at
+        val core=CompanionRepository(f.store){clock}
+        core.setPolicy("a",true,"test")
+        f.store.savePreference(DailyPlanSettings.KEY,DailyPlanSettings(false,480,1).encode())
+        core.addManualOpportunity("a",at+60000)
+        val manual=core.queuedForRole("a").single()
+        f.repo.tx{db->CompanionRepository.bump(db,"a")}
+        val planner=DailyPlanner(core)
+        assertTrue(planner.wakes().isEmpty())
+        val client=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                assertTrue(request.messages.last().content.contains("用户留下的联系时间"))
+                return TextChatResult.Success("""{"points":[{"when":"明天 10:00","reason":"散步"}]}""")
+            }
+        }
+        repeat(2){assertEquals(1,planner.run("a",ModelAccess(f.vault),client,forceNow=true))}
+        assertEquals(2,core.queuedForRole("a").size)
+        clock=manual.notBefore
+        assertNotNull(core.claim(manual.id,"test"))
+        core.setPolicy("a",false,"test")
+        assertTrue(core.queuedForRole("a").isEmpty())
+    }
     @Test fun dailyAgendaSurvivesBackupAsInactiveHistory()=runBlocking {
         val zone = java.time.ZoneId.systemDefault()
         val started = java.time.LocalDate.now(zone).plusDays(1).atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
@@ -68,6 +186,8 @@ class CompleteBackupAndroidTest {
         core.setPolicy("a",true,"test")
         val q=QuietHours(false,1310,430)
         f.store.savePreference(QuietHours.KEY,q.encode())
+        val settings=DailyPlanSettings(true,534,3)
+        f.store.savePreference(DailyPlanSettings.KEY,settings.encode())
         val planner=DailyPlanner(core)
         var calls = 0
         val client = object : TextChatClient {
@@ -86,6 +206,7 @@ class CompleteBackupAndroidTest {
             val target=fixture();roundTrip(target,all)
             val restored=CompanionRepository(target.store)
             assertTrue(restored.queued().isEmpty());assertTrue(DailyPlanner(restored).wakes().isEmpty())
+            if(all)assertEquals(settings,DailyPlanSettings.decode(target.store.preference(DailyPlanSettings.KEY,"")))
             if(all)assertEquals(q,QuietHours.decode(target.store.preference(QuietHours.KEY,"")))
         }
         now=point.notBefore
@@ -167,12 +288,18 @@ class CompleteBackupAndroidTest {
             db.execSQL("""INSERT INTO companion_opportunities(id,role,revision,epoch,policy_version,not_before,expires_at,reason,state)
                 VALUES(?,?,1,0,0,0,1,'fixture','cancelled')""", arrayOf("opportunity-$role", role))
         }
+        f.repo.tx { db ->
+            db.execSQL("INSERT INTO memory_batches(id,friend_id,json,state) VALUES(?,?,'{}','PENDING')", arrayOf("pending-$role", role))
+            MemoryVectorStore.put(db, role, "m-$role", "model", "stamp", doubleArrayOf(1.0))
+        }
+        f.store.setPreference("memory-dropped:pending-$role", "pending-$role")
         f.store.setPreference("memory-dropped:batch-$role", "dropped-$role")
         f.store.setPreference(ContactFailures.errorKey("opportunity-$role"), "error-$role")
     }
 
     private suspend fun assertArchivePreferences(role: String, present: Boolean) {
         val expected = mapOf(
+            "memory-dropped:pending-$role" to "pending-$role",
             LearningControls.key(role) to """{"habit":{"pinned":true}}""",
             "memory-dropped:batch-$role" to "dropped-$role",
             ContactFailures.errorKey("opportunity-$role") to "error-$role"
@@ -191,8 +318,41 @@ class CompleteBackupAndroidTest {
     @Test fun recordsOverwriteClearsOnlyTheTargetsOwnedPreferences() = runBlocking {
         seedArchivePreferences("a")
         seedArchivePreferences("b")
+        f.store.setPreference(ChatUnread.KEY_PREFIX + "a", Long.MAX_VALUE.toString())
+        f.store.setPreference(ChatUnread.KEY_PREFIX + "b", "17")
+        val bytes = StickerFixtures.stillGif
+        assertTrue(Stickers.add(f.store, bytes.inputStream()))
+        val shared = Stickers.list(f.store.readableDatabase).single()
+        val snapshot = StickerSnapshot(shared.hash, "同一张表情", shared.origin)
+        val turns = listOf("a", "b").associateWith { role -> ChatLedger(f.store).all().first { it.friendId == role }.id }
+        for ((role, turn) in turns) {
+            f.store.setPreference(ReplyDelay.WAIT_PREFIX + role, turn)
+            f.store.setPreference(ReplyDelay.BATCH_PREFIX + turn, "local-$role")
+            val message = f.store.messagesFor(role).first { it.mine }
+            f.repo.tx { db -> Stickers.attach(db, role, message.id, snapshot) }
+        }
         val (archive, preview) = previewOverwrite(records = true)
         archive.commit(preview, confirmOverwrite = true)
+        assertEquals("", f.store.preference(ReplyDelay.WAIT_PREFIX + "a", ""))
+        assertEquals("", f.store.preference(ReplyDelay.BATCH_PREFIX + turns.getValue("a"), ""))
+        assertEquals(turns.getValue("b"), f.store.preference(ReplyDelay.WAIT_PREFIX + "b", ""))
+        assertEquals("local-b", f.store.preference(ReplyDelay.BATCH_PREFIX + turns.getValue("b"), ""))
+        val restored = f.store.messagesFor("a")
+        val watermark = f.store.preference(ChatUnread.KEY_PREFIX + "a", "").toLong()
+        assertEquals(ChatUnread.latest(restored), watermark)
+        assertEquals(0, ChatUnread.count(restored, watermark))
+        assertEquals("17", f.store.preference(ChatUnread.KEY_PREFIX + "b", ""))
+        f.store.setPreference(ChatUnread.KEY_PREFIX + "a", (watermark + 1).toString())
+        f.repo.tx { db -> ChatUnread.markRestored(db, "a") }
+        assertEquals((watermark + 1).toString(), f.store.preference(ChatUnread.KEY_PREFIX + "a", ""))
+        f.repo.read { db ->
+            assertTrue(MemoryVectorStore.fingerprints(db, "a", "model").isEmpty())
+            assertEquals(setOf("m-b"), MemoryVectorStore.fingerprints(db, "b", "model").keys)
+        }
+        assertTrue(restored.none { it.sticker != null })
+        assertEquals(shared.hash, f.store.messagesFor("b").first { it.mine }.sticker?.hash)
+        assertEquals(listOf(shared), Stickers.list(f.store.readableDatabase))
+        assertArrayEquals(bytes, Stickers.file(f.store, shared.hash).readBytes())
         assertArchivePreferences("a", present = false)
         assertArchivePreferences("b", present = true)
         assertEquals(f.store.messagesFor("b").map { it.text }, f.store.messagesFor("a").map { it.text })
@@ -205,6 +365,8 @@ class CompleteBackupAndroidTest {
         val (archive, preview) = previewOverwrite(records = false)
         archive.commit(preview, confirmOverwrite = true)
         assertEquals(oldMessages, f.store.messagesFor("a"))
+        assertEquals("dropped-a", f.store.preference("memory-dropped:batch-a", "absent"))
+        assertEquals("absent", f.store.preference("memory-dropped:pending-a", "absent"))
         assertTrue(f.repo.read { db -> LearningControls.read(db, "a").getValue("habit").pinned })
         assertEquals("error-a", f.store.preference(ContactFailures.errorKey("opportunity-a"), "absent"))
         assertArchivePreferences("b", present = true)
@@ -221,8 +383,15 @@ class CompleteBackupAndroidTest {
         assertArchivePreferences("a", present = true)
         assertArchivePreferences("b", present = true)
         assertEquals(oldMessages, f.store.messagesFor("a"))
+        f.repo.read { db ->
+            assertEquals(setOf("m-a"), MemoryVectorStore.fingerprints(db, "a", "model").keys)
+        }
         // Retrying the same preview must still find the old batch and opportunity by role.
         archive.commit(preview, confirmOverwrite = true)
+        f.repo.read { db ->
+            assertTrue(MemoryVectorStore.fingerprints(db, "a", "model").isEmpty())
+            assertEquals(setOf("m-b"), MemoryVectorStore.fingerprints(db, "b", "model").keys)
+        }
         assertArchivePreferences("a", present = false)
     }
 
@@ -246,6 +415,7 @@ class CompleteBackupAndroidTest {
             val ids=roundTrip(target,all)
             val id=if(all)ids.first{restored->target.store.friends().first{it.id==restored}.name=="合成甲"} else ids.single()
             val core=CompanionRepository(target.store){seed.now}
+            assertEquals(ChatUnread.latest(target.store.messagesFor(id)).toString(), target.store.preference(ChatUnread.KEY_PREFIX + id, ""))
             val restored=core.learningRecords(id).single().state
             assertTrue(restored.pinned);assertEquals("paused",restored.state);assertEquals("chat",restored.origin)
             assertNull(core.relationship(id).innerNote)
@@ -256,6 +426,90 @@ class CompleteBackupAndroidTest {
             core.forget(id,restored.source.turnId);assertTrue(core.learningRecords(id).isEmpty())
             target.backup.deleteRole(target.backup.previewRoleDeletion(id),true)
             assertEquals("",target.store.preference(LearningControls.key(id),""))
+            assertEquals("",target.store.preference(ChatUnread.KEY_PREFIX + id,""))
         }
+    }
+    @Test fun unrelatedChangesLeaveSingleRolePreviewsValidAndContentChangesAreRejected()=runBlocking{
+        val p=pack(f.backup.export("a"));val plan=f.backup.preview(p,"ADD");f.store.setPreference("nickname","新昵称");turn("b","预览期间收到的其他角色原话");assertEquals(1,f.backup.commit(plan).size)
+        val replace=f.backup.preview(p,"REPLACE","a");turn("b","其他角色的新消息");assertEquals(listOf("a"),f.backup.commit(replace,true))
+        val stale=f.backup.preview(p,"REPLACE","a");turn("a","目标角色的新消息");assertTrue(runCatching{f.backup.commit(stale,true)}.isFailure)
+        val next=f.backup.preview(p,"ADD");p.roles[0].asJsonObject["character"].asJsonObject.addProperty("name","外部原包变化")
+        assertNotEquals("外部原包变化",next.pack.roles[0].asJsonObject["character"].asJsonObject["name"].asString)
+        next.pack.roles[0].asJsonObject["character"].asJsonObject.addProperty("name","篡改预览副本");assertTrue(runCatching{f.backup.commit(next)}.isFailure)
+    }
+    @Test fun replaceClearsOnlyTargetVoiceAndStartsAtTheRestoredWatermark()=runBlocking{
+        val turn=turn()
+        val voice=BreezeVoiceAccount(context)
+        val prefs=context.getSharedPreferences("breezeblue-roles",android.content.Context.MODE_PRIVATE)
+        val target="replace-target"
+        f.store.add(listOf(Friend(target,"旧角色","测试")),false)
+        voice.enable(target,true)
+        prefs.edit().putString("voice:old:$target","fixture").putString("blocked:old:$target","fixture").apply()
+        try{
+            val plan=f.backup.preview(pack(f.backup.export("a")),"REPLACE",target)
+            f.backup.commit(plan,true)
+            assertFalse(voice.enabled(target));assertFalse(prefs.contains("voice:old:$target"));assertFalse(prefs.contains("blocked:old:$target"))
+            assertTrue(f.store.messagesFor(target).any{it.text==turn.user.text})
+            assertEquals(f.store.messagesFor(target).maxOf{it.id}.toString(),f.store.preference(ChatUnread.KEY_PREFIX+target,""))
+        }finally{voice.clearRole(target)}
+    }
+    @Test fun streamedOverwriteDiscardsOnlyReplacedVectorRows() = runBlocking {
+        fun seed() {
+            for (role in listOf("a", "b")) {
+                MemoryVectorStore.put(f.store.writableDatabase, role, "cached", "model", "stamp", doubleArrayOf(1.0))
+            }
+        }
+        fun keys(role: String) = MemoryVectorStore.fingerprints(f.store.readableDatabase, role, "model").keys
+        seed()
+        f.backup.export("a").use { snapshot ->
+            pack(snapshot).use { compressed ->
+                f.backup.commit(f.backup.preview(compressed, "REPLACE", "a"), true)
+            }
+        }
+        assertTrue(keys("a").isEmpty())
+        assertEquals(setOf("cached"), keys("b"))
+        seed()
+        f.backup.export().use { snapshot ->
+            pack(snapshot).use { compressed ->
+                val imported = f.backup.commit(f.backup.preview(compressed, "REPLACE"), true)
+                assertEquals(2, imported.size)
+                assertTrue(imported.all { keys(it).isEmpty() })
+            }
+        }
+        assertTrue(keys("a").isEmpty() && keys("b").isEmpty())
+    }
+
+    @Test fun unknownPreferenceStillBlocksExportWithOversizedCache()=runBlocking{
+        f.store.setPreference("relationship-cache:a","x".repeat(3*1024*1024))
+        f.store.setPreference("unclassified-setting","value")
+        assertTrue(runCatching{f.backup.export()}.exceptionOrNull()?.message.orEmpty().contains("尚未分类"))
+    }
+    @Test fun fullReplaceKeepsEpochWhenSqliteRejectsPublication()=runBlocking {
+        val plan=f.backup.preview(pack(f.backup.export(null,false)),"REPLACE")
+        val friends=f.store.friends()
+        val generation=f.store.preference(f.vault.generationKey,"")
+        val epoch=AppMutationGate.epoch()
+        f.store.writableDatabase.execSQL("""CREATE TRIGGER reject_generation BEFORE INSERT ON preferences
+            WHEN NEW.key='${f.vault.generationKey}' BEGIN SELECT RAISE(ABORT,'reject publication'); END""")
+        val failure=runCatching{f.backup.commit(plan,true)}.exceptionOrNull()
+        assertTrue(failure.toString(),failure is android.database.sqlite.SQLiteConstraintException)
+        assertEquals(epoch,AppMutationGate.epoch())
+        assertEquals(friends,f.store.friends())
+        assertEquals(generation,f.store.preference(f.vault.generationKey,""))
+    }
+    @Test fun fullReplacePublishesEpochAndFinishesVaultAfterStickerCleanupFails()=runBlocking {
+        val plan=f.backup.preview(pack(f.backup.export(null,false)),"REPLACE")
+        val db=f.store.writableDatabase
+        db.execSQL("INSERT INTO sticker_assets VALUES(?,?,?,?,?,?)",arrayOf<Any>("0".repeat(64),"image/png",1,1,1,1))
+        db.execSQL("""CREATE TRIGGER reject_collection BEFORE DELETE ON sticker_assets
+            BEGIN SELECT RAISE(ABORT,'reject collection'); END""")
+        val epoch=AppMutationGate.epoch()
+        val version=ModelVaultCache.version(f.name)
+        val roles=f.backup.commit(plan,true)
+        assertEquals(epoch+1,AppMutationGate.epoch())
+        assertEquals(roles.toSet(),f.store.friends().map{it.id}.toSet())
+        assertTrue(roles.none{it=="a" || it=="b"})
+        assertTrue(ModelVaultCache.version(f.name)>version)
+        assertEquals(1,db.rawQuery("SELECT count(*) FROM sticker_assets",null).use{it.moveToFirst();it.getInt(0)})
     }
 }

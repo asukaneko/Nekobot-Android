@@ -8,7 +8,7 @@ import java.time.format.ResolverStyle
 
 /** One conversion at the request's fixed clock; persisted plans remain epoch milliseconds. */
 internal object ContactTime {
-    const val GUIDE="时间用明确自然表达，如‘半小时后’、‘三天后’、‘明天 18:30’或‘2027-01-02 18:30’；不必计算毫秒。不要用‘晚点’等模糊时间。"
+    const val GUIDE="时间只用以下格式：现在；N秒后、N分钟后、N小时后、N天后或N周后（N用正数，也可写半小时后、三天后）；今天、明天或后天加空格和 HH:mm；或 yyyy-MM-dd HH:mm。请选当前或未来的明确时刻。"
     fun clock(at:Long,zone:ZoneId=ZoneId.systemDefault())=Instant.ofEpochMilli(at).atZone(zone).format(DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss VV"))
     fun field(root:JsonObject,name:String,legacy:String,now:Long,zone:ZoneId=ZoneId.systemDefault()):Long {
         require(!(root.has(name)&&root.has(legacy))){"AMBIGUOUS_CONTACT_TIME"}

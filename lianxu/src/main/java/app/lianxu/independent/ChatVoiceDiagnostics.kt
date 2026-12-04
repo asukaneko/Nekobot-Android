@@ -20,7 +20,7 @@ internal data class VoiceTrace(val turn: String, val attempt: Int, val provider:
     }
     fun response(provided: Boolean, result: TextChatResult) {
         if (!provided || result !is TextChatResult.Success) return
-        val called = result.toolCalls.any { it.name == "send_short_voice" }
+        val called = result.toolCalls.any { it.name == OrderedChatReply.TOOL_NAME }
         record(VoiceStage.MODEL_RESPONSE, if (called) VoiceStatus.CALLED else VoiceStatus.NOT_CALLED)
     }
     fun rejected(target: VoiceTarget?, reason: VoiceReason) =

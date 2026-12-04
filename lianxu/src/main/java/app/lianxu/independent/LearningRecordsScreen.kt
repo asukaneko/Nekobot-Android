@@ -45,9 +45,9 @@ import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 /** Opening a journal reads the saved projection without a model request. */
-@Composable internal fun LearningRecordsScreen(vm:AppState,worldTabs:@Composable ()->Unit={},onDetail:(Boolean)->Unit={}){
+@Composable internal fun LearningRecordsScreen(vm:AppState, navigation: LearningNavigation){
     val role=vm.activeId
-    val friend=vm.friends.firstOrNull{it.id==role}
+    val friend=vm.friends.firstOrNull{it.id==role} ?: return
     val revision=vm.processingRevision
     val scope=rememberCoroutineScope()
     val sourceRevision by CompanionRuntime.revision.collectAsState()
@@ -55,8 +55,7 @@ import kotlin.coroutines.coroutineContext
     // A new role or source revision must not display the previous snapshot while loading.
     var records by remember(role,revision,retry){mutableStateOf<List<LearningRecord>?>(null)}
     var failed by remember(role,revision,retry){mutableStateOf(false)}
-    LaunchedEffect(role,revision,retry,friend!=null,sourceRevision){
-        if(friend==null)return@LaunchedEffect
+    LaunchedEffect(role,revision,retry,sourceRevision){
         try{
             val result=withContext(Dispatchers.IO){vm.companion.learningRecords(role)}
             coroutineContext.ensureActive()
@@ -67,13 +66,8 @@ import kotlin.coroutines.coroutineContext
             if(vm.activeId==role&&vm.processingRevision==revision)failed=true
         }
     }
-    if(friend==null){
-        Column(Modifier.fillMaxSize().background(Chrome).testTag("learning-page")){
-            AppTopBar("学习记录",{vm.back()})
-            Text("角色不存在或已移除。",Modifier.padding(UiSpace.page),style=MaterialTheme.typography.bodyLarge,color=Muted)
-        }
-    }else key(role){
-        LearningRecordsContent(friend,records,failed,{retry++},{vm.back()},worldTabs,onDetail){id,action->
+    key(role){
+        LearningRecordsContent(friend,records,failed,{retry++},navigation){id,action->
             scope.launch{try{vm.companion.controlLearning(role,id,action);retry++}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}}
         }
     }
@@ -84,25 +78,20 @@ import kotlin.coroutines.coroutineContext
     records:List<LearningRecord>?,
     loadFailed:Boolean,
     onRetry:()->Unit,
-    onBack:()->Unit,
-    worldTabs:@Composable ()->Unit={},onDetail:(Boolean)->Unit={},onControl:(String,String)->Unit={_,_->}
+    navigation: LearningNavigation,
+    onControl:(String,String)->Unit={_,_->}
 ){
-    var query by rememberSaveable(friend.id){mutableStateOf("")}
+    var query by navigation.query
     var page by rememberSaveable(friend.id){mutableIntStateOf(0)}
-    var searching by rememberSaveable(friend.id){mutableStateOf(false)}
+    val searching by navigation.searching
     var archived by rememberSaveable(friend.id){mutableStateOf(false)}
     val kinds=listOf("","habit","interest","viewpoint")
     val lists=key(friend.id){listOf(rememberLazyListState(),rememberLazyListState(),rememberLazyListState(),rememberLazyListState())}
 
-    var detailId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
-    fun back(){if(detailId!=null)detailId=null else onBack()}
-    LaunchedEffect(detailId){onDetail(detailId!=null)}
-    BackHandler(detailId!=null){back()}
+    var detailId by navigation.detailId
+    BackHandler(detailId!=null){detailId=null}
     Column(Modifier.fillMaxSize().background(Chrome).testTag("learning-page")){
-        AppTopBar(if(detailId==null)friend.name else "学习详情",{back()},backTag=if(detailId==null)"learning-back"else"detail-back",extra={
-            if(detailId==null)IconButton({searching=!searching;if(!searching)query=""},modifier=Modifier.testTag("learning-open-search").semantics{contentDescription="搜索学习"}){ControlIcon("search",Muted)}
-        })
-        if(detailId==null)worldTabs()
+        if(detailId!=null)AppTopBar("学习详情",{detailId=null},backTag="detail-back")
         SoftPage(detailId,{_,to->if(to==null)-1 else 1}){shownId->when{
             loadFailed->Column(Modifier.fillMaxWidth().padding(UiSpace.page).testTag("learning-error"),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("学习记录暂时无法读取。",style=MaterialTheme.typography.bodyLarge)
@@ -339,8 +328,9 @@ private val RoleLearningState.displayStatus get()=when{
 }
 
 @Composable private fun ControlRow(title:String,note:String,tag:String,checked:Boolean?=null,titleColor:Color=Ink,action:()->Unit){
+    val ink=remember(tag){InkAction()}
     val interaction=if(checked==null)Modifier.clickable(onClick=action)
-        else Modifier.toggleable(checked,role=Role.Switch,onValueChange={action()})
+        else Modifier.toggleable(checked,role=Role.Switch,onValueChange={ink.change(it){action()}})
     Row(Modifier.fillMaxWidth().then(interaction).heightIn(min=56.dp).testTag(tag).padding(horizontal=16.dp,vertical=10.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
@@ -348,7 +338,7 @@ private val RoleLearningState.displayStatus get()=when{
             Text(note,style=MaterialTheme.typography.bodySmall,color=Muted)
         }
         if(checked==null)Text("›",color=Muted,fontSize=20.sp)
-        else Switch(checked=checked,onCheckedChange=null,colors=SwitchDefaults.colors(checkedTrackColor=if(tag=="learning-pin")learningGold else GreenText))
+        else LianxuInkSwitch(checked,null,accentColor=if(tag=="learning-pin")learningGold else GreenText,action=ink)
     }
 }
 

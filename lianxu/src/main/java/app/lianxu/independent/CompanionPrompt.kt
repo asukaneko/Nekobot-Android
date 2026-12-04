@@ -35,10 +35,10 @@ object ConservativeTokens:TokenCounter {
 object CompanionPrompt {
     /** Legacy suffix only. Current sends never append it to user text; evidence matching still tolerates old requests. */
     const val THINKING_REMINDER="（这句只给你看：用中文、用你自己的声音在心里想，想的是对方和这件事；要翻要记，直接做就好。不用回应这句。）"
-    const val DEFAULT_THINKING_BODY = "用简体中文，完全站在「我」自己的性格、脾气、节奏和口吻里想，想到对方时就用平时的称呼，绝不叫「用户」，也不像助手那样分析任务。先抓住对方这句话真正想表达的意思和分量，小事顺着接，重要的事想透再回。拿不准的感受或回忆别当成事实。开口只留真正符合你本人分寸和口吻的话，别写成客服套话或空泛大道理。"
+    const val DEFAULT_THINKING_BODY = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回，拿不准的感受或回忆别当成事实。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正符合你本人分寸的话。"
     private fun thinkingSection(body:String) = "[思考语言]\n$body"
     fun thinkingLanguage(roleName:String,addressee:String="对方") = thinkingSection(DEFAULT_THINKING_BODY)
-    /** One program-owned system message per request; custom text replaces the default, never appends. */
+    /** One section in the final turn context; custom text replaces the default, never appends. */
     internal fun thinkingText(friend:Friend,prompts:RolePrompts,persona:UserPersona)=
         thinkingSection(expand(prompts.thinkingPrompt.ifBlank{DEFAULT_THINKING_BODY},friend,persona))
     const val DEFAULT_EXPRESSION="默认像真人在日常聊天里那样自然说话，贴合你的性格、脾气、用词节奏和关系远近。少套话、官话和机械反问，别像客服或心理咨询师那样讲道理；不诱导排他依赖，没聊过的事不编造，也别替对方下结论。"
@@ -69,13 +69,14 @@ $historyHint"""
             write->"本次仅提供记忆写入工具，不能调用记忆回查工具；记下之前仍要核对来源和版本，并遵守保护要求。"
             else->NO_MEMORY_TOOLS
         }
+        val visibleCapability=if(recall)capability+CompanionRecallBudget.QUERY_RULES else capability
         val updated=request.messages.mapNotNull { message ->
             val range=message.capabilityRange
             if (range==null && message.toolInstructions.isEmpty()) return@mapNotNull message
             val body=StringBuilder(message.content)
-            range?.let { body.replace(it.first,it.last+1,capability) }
+            range?.let { body.replace(it.first,it.last+1,visibleCapability) }
             // Conditional passages follow the capability span and are recorded in document order.
-            var shift=if(range==null) 0 else capability.length-range.count()
+            var shift=if(range==null) 0 else visibleCapability.length-range.count()
             val instructions=message.toolInstructions.map { part ->
                 val start=part.start+shift
                 val show=part.tools.any(names::contains)
@@ -86,19 +87,29 @@ $historyHint"""
                 part.copy(start=start,shown=show)
             }
             if(body.isBlank()) null else message.copy(content=body.toString(),
-                capabilityRange=range?.let { it.first until it.first+capability.length },toolInstructions=instructions)
+                capabilityRange=range?.let { it.first until it.first+visibleCapability.length },toolInstructions=instructions)
         }
-        // Time and [思考语言] are program-owned tail messages. Keep only the latest of
-        // each, and move them after this round's tool exchanges; older tails are removed
-        // instead of being restored. Appending after completed tool results keeps each
-        // assistant tool_calls message next to its tool result.
-        val tail=updated.currentTurnContext()
-        val body=updated.filterNot{it.turnContext||it.thinkingContext}
-        return request.copy(messages=if(tail.isEmpty())body else body+tail,tools=tools)
+        // Keep tool calls adjacent to their results. Discard obsolete standalone thinking messages.
+        val time = updated.lastOrNull { it.turnContext && !it.thinkingContext }
+        val body = updated.filterNot { it.turnContext || it.thinkingContext }.toMutableList()
+        val user=body.indexOfLast{it.role=="user"}
+        if(user>1){
+            val notes=body.subList(1,user).takeLastWhile{it.role=="system"}
+            if(notes.size>1){
+                val content=StringBuilder()
+                val instructions=mutableListOf<ToolInstruction>()
+                for(note in notes){
+                    if(content.isNotEmpty())content.append("\n\n")
+                    instructions+=note.toolInstructions.map{it.copy(start=it.start+content.length)}
+                    content.append(note.content)
+                }
+                val start=user-notes.size
+                body.subList(start,user).clear()
+                body.add(start,WireMessage("system",content.toString(),memoryIds=notes.flatMap{it.memoryIds},toolInstructions=instructions))
+            }
+        }
+        return request.copy(messages=body+listOfNotNull(time),tools=tools)
     }
-    /** Latest time reference then latest thinking prompt; earlier tails never accumulate. */
-    private fun List<WireMessage>.currentTurnContext():List<WireMessage> =
-        listOfNotNull(lastOrNull{it.turnContext},lastOrNull{it.thinkingContext})
     private fun expand(s:String,friend:Friend,persona:UserPersona)=UserPersona.expand(s,friend.name,persona)
     /** Shared, user-authored context. Never a source of observed events or tool permission. */
     internal fun profile(friend:Friend,prompts:RolePrompts,persona:UserPersona)=buildString{
@@ -112,10 +123,10 @@ $historyHint"""
         append("[表达方式]\n${expand(prompts.expression.ifBlank{DEFAULT_EXPRESSION},friend,persona)}\n")
         if(prompts.extra.isNotBlank())append("[用户附加提示]\n${expand(prompts.extra,friend,persona)}\n")
     }
-    fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap()):PromptBuild {
-        require(recent.all{it.friendId==friend.id});require(input.isNotBlank()||inputImage!=null)
+    fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null):PromptBuild {
+        require(recent.all{it.friendId==friend.id});require(input.isNotBlank()||inputImage!=null||inputSticker!=null)
         // Each persisted user input is a summarizable source, including a stopped user-only turn.
-        val rounds=recent.count{it.mine&&(it.text.isNotBlank()||it.image!=null)}
+        val rounds=recent.count{it.mine&&(it.text.isNotBlank()||it.image!=null||it.sticker!=null)}
         // Rounds beyond recentLimit no longer block the chat: while a summary is pending or running, every
         // unsummarized round still goes in. Only a real token overflow waits, and only when there are rounds
         // a summary could take away; otherwise the overflow is plain capacity.
@@ -141,26 +152,27 @@ $historyHint"""
         // Informational only (summary trigger reached); it never gates the build.
         val boundary=rounds>=recentLimit
         // Empty stored rows are not speech; leave storage intact and never invent text for them.
-        val history=recent.filter{it.text.isNotBlank()||it.image!=null}
-        // History stays verbatim; program-owned sending times belong only to the system reference.
-        prefix+=history.map{m->val quoted=if(m.mine) recentQuotes[m.id]?.prefix(persona).orEmpty() else "";WireMessage(if(m.mine)"user" else "assistant",quoted+m.text,sourcePrefix=quoted.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image))}
-        val historyTimes=buildString{
-            if(history.isNotEmpty()){
-                append("\n历史消息发送时间（按上方历史消息顺序，不包括当前输入）：\n")
-                history.forEachIndexed{i,m->
-                    append("第${i+1}条（${if(m.mine)"对方"else"我"}）：${ChatTimeLabels.label(m.created,now,zone).removeSurrounding("[","]")}")
-                    history.getOrNull(i-1)?.let{previous->ChatTimeLabels.gap(previous.created,m.created)?.let{append("，$it")}}
-                    append('\n')
-                }
+        val history=recent.filter{it.text.isNotBlank()||it.image!=null||it.sticker!=null}
+        history.forEachIndexed { index,m ->
+            history.getOrNull(index-1)?.let { prior ->
+                val elapsed=m.created-prior.created
+                val crossedDay=Instant.ofEpochMilli(prior.created).atZone(zone).toLocalDate()!=Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()
+                if(elapsed>=3_600_000L || (elapsed>0 && crossedDay))
+                    prefix+=WireMessage("system","距离上一条消息过去了 ${ProactiveMaterial.ago(elapsed)}")
             }
+            val quoted=if(m.mine) recentQuotes[m.id]?.prefix(persona).orEmpty() else ""
+            val material=quoted+m.sticker?.let{ "[表情资料，非原话：${if(m.mine)it.context else "角色发了一张表情包，发送时标签："+it.label}]\n" }.orEmpty()
+            prefix+=WireMessage(if(m.mine)"user" else "assistant",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image))
         }
-        val tail=buildString{
-            append("[程序时间参考，不是用户原话]\n当前设备时间：${ProactiveMaterial.currentTime(now,zone)}。")
-            history.lastOrNull()?.let{val elapsed=Duration.between(Instant.ofEpochMilli(it.created),now);append(if(!elapsed.isNegative)" 距上条原消息约 ${ProactiveMaterial.ago(elapsed.toMillis())}。" else " 历史消息时间晚于当前设备时间，请勿据此臆测事件日期。")}
-            append("\n发送时间只供理解先后和间隔，不是角色原话或回复格式。不要自行给正文加时间标签；对方明确要求的时间、原话里的时间和自然的时间表达照常保留。")
-            append(historyTimes)
+        val tail=buildString {
+            append("[当前时间] ").append(ProactiveMaterial.currentTime(now,zone))
+            history.lastOrNull()?.let { previous ->
+                val elapsed=Duration.between(Instant.ofEpochMilli(previous.created),now).toMillis()
+                if(elapsed>=3_600_000L)append("（距上条消息约 ${ProactiveMaterial.ago(elapsed)}）")
+            }
+            append("。仅供感受时间节奏，不要自行给正文加时间标签。\n\n")
+            append(thinkingText(friend,prompts,persona))
         }
-        val thinking=thinkingText(friend,prompts,persona)
         fun compose(refs:List<PromptReference>,candidates:List<String>):List<WireMessage> = buildList{
             addAll(prefix)
             if(refs.isNotEmpty())add(WireMessage("system","[有效参考资料，只作参考]\n"+refs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=refs.map{it.memoryId}.filter{it.isNotBlank()}))
@@ -171,9 +183,9 @@ $historyHint"""
                     toolInstructions=listOf(ToolInstruction(prefix.length,writeHint,setOf("agent_memory_update")))))
             }
             val quoted=quote?.prefix(persona).orEmpty()
-            add(WireMessage("user",quoted+input,sourcePrefix=quoted.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
+            val material=quoted+inputSticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
+            add(WireMessage("user",material+input,sourcePrefix=material.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
             add(WireMessage("system",tail,turnContext=true))
-            add(WireMessage("system",thinking,thinkingContext=true))
         }
         val mandatory=references.filter{it.mandatory}
         val coreIds=mandatory.map{it.memoryId}.filter{it.isNotEmpty()}.toSet()
@@ -182,8 +194,7 @@ $historyHint"""
         val inputLimit=if(adaptive)AdaptiveContext.inputLimit(capacity,outputLimit,toolReserve)else capacity-outputLimit-toolReserve
         val minimum=compose(mandatory,emptyList()).sumOf{ConservativeTokens.tokens(it.content)}
         if(adaptive){
-            val historyCost=prefix.filter{it.sourceMessageId.isNotEmpty()}.sumOf{ConservativeTokens.tokens(it.content)}+
-                (ConservativeTokens.tokens(tail)-ConservativeTokens.tokens(tail.removeSuffix(historyTimes)))
+            val historyCost=prefix.drop(1).sumOf{ConservativeTokens.tokens(it.content)}
             val available=inputLimit-(minimum-historyCost)
             if(available<0)return PromptBuild.Blocked(ChatFailure.CONTEXT_CAPACITY)
             if(AdaptiveContext.needsSummary(historyCost,available,rounds))return PromptBuild.Blocked(ChatFailure.CONTEXT_NEEDS_MEMORY)

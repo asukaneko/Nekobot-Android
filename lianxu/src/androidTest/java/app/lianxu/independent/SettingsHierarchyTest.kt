@@ -87,7 +87,7 @@ class SettingsHierarchyTest {
         right("rules-review-open");ui.onNodeWithTag("rules-review-sheet").assertIsDisplayed();back();shot("arrows-memory-rules");back()
         ui.onNodeWithTag("settings-home").assertIsDisplayed()
         ui.onNodeWithTag("tab-1").performClick();ui.onNodeWithTag("friend-row-seed-lin").performClick()
-        right("role-processing-open");ui.onNodeWithTag("memory-browser").assertIsDisplayed();back()
+        right("role-inner-world-open");ui.onNodeWithTag("inner-tab-2").performClick();ui.onNodeWithTag("memory-browser").assertIsDisplayed();back()
         shot("04-role-detail");back();ui.onNodeWithTag("tab-2").performClick()
         right("settings-role-archive");shot("arrows-backup");right("backup-role-entry")
         ui.onNodeWithTag("archive-export").assertIsDisplayed();back()

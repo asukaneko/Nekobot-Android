@@ -1,7 +1,11 @@
 package app.lianxu.independent
 
 data class Friend(val id: String, val name: String, val bio: String, val prompt: String = "", val tone: Int = 0)
-data class Message(val id: Long, val friendId: String, val text: String, val mine: Boolean, val created: Long, val displayReasoning:String="", val image:ChatImageRef?=null)
+data class Message(val id: Long, val friendId: String, val text: String, val mine: Boolean, val created: Long, val displayReasoning:String="", val image:ChatImageRef?=null, @Transient val hasStoredReasoning:Boolean=displayReasoning.isNotEmpty(), val sticker:StickerSnapshot?=null, val stickerPosition:Int=0) {
+    val searchText get()=listOfNotNull(text.takeIf{it.isNotBlank()},sticker?.summary).joinToString("\n")
+    // Pending reply stamps include this representation from before lazy display reasoning.
+    override fun toString()="Message(id=$id, friendId=$friendId, text=$text, mine=$mine, created=$created, displayReasoning=$displayReasoning, image=$image)" + (sticker?.toString() ?: "")
+}
 
 data class GeneratedRole(val friend:Friend,val definition:String,val expression:String,val opening:String)
 

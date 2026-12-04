@@ -63,24 +63,33 @@ internal fun mergeRecordPills(activities:List<ChatToolActivity>):List<ChatToolAc
 }
 internal fun placedReceipts(activities:List<ChatToolActivity>,attempt:Int?)=activities.filter{it.reasoningKnown&&it.attempt==attempt}
 internal object ChatToolJournal {
+    const val DELETED_MEMORY=":deleted-memory:"
     const val PREFIX="chat_tool_display:"
     fun key(turn:String)=PREFIX+turn
     /** One turn never shows more pills than this; a backup carrying more is not one of ours. */
     private const val MAX_BACKUP_ROWS=200
+    private fun bounded(rows:List<ChatToolActivity>):List<ChatToolActivity>{
+        if(rows.size<=MAX_BACKUP_ROWS)return rows
+        val keep=rows.indices.sortedWith(compareByDescending<Int>{i->
+            val item=rows[i]
+            when{item.state=="running"||item.state=="staged"->2;item.kind==ChatToolActivity.WRITE->1;else->0}
+        }.thenByDescending{it}).take(MAX_BACKUP_ROWS).sorted()
+        return keep.map(rows::get)
+    }
     private val BACKUP_FIELDS=setOf("id","attempt","title","state","before","detail","kind","tool","reasoningAt","reasoningKnown","operation","memoryId","recallGroup","recallRefs")
     /** A finished turn only ever keeps settled receipts; running/staged are settled before export. */
     private val BACKUP_STATES=setOf("success","failed","unknown")
     private val TOOL_NAME=Regex("[A-Za-z0-9_.\\-]{1,100}")
-    private fun rows(raw:String):List<ChatToolActivity> =
+    internal fun rows(raw:String):List<ChatToolActivity> =
         runCatching{Gson().fromJson<List<ChatToolActivity>>(raw,object:TypeToken<List<ChatToolActivity>>(){}.type).orEmpty()}.getOrDefault(emptyList())
     /**
      * The copy that goes into a backup. The backup does not resume in-flight turns, so a receipt still
      * running or staged is settled exactly as an interrupted turn would settle it; a link to a memory row
      * that is not in this export is dropped, leaving a pill that shows but cannot be opened.
      */
-    fun forBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()):String = Gson().toJson(rows(raw).map{row->
+    fun forBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()):String = Gson().toJson(bounded(rows(raw)).map{row->
         val settled=if(row.state=="running"||row.state=="staged")settleRows(listOf(row),row.attempt,committed=false,recordSaved=false,memorySaved=false).single() else row
-        settled.copy(memoryId=settled.memoryId?.takeIf{it in memoryIds},recallRefs=settled.recallRefs?.map{ref->ref?.takeIf{if(it.kind=="memory")it.id in memoryIds else it.id.toLongOrNull() in messageIds}}?.takeIf{refs->refs.any{it!=null}})
+        settled.copy(memoryId=settled.memoryId?.let{if(it in memoryIds)it else DELETED_MEMORY},recallRefs=settled.recallRefs?.map{ref->when{ref==null->null;ref.kind=="memory"->if(ref.id in memoryIds)ref else ref.copy(id=DELETED_MEMORY);else->ref.takeIf{it.id.toLongOrNull() in messageIds}}}?.takeIf{refs->refs.any{it!=null}})
     })
     /** Strict format check for a backup value: only the fields and states a receipt really has, within their limits. */
     fun validateBackup(raw:String,memoryIds:Set<String>,messageIds:Set<Long> = emptySet()){
@@ -120,10 +129,10 @@ internal object ChatToolJournal {
                     listOf("kind","id","mode","digest").forEach{k->if(ref[k]?.isJsonPrimitive!=true||!ref[k].asJsonPrimitive.isString)fail()}
                     listOf("version","start","length").forEach{k->val v=ref[k]?:fail();if(!v.isJsonPrimitive||!v.asJsonPrimitive.isNumber||v.asDouble!=v.asInt.toDouble())fail()}
                     val value=runCatching{Gson().fromJson(ref,RecallContentRef::class.java)}.getOrNull()?:fail()
-                    if(!value.valid()||(value.kind=="memory"&&value.id !in memoryIds)||(value.kind=="message"&&value.id.toLongOrNull() !in messageIds))fail()
+                    if(!value.valid()||(value.kind=="memory"&&value.id !in memoryIds&&value.id!=DELETED_MEMORY)||(value.kind=="message"&&value.id.toLongOrNull() !in messageIds))fail()
                 }
             }
-            text("memoryId",200)?.let{if(it !in memoryIds)fail()}
+            text("memoryId",200)?.let{if(it !in memoryIds&&it!=DELETED_MEMORY)fail()}
         }
     }
     /** Restore: the memory rows got new ids, so each link follows its row; a link with no row is dropped. */
@@ -131,10 +140,10 @@ internal object ChatToolJournal {
         val rows=JsonParser.parseString(raw).asJsonArray
         val out=JsonArray()
         rows.forEach{e->val o=e.asJsonObject.deepCopy()
-            o.get("memoryId")?.takeUnless{it.isJsonNull}?.asString?.let{old->val next=memoryIds[old];if(next==null)o.remove("memoryId") else o.addProperty("memoryId",next)}
+            o.get("memoryId")?.takeUnless{it.isJsonNull}?.asString?.let{old->val next=if(old==DELETED_MEMORY)old else memoryIds[old];if(next==null)o.remove("memoryId") else o.addProperty("memoryId",next)}
             o.get("recallRefs")?.takeUnless{it.isJsonNull}?.asJsonArray?.let{refs->
                 refs.forEachIndexed{index,element->if(!element.isJsonNull){val ref=element.asJsonObject;val old=ref["id"].asString
-                    val next=if(ref["kind"].asString=="memory")memoryIds[old]else old.toLongOrNull()?.let{messageIds[it]?.toString()}
+                    val next=if(ref["kind"].asString=="memory"){if(old==DELETED_MEMORY)old else memoryIds[old]}else old.toLongOrNull()?.let{messageIds[it]?.toString()}
                     if(next==null)refs.set(index,com.google.gson.JsonNull.INSTANCE)else ref.addProperty("id",next)
                 }}
                 if(refs.none{!it.isJsonNull})o.remove("recallRefs")
@@ -143,9 +152,7 @@ internal object ChatToolJournal {
         }
         return out.toString()
     }
-    fun read(db:SQLiteDatabase,turn:String):List<ChatToolActivity> = db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key(turn))).use{c->
-        if(!c.moveToFirst())emptyList() else rows(c.getString(0))
-    }
+    fun read(db:SQLiteDatabase,turn:String):List<ChatToolActivity> = preferenceText(db,key(turn))?.let(::rows).orEmpty()
     fun put(db:SQLiteDatabase,turn:String,item:ChatToolActivity){
         val rows=read(db,turn).toMutableList();val index=rows.indexOfFirst{it.id==item.id}
         if(index<0)rows+=item else rows[index]=item
@@ -183,7 +190,7 @@ internal object ChatToolJournal {
             else->item
         }
     }
-    private fun save(db:SQLiteDatabase,turn:String,rows:List<ChatToolActivity>){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key(turn));put("value",Gson().toJson(rows))},SQLiteDatabase.CONFLICT_REPLACE)}
+    private fun save(db:SQLiteDatabase,turn:String,rows:List<ChatToolActivity>){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key(turn));put("value",Gson().toJson(bounded(rows)))},SQLiteDatabase.CONFLICT_REPLACE)}
     /**
      * The reply transaction is the only place that knows which row each staged write produced. Store
      * that link on its receipt so the pill can later read the real row; a write that produced no row
@@ -241,20 +248,26 @@ internal object ChatToolJournal {
     }
 }
 
-/**
- * Protocol C: the visible reply is plain text, so the normal path streams everything through.
- * The first non-whitespace character decides once: '{' keeps compatibility with a model that still
- * answers in the old JSON envelope (only its `reply` field is surfaced), anything else is prose and
- * never gets swallowed as JSON.
- */
+/** Wait for the first object key before interpreting an opening brace as a legacy envelope. */
 internal class ChatDisplayDecoder {
-    private val prefix=StringBuilder();private val json=ReplyTextPreview();private var mode=0
-    fun append(text:String):String {
-        if(mode==1)return json.append(text)
-        if(mode==2)return text
-        prefix.append(text);val first=prefix.firstOrNull{!it.isWhitespace()}?:return ""
-        mode=if(first=='{')1 else 2
-        val buffered=prefix.toString();prefix.clear()
-        return if(mode==1)json.append(buffered)else buffered
+    private val prefix = StringBuilder()
+    private val json = ReplyTextPreview()
+    private var prose = false
+    private var envelope = false
+
+    fun append(text: String): String {
+        if (prose) return text
+        if (envelope) return json.append(text)
+        prefix.append(text)
+        val start = prefix.indexOfFirst { !it.isWhitespace() }
+        if (start < 0) return ""
+        if (prefix[start] == '{') {
+            val next = (start + 1 until prefix.length).firstOrNull { !prefix[it].isWhitespace() } ?: return ""
+            envelope = prefix[next] == '"' || prefix[next] == '}'
+        }
+        prose = !envelope
+        val buffered = prefix.toString()
+        prefix.clear()
+        return if (prose) buffered else json.append(buffered)
     }
 }

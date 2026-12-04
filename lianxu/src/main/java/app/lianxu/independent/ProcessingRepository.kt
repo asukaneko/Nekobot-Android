@@ -12,7 +12,8 @@ class ProcessingRepository(val store:Store) {
     suspend fun memoryRules()=read{memoryRules(it)}
     suspend fun saveMemoryRules(value:MemoryRules){saveMemorySetting { value }}
     private fun saveRules(db:SQLiteDatabase,value:MemoryRules):LocalResult {
-        require(value.valid());val old=memoryRules(db)
+        val old=memoryRules(db)
+        require(value.valid() && value.editedCountsValid(old.first))
         return if(old.first!=value||old.second==0)LocalResult.insert(db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",MemoryRules.KEY);put("value",value.json().put("version",old.second+1).toString())},SQLiteDatabase.CONFLICT_REPLACE)) else LocalResult.COMPLETED
     }
     /** Separate settings pages update only the fields they own, in the same transaction. */
@@ -47,13 +48,40 @@ class ProcessingRepository(val store:Store) {
         val raw=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(id))).use{if(it.moveToFirst())it.getString(0) else ""}
         return stableDigest(friend(db,id).toString()+"\u0000"+raw)
     }
-    internal fun sources(db:SQLiteDatabase,friendId:String,after:Long=0,boundary:Long=Long.MAX_VALUE):List<SourceDialogue> = db.rawQuery("SELECT t.id,t.user_message_id,t.assistant_message_id,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id LEFT JOIN message_state us ON us.message_id=u.id LEFT JOIN message_state ats ON ats.message_id=a.id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND t.user_message_id>? AND t.user_message_id<=? AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0 ORDER BY t.user_message_id",arrayOf(friendId,after.toString(),boundary.toString())).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(1)))add(SourceDialogue(c.getString(0),SourceRef(friendId,c.getLong(1),c.getLong(3)),Message(c.getLong(1),friendId,c.getString(5),true,c.getLong(6),image=ChatImages.ref(db,c.getLong(1))),if(c.isNull(2))null else Message(c.getLong(2),friendId,c.getString(7),false,c.getLong(8)),c.getString(4),ImageMemory.observations(db,SourceRef(friendId,c.getLong(1),c.getLong(3)))))}}
-    internal fun recentSources(db:SQLiteDatabase,friendId:String):List<SourceDialogue> = sources(db,friendId).filter{source->!db.rawQuery("SELECT 1 FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?",arrayOf(friendId,source.source.turnId.toString(),source.source.version.toString())).use{it.moveToFirst()}}
+    internal fun sources(db:SQLiteDatabase,friendId:String,after:Long=0,boundary:Long=Long.MAX_VALUE):List<SourceDialogue> =
+        sourceDialogues(db,friendId,after,boundary,recentOnly=false)
+
+    private fun sourceDialogues(db:SQLiteDatabase,friendId:String,after:Long,boundary:Long,recentOnly:Boolean):List<SourceDialogue> {
+        val recent = if(recentOnly) NOT_RETIRED else ""
+        val sql = """SELECT t.id,t.user_message_id,t.assistant_message_id,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created,${Stickers.snapshotColumns("st")},${Stickers.snapshotColumns("ast")}
+            FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id
+            LEFT JOIN message_stickers st ON st.message_id=u.id AND st.position=0
+            LEFT JOIN message_stickers ast ON ast.message_id=a.id
+            $SOURCE_JOINS WHERE $VALID_SOURCE AND t.user_message_id>? AND t.user_message_id<=? $recent ORDER BY t.user_message_id"""
+        return db.rawQuery(sql,arrayOf(friendId,after.toString(),boundary.toString())).use{c->buildList{
+            while(c.moveToNext()){
+                val ref=SourceRef(friendId,c.getLong(1),c.getLong(3))
+                val user=Message(ref.turnId,friendId,c.getString(5),true,c.getLong(6),image=ChatImages.ref(db,ref.turnId),sticker=Stickers.readSnapshot(c,9))
+                val assistant=if(c.isNull(2))null else Message(c.getLong(2),friendId,c.getString(7),false,c.getLong(8),sticker=Stickers.readSnapshot(c,13))
+                add(SourceDialogue(c.getString(0),ref,user,assistant,c.getString(4),ImageMemory.observations(db,ref)))
+            }
+        }}
+    }
+    internal fun recentSources(db:SQLiteDatabase,friendId:String)=sourceDialogues(db,friendId,0,Long.MAX_VALUE,recentOnly=true)
+    private fun recentMessageIds(db:SQLiteDatabase,friendId:String):Set<Long> =
+        db.rawQuery("""SELECT t.user_message_id,t.assistant_message_id FROM chat_turns t JOIN messages u ON u.id=t.user_message_id
+            $SOURCE_JOINS WHERE $VALID_SOURCE AND t.user_message_id>0 $NOT_RETIRED""",arrayOf(friendId)).use{c->buildSet{
+            while(c.moveToNext()){add(c.getLong(0));if(!c.isNull(1))add(c.getLong(1))}
+        }}
+    internal suspend fun recentSourceCount(friendId:String):Int=read{db->
+        db.rawQuery("""SELECT count(*) FROM chat_turns t JOIN messages u ON u.id=t.user_message_id
+            $SOURCE_JOINS WHERE $VALID_SOURCE AND t.user_message_id>0 $NOT_RETIRED""",arrayOf(friendId)).use{it.moveToFirst();it.getInt(0)}
+    }
     suspend fun recentSources(friendId:String)=read{recentSources(it,friendId)}
     suspend fun sources(friendId:String,after:Long=0,boundary:Long=Long.MAX_VALUE)=read{sources(it,friendId,after,boundary)}
     internal fun sourcesMatch(db:SQLiteDatabase,targets:List<SourceDialogue>):Boolean {
         if(targets.isEmpty())return false
-        val current=sources(db,targets.first().source.characterId).associateBy{it.source.turnId}
+        val current=sources(db,targets.first().source.characterId,targets.minOf{it.source.turnId}-1,targets.maxOf{it.source.turnId}).associateBy{it.source.turnId}
         return targets.all{current[it.source.turnId]==it}
     }
     internal fun sourceValid(db:SQLiteDatabase,ref:SourceRef):Boolean=validSourceOnly(db,ref)
@@ -65,10 +93,21 @@ class ProcessingRepository(val store:Store) {
     internal fun memory(db:SQLiteDatabase,friendId:String,id:String):StoredMemory?=db.rawQuery("SELECT json FROM memory_current WHERE id=? AND friend_id=?",arrayOf(id,friendId)).use{if(it.moveToFirst())StoredMemory.from(JSONObject(it.getString(0))) else null}
     internal fun memories(db:SQLiteDatabase,friendId:String)=db.rawQuery("SELECT json FROM memory_current WHERE friend_id=? ORDER BY id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())StoredMemory.from(JSONObject(c.getString(0))).let{if(!it.userDeleted)add(it)}}}
     suspend fun memories(friendId:String)=read{memories(it,friendId)}
-    internal fun usableMemories(db:SQLiteDatabase,friendId:String):List<StoredMemory> {
-        val disputed=candidates(db,friendId).filter{it.valid}.mapNotNull{it.targetId}.toSet()
-        return memories(db,friendId).filter{m->m.friendId==friendId&&m.id !in disputed&&m.valid&&m.life==MemoryLife.ACTIVE&&(m.expiresAt==null||m.expiresAt>System.currentTimeMillis())&&
-            (m.manual||m.evidence.isNotEmpty())&&m.evidence.all{e->e.source.characterId==friendId&&e.quote.isNotBlank()&&e.quote in e.snapshot&&evidenceValid(db,e)}}
+    internal fun usableMemories(db:SQLiteDatabase,friendId:String,values:List<StoredMemory> = memories(db,friendId),pending:List<Candidate> = candidates(db,friendId)):List<StoredMemory> {
+        val disputed=pending.filter{it.valid}.mapNotNull{it.targetId}.toSet()
+        val evidenceIds=values.asSequence().flatMap{it.evidence.asSequence()}.map{it.source.turnId}.distinct().toList()
+        val revisions=buildMap<Long,Long>{
+            // Bound the number of bind arguments on older Android SQLite versions.
+            for(ids in evidenceIds.chunked(500)){
+                val sql="""SELECT t.user_message_id,t.source_revision FROM chat_turns t $SOURCE_JOINS
+                    WHERE $VALID_SOURCE AND t.user_message_id IN (${ids.joinToString{ "?" }})"""
+                db.rawQuery(sql,(listOf(friendId)+ids.map(Long::toString)).toTypedArray()).use{c->
+                    while(c.moveToNext())put(c.getLong(0),c.getLong(1))
+                }
+            }
+        }
+        return values.filter{m->m.friendId==friendId&&m.id !in disputed&&m.valid&&m.life==MemoryLife.ACTIVE&&(m.expiresAt==null||m.expiresAt>System.currentTimeMillis())&&
+            (m.manual||m.evidence.isNotEmpty())&&m.evidence.all{e->e.source.characterId==friendId&&e.quote.isNotBlank()&&e.quote in e.snapshot&&revisions[e.source.turnId]==e.source.version&&ImageMemory.valid(db,e)}}
     }
     internal fun saveMemory(db:SQLiteDatabase,m:StoredMemory){
         val old=memory(db,m.friendId,m.id);rejectUnless(old?.userDeleted!=true,"SOURCE_CHANGED");require(m.version==(old?.version?:0)+1)
@@ -76,7 +115,6 @@ class ProcessingRepository(val store:Store) {
         val recall=MemoryForgetting.ensure(db,old?:m,now)
         if(old!=null&&MemoryForgetting.importance(old)!=MemoryForgetting.importance(m))
             MemoryForgetting.put(db,m,MemoryForgetting.reclassify(recall,MemoryForgetting.importance(m),now))
-        db.insertOrThrow("memory_history",null,ContentValues().apply{put("memory_id",m.id);put("version",m.version);put("json",m.json().toString())})
         db.insertWithOnConflict("memory_current",null,ContentValues().apply{put("id",m.id);put("friend_id",m.friendId);put("json",m.json().toString());put("version",m.version);put("valid",if(m.valid)1 else 0)},SQLiteDatabase.CONFLICT_REPLACE)
         Diagnostics.event("memory.write.staged",mapOf("character" to m.friendId,"memory" to m.id,"version" to m.version,"text" to Diagnostics.raw(m.text),"valid" to m.valid,"manual" to m.manual,"locked" to m.locked))
     }
@@ -90,22 +128,6 @@ class ProcessingRepository(val store:Store) {
         saveMemory(db,value);value
     }
     suspend fun setLock(friendId:String,id:String,locked:Boolean)=tx{db->store.memorySummary.requireEditable(friendId);val old=memory(db,friendId,id)?:error("Unknown memory");saveMemory(db,old.copy(locked=locked,version=old.version+1))}
-    suspend fun history(friendId:String,id:String)=read{db->
-        check(memory(db,friendId,id)!=null)
-        db.rawQuery("SELECT json FROM memory_history WHERE memory_id=? ORDER BY version DESC",arrayOf(id)).use{c->buildList{while(c.moveToNext())add(StoredMemory.from(JSONObject(c.getString(0))))}}
-    }
-    suspend fun restore(friendId:String,id:String,version:Int)=tx{db->
-        store.memorySummary.requireEditable(friendId)
-        val current=memory(db,friendId,id)?:error("Unknown memory");rejectUnless(!current.userDeleted,"SOURCE_CHANGED")
-        val old=db.rawQuery("SELECT json FROM memory_history WHERE memory_id=? AND version=?",arrayOf(id,version.toString())).use{check(it.moveToFirst());StoredMemory.from(JSONObject(it.getString(0)))}
-        rejectUnless(old.evidence.all{evidenceValid(db,it)},"SOURCE_CHANGED")
-        val deniedHistory=db.rawQuery("SELECT json FROM memory_history WHERE memory_id=?",arrayOf(id)).use{c->var denied=false;while(c.moveToNext()){
-            val prior=StoredMemory.from(JSONObject(c.getString(0)))
-            if(prior.evidence.any{!CompanionRepository.aiAllowed(db,friendId,it.source.turnId)||(it.image!=null&&!CompanionRepository.aiAllowed(db,friendId,it.image.imageSource.turnId))})denied=true
-        };denied}
-        rejectUnless(!deniedHistory,"SOURCE_CHANGED")
-        check(old.friendId==friendId);saveMemory(db,old.copy(version=current.version+1,manual=true,locked=current.locked,valid=true,evidence=emptyList(),createdAt=current.createdAt))
-    }
     internal fun candidate(db:SQLiteDatabase,friendId:String,targetId:String?,proposed:StoredMemory,reason:String,id:String){
         check(proposed.friendId==friendId)
         val current=targetId?.let{memory(db,friendId,it)}
@@ -125,15 +147,17 @@ class ProcessingRepository(val store:Store) {
     }
     suspend fun candidates(friendId:String)=read{candidates(it,friendId)}
     internal fun referenceStamp(db:SQLiteDatabase,friendId:String):String {
-        return stableDigest(memoryRules(db).toString()+policy(db,friendId).first.coreGoal+memories(db,friendId).joinToString{it.json().toString()}+candidates(db,friendId).joinToString{it.id+it.proposed.json()}+usableMemories(db,friendId).joinToString{it.id+"@"+it.version}+MemoryAssociations(this).raw(db,friendId)+sources(db,friendId).joinToString{it.json().toString()})
+        return ReferenceStamp.read(this,db,friendId)
     }
-    internal fun referenceCurrent(friendId:String,stamp:String)=referenceStamp(store.readableDatabase,friendId)==stamp
+    internal fun referenceCurrent(friendId:String,stamp:String)=ReferenceStamp.current(this,store.readableDatabase,friendId,stamp)
     data class References(val valid:List<PromptReference>,val pending:List<String>,val stamp:String,val at:Long=AppServices.companionClock())
     suspend fun references(friendId:String,input:String,userMessageId:Long,vectors:Map<String,Double> = emptyMap()):References=tx{db->
         // Expiry can advance while ranking references. Capture the guard first so a
         // reference that expires during assembly cannot inherit an already-expired stamp.
-        val stamp=referenceStamp(db,friendId)
-        val at=AppServices.companionClock();val memory=reference(db,friendId,input,userMessageId,vectors,at)
+        val now=System.currentTimeMillis()
+        val values=memories(db,friendId);val pending=candidates(db,friendId)
+        val stamp=ReferenceStamp.read(this,db,friendId,now,values,pending)
+        val at=AppServices.companionClock();val memory=reference(db,friendId,input,userMessageId,vectors,at,values,pending)
         References(memory.first,memory.second,stamp,at)
     }
     suspend fun resolveCandidate(friendId:String,id:String,accept:Boolean,expectedTargetVersion:Int?=null)=tx{db->
@@ -150,9 +174,9 @@ class ProcessingRepository(val store:Store) {
         db.update("memory_candidates",ContentValues().apply{put("resolved",1)},"id=? AND friend_id=?",arrayOf(id,friendId))
     }
     suspend fun reference(friendId:String,input:String,userMessageId:Long):Pair<List<PromptReference>,List<String>> = tx{db->reference(db,friendId,input,userMessageId)}
-    private fun reference(db:SQLiteDatabase,friendId:String,input:String,userMessageId:Long,vectors:Map<String,Double> = emptyMap(),at:Long=AppServices.companionClock()):Pair<List<PromptReference>,List<String>> {
-        val values=usableMemories(db,friendId)
-        val clarity=values.associate{it.id to MemoryForgetting.ensure(db,it,at).clarity(at)}
+    private fun reference(db:SQLiteDatabase,friendId:String,input:String,userMessageId:Long,vectors:Map<String,Double> = emptyMap(),at:Long=AppServices.companionClock(),all:List<StoredMemory> = memories(db,friendId),pending:List<Candidate> = candidates(db,friendId)):Pair<List<PromptReference>,List<String>> {
+        val values=usableMemories(db,friendId,all,pending)
+        val clarity=MemoryForgetting.clarities(db,friendId,values,at,ensure=true)
         fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describe(m)}
         val core=MemoryForgetting.core(this,db,friendId,values,clarity).map{PromptReference("核心记忆 ${it.id}@${it.version}",body(it),true,it.id,sources=it.evidence.map{e->e.source}.toSet())}
         val rules=memoryRules(db).first
@@ -163,13 +187,13 @@ class ProcessingRepository(val store:Store) {
             val m=hit.memory
             PromptReference("${if(hit.via==null)"关键词记忆" else "关联记忆"} ${m.id}@${m.version}",body(m),false,m.id,true,m.evidence.map{it.source}.toSet(),hit.score)
         }
-        val retainedIds=MemoryReferenceHistory.retain(db,friendId,recentSources(db,friendId).flatMap{it.messages.map{m->m.id}}.toSet())
+        val retainedIds=MemoryReferenceHistory.retain(db,friendId,recentMessageIds(db,friendId))
         val already=(core+recalled).map{it.memoryId}.toSet()
         val retained=retainedIds.mapNotNull{id->values.firstOrNull{it.id==id&&id !in already&&clarity.getValue(id)>=20&&body(it).isNotBlank()}}
             .take((limit-recalled.size).coerceAtLeast(0))
             .map{PromptReference("近期原话引用的记忆 ${it.id}@${it.version}",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)}
         MemoryReferenceHistory.snapshot(db,friendId,userMessageId,recalled.map{it.memoryId})
-        val choices=candidates(db,friendId).filter{it.valid}.filter{candidate->
+        val choices=pending.filter{it.valid}.filter{candidate->
             val seen=db.rawQuery("SELECT user_message_id FROM candidate_injections WHERE candidate_id=?",arrayOf(candidate.id)).use{c->buildList{while(c.moveToNext())add(c.getLong(0))}}
             seen.size<3||userMessageId in seen||keywordScore(input,candidate.proposed.text+" "+candidate.proposed.tags.joinToString(" "))>0
         }.take(3)
@@ -180,6 +204,14 @@ class ProcessingRepository(val store:Store) {
     }
     internal fun describe(m:StoredMemory)=buildString{append(MemoryFacets.categoryLabel(m)+"：${MemoryDates.display(m.text,m.eventDate)}");m.annualMonthDay?.let{append("\n年度生日：$it（不推测出生年份）")};if(m.tags.isNotEmpty())append("\n主题："+m.tags.joinToString("、"));m.dueDate?.let{append("\n到期提醒：$it；到期不等于已完成，当前状态${m.life}。")} ;m.eventDate?.let{append("\n明确事件日期：$it")};if(m.eventDate==null&&m.dateExpression!=null)append("\n事件日期未明确，原表达：${m.dateExpression}");if(m.manual)append("\n用户手动确认。") else append("\n来源："+m.evidence.joinToString{ "${it.source.turnId}@${it.source.version}(${it.side})" })}
     companion object {
+        internal const val SOURCE_JOINS = """LEFT JOIN message_state us ON us.message_id=t.user_message_id
+            LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id"""
+        internal const val VALID_SOURCE = """t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED')
+            AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0
+            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=t.friend_id AND b.source_id=t.user_message_id)"""
+        private const val NOT_RETIRED = """AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id
+            AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)"""
+
         internal fun validSourceOnly(db:SQLiteDatabase,ref:SourceRef):Boolean = CompanionRepository.aiAllowed(db,ref.characterId,ref.turnId)&&db.rawQuery("SELECT 1 FROM chat_turns t LEFT JOIN message_state us ON us.message_id=t.user_message_id LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id WHERE t.friend_id=? AND t.user_message_id=? AND t.source_revision=? AND t.state IN ('COMPLETED','SUPERSEDED') AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0",arrayOf(ref.characterId,ref.turnId.toString(),ref.version.toString())).use{it.moveToFirst()}
         fun keywordScore(query:String,text:String):Int {
             val q=query.lowercase();val t=text.lowercase();val tokens=Regex("[a-z0-9]{2,}|[\\p{IsHan}]{2,}").findAll(q).flatMap{m->if(m.value.first().code>127)m.value.windowed(2).asSequence() else sequenceOf(m.value)}.toSet()

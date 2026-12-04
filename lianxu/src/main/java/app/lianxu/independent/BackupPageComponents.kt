@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,6 +13,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,13 +63,14 @@ import androidx.compose.ui.unit.dp
 }
 
 @Composable internal fun BackupDiagnosticToggle(value:Boolean,enabled:Boolean,change:(Boolean)->Unit){
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).toggleable(value=value,enabled=enabled,role=Role.Switch,onValueChange=change).testTag("backup-detailed").padding(18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+    val ink=remember { InkAction() }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(UiSpace.radius)).background(Paper).toggleable(value=value,enabled=enabled,role=Role.Switch,onValueChange={ ink.change(it,change) }).testTag("backup-detailed").padding(18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
         NavigationIcon(2,false)
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
             Text("导出详细内容",style=MaterialTheme.typography.titleSmall,color=Ink)
             Text(if(value) "导出前会再次确认，文件可能含聊天原文" else "简版仅含排错摘要",style=MaterialTheme.typography.bodySmall,color=Muted)
         }
-        Switch(value,null)
+        LianxuInkSwitch(value,null,enabled=enabled,action=ink)
     }
 }
 
@@ -100,18 +103,24 @@ import androidx.compose.ui.unit.dp
 }
 
 @Composable internal fun BackupRoleDialog(friends:List<Friend>,selected:String,select:(String)->Unit,close:()->Unit,export:()->Unit){
-    AlertDialog(onDismissRequest=close,title={Text("备份单个角色")},text={Column(Modifier.heightIn(max=360.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-        Text("选择要备份的角色。导出该角色全部已保存资料和资源，不含其他角色、本人头像或全局密钥。",style=MaterialTheme.typography.bodySmall,color=Muted)
-        if(friends.isEmpty())Text("还没有可备份的角色。",style=MaterialTheme.typography.bodyMedium,color=Muted)
-        if(friends.isNotEmpty())LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false).selectableGroup().testTag("backup-role-list"),verticalArrangement=Arrangement.spacedBy(8.dp)){
-        itemsIndexed(friends,key={_,friend->friend.id}){index,friend->val chosen=selected==friend.id
-            Row(Modifier.fillMaxWidth().heightIn(min=UiSpace.action).selectable(selected=chosen,role=Role.RadioButton,onClick={select(friend.id)}).testTag("archive-export-${friend.id}").padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                Avatar(friend,44,Modifier.clearAndSetSemantics{})
-                Text(friend.name,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,color=Ink,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                RadioButton(chosen,null)
+    BackupSheet("备份单个角色","只导出所选角色的资料与资源，不含其他角色、本人头像与密钥",close,lazyBody=true,
+        footer={ BackupActions(close,"导出","archive-export",enabled=friends.any { it.id==selected },confirm=export) }) {
+        val panel=Modifier.fillMaxWidth().clip(backupPanel).background(Chrome).border(.5.dp,Line,backupPanel)
+        if(friends.isEmpty()) Text("还没有可备份的角色。",panel.padding(16.dp),style=MaterialTheme.typography.bodyMedium,color=Muted)
+        else LazyColumn(panel.heightIn(max=320.dp).selectableGroup().testTag("backup-role-list")) {
+            itemsIndexed(friends,key={_,friend->friend.id}) { index,friend ->
+                val chosen=friend.id==selected
+                Row(Modifier.fillMaxWidth().background(if(chosen) backupGreenTint else Chrome)
+                    .selectable(selected=chosen,role=Role.RadioButton,onClick={select(friend.id)})
+                    .testTag("archive-export-${friend.id}").heightIn(min=UiSpace.action).padding(horizontal=14.dp,vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Avatar(friend,40,Modifier.clearAndSetSemantics{})
+                    Text(friend.name,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,color=Ink,
+                        maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    RadioButton(chosen,null)
+                }
+                if(index<friends.lastIndex) HorizontalDivider(color=Line,thickness=.5.dp)
             }
-            if(index<friends.lastIndex)HorizontalDivider(color=Line,thickness=.5.dp)
         }
-        }
-    }},confirmButton={TextButton(export,enabled=friends.any{it.id==selected},modifier=Modifier.heightIn(min=UiSpace.action).testTag("archive-export")){Text("导出")}},dismissButton={TextButton(close,modifier=Modifier.heightIn(min=UiSpace.action)){Text("取消")}})
+    }
 }

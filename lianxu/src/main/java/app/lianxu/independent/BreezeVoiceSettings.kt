@@ -32,6 +32,12 @@ import kotlinx.coroutines.launch
     }
 }
 
+@Composable internal fun VoiceGuideBanner(text:String, tag:String) {
+    Surface(shape=RoundedCornerShape(14.dp),color=ConfigSuccess.copy(alpha=.12f),modifier=Modifier.fillMaxWidth().testTag(tag)) {
+        Text(text,Modifier.padding(14.dp),color=Ink,style=MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable internal fun BreezeRoleSettings(vm:AppState) {
     val role=vm.friends.find { it.id==vm.activeId } ?: return
     val account=rememberBreezeAccount()
@@ -43,13 +49,15 @@ import kotlinx.coroutines.launch
         var picking by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
         ToolboxPage("聊天设置",{vm.back()},"role-voice-page") {
+            vm.voiceGuideNotice?.let { VoiceGuideBanner(it, "role-voice-guide-banner") }
             VoiceSection("当前角色"){Text(role.name)}
             VoiceSection("语音") {
+                val ink=remember(role.id){InkAction()}
                 Row(Modifier.fillMaxWidth().toggleable(enabled,role=Role.Switch,onValueChange={
-                    account.enable(role.id,it);enabled=it
+                    ink.change(it){ next -> account.enable(role.id,next);enabled=next }
                 }).testTag("voice-allow"),verticalAlignment=Alignment.CenterVertically) {
                     Text("允许发语音",Modifier.weight(1f))
-                    Switch(enabled,null)
+                    LianxuInkSwitch(enabled,null,action=ink)
                 }
                 HorizontalDivider(color=Line)
                 Text("绑定音色")

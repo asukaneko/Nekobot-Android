@@ -28,6 +28,6 @@ data class UserPersona(val name:String="",val address:String="",val introduction
             fun field(key:String):String{val value=j[key];require(value.isJsonPrimitive&&value.asJsonPrimitive.isString);return value.asString}
             return UserPersona(field("name"),field("address"),field("introduction")).also{require(it.valid())}
         }
-        fun expand(text:String,character:String,user:UserPersona)=Regex("\\{\\{(character|user)\\}\\}").replace(text){m->if(m.groupValues[1]=="character")character else user.calledName.ifBlank{user.displayName}}
+        fun expand(text:String,character:String,user:UserPersona)=Regex("\\{\\{(character|char|user)\\}\\}").replace(text){m->if(m.groupValues[1]!="user")character else user.calledName.ifBlank{user.displayName}}
     }
 }

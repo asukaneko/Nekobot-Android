@@ -18,7 +18,7 @@ internal class MemorySemanticDeduplicator(private val vectors:MemoryVectorIndex,
                 require(facts.size<=2048)
                 if(facts.none{a->a.operation!=null&&facts.any{b->a.memory.id!=b.memory.id&&a.memory.friendId==b.memory.friendId&&a.memory.about==b.memory.about}})return@withTimeoutOrNull Result(ops)
                 val byRef=vectors.semanticVectors(work.friendId,facts,embedding,current)
-                byText=facts.associate{vectors.semanticText(it.memory) to byRef.getValue(it.ref)}
+                byText=facts.mapNotNull{fact->byRef[fact.ref]?.let{vectors.semanticText(fact.memory) to it}}.toMap()
                 val pairs=withContext(Dispatchers.Default){val job=currentCoroutineContext().job;MemorySemanticPlan.pairs(facts,byRef){job.ensureActive()}}
                 if(pairs.isEmpty()){Diagnostics.event("memory.semantic.no_suspects",mapOf("character" to work.friendId));return@withTimeoutOrNull Result(ops,byText)}
                 val map=facts.associateBy{it.ref};val groups=split(work,pairs,map,credential.config)

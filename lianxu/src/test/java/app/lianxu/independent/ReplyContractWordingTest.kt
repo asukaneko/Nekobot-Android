@@ -27,7 +27,7 @@ class ReplyContractWordingTest {
             val text=base.request.messages.first().content
             assertTrue(text.contains("你就是角色，正在和${name}一对一聊天。"))
             assertTrue(text.contains("输出面向${name}的正文"))
-            assertTrue(base.request.messages.last().content.contains("想到对方时就用平时的称呼"))
+            assertTrue(base.request.messages.last().content.contains("想到对方就用平时的称呼"))
             assertFalse(text.contains("[思考语言]"))
             for(system in listOf(text,replySystem(persona).substringBefore("{\""))) { assertFalse(system.contains("{{"));assertFalse(system.contains("}}")) }
         }
@@ -54,7 +54,7 @@ class ReplyContractWordingTest {
         assertTrue(replySystem().contains("想分开说就用空行隔开，会像连发几条消息一样一条条发出去；不想分就写成一段。分不分、发几条全由你决定。"))
     }
     @Test fun historyTimesAreForReferenceOnly(){
-        assertTrue(replySystem().contains("聊天记录每条前面的时间（比如「[昨天 22:10]」）和「（隔了 3 天）」是程序加的，只给你参考，回话别照这种格式念出来。"))
+        assertTrue(replySystem().contains("对话中间偶尔出现的间隔提示与当前时间只供感受节奏，不用在正文里念出来。"))
     }
     @Test fun factsComeOnlyFromTheseWordsAndValidSources(){
         for((persona,name) in listOf(UserPersona(name="名字",address="小星") to "小星",UserPersona() to "对方")){

@@ -8,13 +8,19 @@ import org.json.JSONObject
 /** Derived graph in an existing private preference row per character; no schema or old-data migration. */
 internal class MemoryAssociations(private val repo:ProcessingRepository) {
     companion object {fun key(friendId:String)="memory-associations-v1:$friendId"}
-    fun raw(db:SQLiteDatabase,friendId:String)=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key(friendId))).use{if(it.moveToFirst())it.getString(0) else "[]"}
-    fun read(db:SQLiteDatabase,friendId:String):List<MemoryRecall.Edge> = runCatching {
-        val a=JSONArray(raw(db,friendId));(0 until a.length()).mapNotNull{i->runCatching{
+    fun raw(db:SQLiteDatabase,friendId:String)=preferenceText(db,key(friendId))?:"[]"
+    fun read(db:SQLiteDatabase,friendId:String):List<MemoryRecall.Edge> {
+        val a=JSONArray(raw(db,friendId));return (0 until a.length()).map{i->
             val j=a.getJSONObject(i);MemoryRecall.Edge(j.getString("character"),j.getString("source"),j.getInt("source_version"),j.getString("target"),j.getInt("target_version"),j.getString("kind"),j.getString("reason"),j.getString("quote"),j.getString("target_quote"),j.getString("batch"))
-        }.getOrNull()}.filter{it.friendId==friendId}
-    }.getOrDefault(emptyList())
-    fun verified(db:SQLiteDatabase,friendId:String,values:List<StoredMemory>):List<MemoryRecall.Edge> {
+        }.filter{it.friendId==friendId}
+    }
+    fun verified(db:SQLiteDatabase,friendId:String,values:List<StoredMemory>):List<MemoryRecall.Edge> = try {
+        verifiedEdges(db,friendId,values)
+    } catch (e:Exception) {
+        Diagnostics.event("memory.associations.unavailable",mapOf("error_type" to e.javaClass.simpleName))
+        emptyList()
+    }
+    private fun verifiedEdges(db:SQLiteDatabase,friendId:String,values:List<StoredMemory>):List<MemoryRecall.Edge> {
         val valid=values.associateBy{it.id}
         return read(db,friendId).filter{e->val s=valid[e.sourceId];val t=valid[e.targetId]
             s!=null&&t!=null&&s.version==e.sourceVersion&&t.version==e.targetVersion&&e.targetQuote.isNotBlank()&&e.targetQuote in t.text&&
@@ -26,7 +32,7 @@ internal class MemoryAssociations(private val repo:ProcessingRepository) {
     /** Only a complete, source-checked summary receipt can publish links. */
     fun commit(db:SQLiteDatabase,work:MemoryWork){
         val valid=repo.usableMemories(db,work.friendId).associateBy{it.id}
-        val saved=verified(db,work.friendId,valid.values.toList()).toMutableList()
+        val saved=verifiedEdges(db,work.friendId,valid.values.toList()).toMutableList()
         var added=0
         db.rawQuery("SELECT json,result_id,result_version FROM memory_operations WHERE batch_id=? ORDER BY op_key",arrayOf(work.id)).use{c->while(c.moveToNext()&&added<MemoryRecall.LINKS_PER_BATCH){
             val source=valid[c.getString(1)]?:continue

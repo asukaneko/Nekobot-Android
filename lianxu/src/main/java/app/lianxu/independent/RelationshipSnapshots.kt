@@ -3,7 +3,6 @@ package app.lianxu.independent
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
-import java.security.MessageDigest
 
 /** Position is replay order; sequence is an insertion ID and is never reused after rollback. */
 internal data class RelationSnapshotHeader(val sequence:Long,val position:Int,val event:String,val at:Long,
@@ -49,10 +48,7 @@ internal object RelationSnapshotCodec {
     const val CODEC=5
     const val MAX_BYTES=256*1024
     private val gson=GsonBuilder().enableComplexMapKeySerialization().serializeNulls().create()
-    fun hash(text:String):String {
-        val hex="0123456789abcdef";val bytes=MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-        return buildString(64){bytes.forEach{val n=it.toInt() and 255;append(hex[n ushr 4]);append(hex[n and 15])}}
-    }
+    fun hash(text:String)=stableDigest(text)
     fun fingerprint(value:Any)=hash(gson.toJson(value))
     fun head(headers:List<RelationSnapshotHeader>)=headers.lastOrNull()?.let{"${headers.size}:${it.sequence}:${it.prefix}"}?:""
     fun checksum(header:RelationSnapshotHeader,raw:String)=hash(raw+gson.toJson(header.copy(sequence=0,checksum="")))

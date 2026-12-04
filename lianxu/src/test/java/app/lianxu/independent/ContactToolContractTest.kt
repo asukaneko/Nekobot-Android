@@ -16,17 +16,17 @@ class ContactToolContractTest {
     private fun feedback(raw:String,ctx:RoleContext=context())=ToolArgumentDiagnosis.writeFailure(ImmediateContact.NAME,raw,"稍后问我",emptySet(),mapOf("success" to false,"error" to "invalid_arguments"),error(raw,ctx),contactSource=current.turnId)
     private fun fields(result:Map<String,Any>)=(result["problems"] as List<*>).map{(it as Map<*,*>)["field"]}
 
-    @Test fun schemaHasRealNestedTypesAndUsesTheCurrentSourceInItsCompleteExample(){
+    @Test fun schemaHasRealNestedTypesAndUsesTheCurrentSourceInItsDescription(){
         val function=JsonParser.parseString(Gson().toJson(ImmediateContact.definition(57,now))).asJsonObject.getAsJsonObject("function")
         val future=function.getAsJsonObject("parameters").getAsJsonObject("properties").getAsJsonObject("future")
-        assertTrue(future.get("description").asString.contains("\"source\":57"));assertTrue(future.get("description").asString.contains("\"layer\":\"fact\""))
+        assertTrue(function.get("description").asString.contains("来源 57 仅可作 fact"))
         val p=future.getAsJsonObject("properties");assertEquals("string",p.getAsJsonObject("when").get("type").asString)
         assertEquals(setOf("kind","reason","when","evidence"),future.getAsJsonArray("required").map{it.asString}.toSet())
         val variants=p.getAsJsonObject("evidence").getAsJsonObject("items").getAsJsonArray("anyOf")
         val a=variants.single{it.asJsonObject.getAsJsonObject("properties").getAsJsonObject("layer").getAsJsonArray("enum")[0].asString=="action"}.asJsonObject
         assertEquals("integer",a.getAsJsonObject("properties").getAsJsonObject("message").get("type").asString)
         assertTrue(a.getAsJsonArray("required").any{it.asString=="message"})
-        assertTrue(Gson().toJson(ImmediateContact.definition(943,now)).contains("\\\"source\\\":943"))
+        assertTrue(Gson().toJson(ImmediateContact.definition(943,now)).contains("来源 943 仅可作 fact"))
     }
     @Test fun currentFactStillUsesTheRealSourceVersionAndAllowsThirtySeconds(){
         val future=ImmediateContact.parse(raw(),"稍后问我",context(),now).flow!!.future!!

@@ -13,11 +13,10 @@ internal object ImmediateContact {
         val proof=mapOf("type" to "array","minItems" to 1,"items" to mapOf("anyOf" to listOf(
             evidence("fact"),evidence("interpretation",mapOf("interpretationRevision" to mapOf("type" to "integer","description" to "已提供旧解释的版本编号"))),
             evidence("action",mapOf("message" to mapOf("type" to "integer","description" to "已经提交的角色回复整数编号，绝不是回复文字或未来打算"))))))
-        val example=com.google.gson.Gson().toJson(mapOf("future" to mapOf("kind" to "follow_up","reason" to "对方明确请求稍后回访当前话题","when" to "30秒后","evidence" to listOf(mapOf("source" to source,"layer" to "fact")))))
         return mapOf("type" to "function","function" to mapOf("name" to NAME,
-        "description" to "聊到稍后提醒、共同打算或想再问的事，就在这里约个合适的时间。当前来源=$source，当前时间=${ContactTime.clock(now,zone)}。future={kind:interest_share/shared_continuation/follow_up/actual_result,reason,when:自然时间,evidence:[{source:有效用户消息整数编号,layer:fact/interpretation/action}]}。${ContactTime.GUIDE}下次时间由你按实际话题选择，可从现在起安排，不设固定等待下限，也不填写独立有效期；到时再结合最新聊天判断联系、延后或放下，系统可能迟到；不因未回复自动认定对方故意冷落。当前来源仅fact；引用旧解释加interpretationRevision，行动加message。没有合适理由不调用。保持当前权限，不能自行打开开关。成功才可说已安排再考虑，同一轮已成功的安排不能重复或替换。",
+        "description" to "预约提醒或回访。当前时间${ContactTime.clock(now,zone)}，来源 $source 仅可作 fact。到时按近况决定是否联系，沿用当前权限。成功后才可确认安排，同轮不能重复或替换。",
         "parameters" to mapOf("type" to "object","additionalProperties" to false,"properties" to mapOf(
-            "future" to mapOf("type" to "object","additionalProperties" to false,"description" to "当前用户来源${source}只能为fact；action仅表示已经做过的行动，message必须是已保存回复的整数编号，不能写待发送文字。预约示例：$example",
+            "future" to mapOf("type" to "object","additionalProperties" to false,"description" to "引用旧解释须带版本；行动须引已提交的回复编号。",
                 "properties" to mapOf("kind" to mapOf("type" to "string","enum" to listOf("interest_share","shared_continuation","follow_up","actual_result")),
                     "reason" to mapOf("type" to "string","minLength" to 1,"maxLength" to 1200),"when" to mapOf("type" to "string","description" to ContactTime.GUIDE),"evidence" to proof),
                 "required" to listOf("kind","reason","when","evidence"))),"required" to listOf("future"))))

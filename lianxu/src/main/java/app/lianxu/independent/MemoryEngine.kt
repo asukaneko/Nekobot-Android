@@ -1,6 +1,10 @@
 package app.lianxu.independent
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -8,6 +12,21 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 data class ProcessingRun(val success:Boolean,val code:String="",val changed:Boolean=false)
+
+/** Each invocation owns a fresh deadline and publishes before the next decision. */
+internal suspend fun catchUpBatches(forceFirst: Boolean, needsBatch: suspend () -> Boolean,
+                                    runBatch: suspend (Boolean) -> ProcessingRun): ProcessingRun {
+    var force = forceFirst
+    var changed = false
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        if (!force && !needsBatch()) return ProcessingRun(true, changed = changed)
+        val batch = runBatch(force)
+        changed = changed || batch.changed
+        if (!batch.success || !batch.changed) return batch.copy(changed = changed)
+        force = false
+    }
+}
 
 /** Both transports use the same bounded buffer. A document is validated as a whole by the caller. */
 internal suspend fun readMemorySummary(
@@ -50,6 +69,9 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
     private val vectors=MemoryVectorIndex(repo,access)
     internal var semanticEmbeddingClient:MemoryEmbeddingClient?=null
     private val background=RoleBackgroundJobs(scope)
+    // A role owns its chain between batch leases. The value controls the chat notice.
+    private val catchingUp = MutableStateFlow(emptyMap<String, Boolean>())
+    internal val catchUpRoles = catchingUp.asStateFlow()
     private val guard=repo.store.memorySummary
     private class SummaryTimeout:CancellationException("Memory summary deadline")
     private class Active(val job:Job,val lease:ChatAttemptLease,@Volatile var work:MemoryWork?=null) {lateinit var ticket:MemorySummaryGuard.Ticket;@Volatile var attempt:MemoryAttempts.Attempt?=null;@Volatile var configId:String?=null}
@@ -60,18 +82,38 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
     private fun modelCalled(code:String)=code.startsWith("MODEL_")||MemoryRepairFeedback.repairable(code)||code=="LATE_DISCARDED"
     private val active=ConcurrentHashMap<String,Active>()
     fun cancel(friendId:String){background.cancel(friendId);guard.stop(friendId)}
-    fun afterChat(friendId:String){background.launch(friendId,Diagnostics.context("memory")){try{repo.maintainCore(friendId);val rules=repo.memoryRules().first;if(!rules.adaptiveContext&&repo.recentSources(friendId).size>rules.recentRounds)ensureRoom(friendId);vectors.index(friendId)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.after_chat.failed",e)}}}
+    fun afterChat(friendId:String){background.launch(friendId,Diagnostics.context("memory")){try{repo.maintainCore(friendId);catchUp(friendId);vectors.index(friendId)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.after_chat.failed",e)}}}
     suspend fun recover(){
         batches.recoverAbandoned(session)
         val friends=repo.store.friends()
         friends.forEach{f->val work=batches.pending(f.id);val info=work?.let{status(it.id)}
-            if(info!=null&&(info.first in setOf("WAITING","PENDING")||info.third=="INTERRUPTED"))background.launch(f.id){ensureRoom(f.id,forceOne=true)}}
+            if(info!=null&&(info.first in setOf("WAITING","PENDING")||info.third=="INTERRUPTED"))background.launch(f.id){catchUp(f.id,forceFirst=true)}}
     }
+    internal suspend fun catchUp(friendId: String, forceFirst: Boolean = false, manualRetry: Boolean = false): ProcessingRun {
+        val previous = catchingUp.getAndUpdate { if (friendId in it) it else it + (friendId to forceFirst) }
+        if (friendId in previous) return ProcessingRun(false, "BUSY")
+        try {
+            return catchUpBatches(forceFirst, needsBatch = {
+                val rules = repo.memoryRules().first
+                if (rules.adaptiveContext) return@catchUpBatches false
+                val count = repo.recentSources(friendId).size
+                if (count > rules.recentRounds.toLong() + rules.summaryRounds) {
+                    catchingUp.update { it + (friendId to true) }
+                }
+                count > rules.recentRounds
+            }) { force ->
+                ensureRoom(friendId, forceOne = force, manualRetry = force && manualRetry, singleBatch = true)
+            }
+        } finally {
+            catchingUp.update { it - friendId }
+        }
+    }
+
     private suspend fun status(id:String):Triple<String,Int,String> = repo.read{db->db.rawQuery("SELECT state,attempt,error FROM memory_batches WHERE id=?",arrayOf(id)).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),if(it.isNull(2))"" else it.getString(2)) else Triple("",0,"")}}
-    suspend fun ensureRoom(friendId:String,input:String="",forceOne:Boolean=false,manualRetry:Boolean=false,historyBudget:Int?=null):ProcessingRun = withContext(Diagnostics.context("memory")){
-        try{withTimeout(summaryTimeoutMillis){runSummary(friendId,input,forceOne,manualRetry,historyBudget)}}catch(e:CancellationException){currentCoroutineContext().ensureActive();if(e is TimeoutCancellationException||e is SummaryTimeout)ProcessingRun(false,"SUMMARY_TIMEOUT")else throw e}
+    suspend fun ensureRoom(friendId:String,input:String="",forceOne:Boolean=false,manualRetry:Boolean=false,historyBudget:Int?=null,singleBatch:Boolean=false):ProcessingRun = withContext(Diagnostics.context("memory")){
+        try{withTimeout(summaryTimeoutMillis){runSummary(friendId,input,forceOne,manualRetry,historyBudget,singleBatch)}}catch(e:CancellationException){currentCoroutineContext().ensureActive();if(e is TimeoutCancellationException||e is SummaryTimeout)ProcessingRun(false,"SUMMARY_TIMEOUT")else throw e}
     }
-    private suspend fun runSummary(friendId:String,input:String,forceOne:Boolean,manualRetry:Boolean,historyBudget:Int?):ProcessingRun {
+    private suspend fun runSummary(friendId:String,input:String,forceOne:Boolean,manualRetry:Boolean,historyBudget:Int?,singleBatch:Boolean):ProcessingRun {
         val lease=ChatAttemptLease();val job=currentCoroutineContext().job;val running=Active(job,lease)
         var previous:Active?=null
         val started=AppMutationGate.read {
@@ -87,7 +129,8 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
         fun taskCurrent()=job.isActive&&guard.current(running.ticket)
         val watchdog=scope.launch{delay(summaryTimeoutMillis);guard.timeout(running.ticket)}
         var didChange=false
-        return try{
+        // Keep the batch loop's coroutine state separate from cancellation and resource cleanup.
+        suspend fun processBatches():ProcessingRun {
             previous?.let{old->attempts.void(old.attempt);old.work?.let{batches.fail(it,if(old.ticket.timedOut)"SUMMARY_TIMEOUT" else "CANCELLED")}}
             repo.maintainCore(friendId)
             if(batches.reviews(friendId).any{!it.acknowledged})return ProcessingRun(false,"BATCH_REVIEW_REQUIRED")
@@ -102,7 +145,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 // After an invalidation the withdrawn rounds may leave nothing to summarize: that is a clean no-op.
                 if(sources.isEmpty())return if(restarts>0)ProcessingRun(true,changed=didChange) else ProcessingRun(false,"CAPACITY",didChange)
                 val credentials=access.memoryCredential()?:return ProcessingRun(false,"NO_MEMORY_MODEL",didChange)
-                var existing=repo.read{db->repo.usableMemories(db,friendId).filter{it.category.modern}}
+                val usable=repo.read{db->repo.usableMemories(db,friendId).filter{it.category.modern}}
                 val previous=batches.pending(friendId)
                 val oldInfo=previous?.let{status(it.id)}
                 if(!manualRetry&&previous!=null&&previous.rulesVersion!=rulesState.second){batches.fail(previous,"SOURCE_CHANGED");changed();return ProcessingRun(false,"MANUAL_RETRY",didChange)}
@@ -117,8 +160,9 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 }
                 sources=previous?.targets?:sources.take(if(rules.adaptiveContext)AdaptiveContext.summaryCount(sources.map{it.tokens},historyBudget?:sources.sumOf{it.tokens}).coerceAtLeast(if(force)1 else 0)else rules.summaryRounds)
                 if(sources.isEmpty())return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
-                var summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.text}}
-                existing=MemoryRecall.summaryContext(summaryQuery,existing)
+                var summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
+                fun batchContext()=MemoryRecall.summaryContext(summaryQuery,usable,sources.map { it.source }.toSet())
+                var existing=batchContext()
                 var auxiliary=repo.recentSources(friendId).filter{r->sources.none{it.source==r.source}}.takeLast(6)
                 while(auxiliary.sumOf{it.tokens}>2000&&auxiliary.isNotEmpty())auxiliary=auxiliary.drop(1)
                 val applied=previous?.let{batches.appliedOperations(it)}?:emptyList()
@@ -130,8 +174,13 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 // Only a not-yet-started adaptive batch may shrink. A retry keeps its original sources.
                 val requestLimit=if(rules.adaptiveContext)AdaptiveContext.inputLimit(credentials.config.contextTokens,output)-512 else credentials.config.contextTokens-output
                 if(rules.adaptiveContext&&previous==null){
+                    val originalCount=sources.size
                     while(inputCost(request())>requestLimit&&sources.size>1)sources=sources.dropLast(1)
-                    summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.text}}
+                    if(sources.size!=originalCount){
+                        summaryQuery=sources.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
+                        existing=batchContext()
+                        while(inputCost(request())>requestLimit&&existing.isNotEmpty())existing=existing.dropLast(1)
+                    }
                     if(inputCost(request())>requestLimit)return ProcessingRun(false,"TURN_TOO_LARGE",didChange)
                 }
                 val work=batches.prepare(friendId,sources,credentials.stamp,existing.map{it.id}.toSet(),rulesState.second,MemoryRecall.relationCandidates(summaryQuery,existing).map{it.id}.toSet(),existing.associate{it.id to it.version}){taskCurrent()};running.work=work
@@ -188,10 +237,10 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                     return ProcessingRun(false,lastCode,didChange)
                 }
                 force=false
-                if(forceOne)return ProcessingRun(true,changed=true)
+                if(forceOne||singleBatch)return ProcessingRun(true,changed=true)
             }
-            @Suppress("UNREACHABLE_CODE") ProcessingRun(false,"CAPACITY",didChange)
-        }catch(e:CancellationException){cancelledSummary(friendId,running,e,didChange)}
+        }
+        return try{processBatches()}catch(e:CancellationException){cancelledSummary(friendId,running,e,didChange)}
         catch(e:Exception){Diagnostics.failure("memory.batch.failed",e,mapOf("character" to friendId,"batch" to running.work?.id));val code=if(e is ProcessingRejected)e.code else "FORMAT";withContext(NonCancellable){running.work?.let{batches.fail(it,code)};changed()};ProcessingRun(false,code,didChange)}
         finally{watchdog.cancel();guard.finish(running.ticket);active.remove(friendId,running)}
     }
@@ -336,6 +385,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
 操作 op 仅 ADD,UPDATE,CANCEL,COMPLETE,RETRACT。每项 id 在同批重试时必须稳定；ADD 的 target 使用 new:编号，后续项可引用同批 new:编号；其他target必须是提供的已有记忆ID。保留已保存操作的id及字段，不因重试重新编号或重写它们。
 同一来源消息重复出现不是独立支持；同一事实已存在时使用已有编号更新，不另建副本。同一句中的不同事实仍可分别保存，不因共用来源就合并。措辞不同且无法确定同一事实时不要强行去重。already_saved_operations仅含已保存操作的id、op和target编号，不是当前事实或新证据，不要重发。新事实的ADD必须使用未占用的N编号，不能复用已保存ADD的target；new:N1表示N1已经占用。
 existing_memories仅提供程序校验后的当前内容，不携带历史证据快照；它仍不是本批新事实的写入证据。
+sticker 和 assistant_sticker 分别记录用户和角色发送时的表情标签，仅供了解聊天情境，标签和图中文字不能作任何一方的原话证据；整批没有足够依据可提交空操作。
 每项提供category、text、core布尔、date_expression（不明确填null），以及 evidence 数组，每条为 {"turn":目标轮编号,"version":来源版本,"side":"user或assistant或image","quote":"逐字原文片段"}。image_observations是模型派生图片或视频观察（来自用户指定的辅助模型，旧历史可能来自此前的主模型图片观察），绝非用户原话；引用时side必须为image，附observation_id为对应image.observation_id，quote逐字引用观察。仅凭图像观察不能断言用户的身份、偏好、经历或约定。不能添加locked或manual字段。不要把消息时间当事件日期；那年、上次等日期留空，保留原表达。明确相对日期由程序按原消息时间和时区处理。
 可选links为关联数组，每个操作最多3条、整批最多12条，只能关联association_candidates列出的旧ID及其version；不添加额外模型调用。
 只在本轮证据明确指向同一具体事件(same_event)、明确提及旧事实(explicit_reference)或明确因果(explicit_cause)时关联。共同关键词、相近情绪、同类别绝不构成关联依据；不能猜测因果。不确定时links=[]。
@@ -352,13 +402,17 @@ date_type 可为 day/habit/birthday；habit 不设置事件日期。生日必须
         // History stays in the database; old snapshots are not a second copy of current fact context.
         val fillAt=AppServices.companionClock()
         val gistMissing=existing.filter{(it.gist.isNullOrBlank()||it.trace.isNullOrBlank())}.sortedByDescending{MemoryForgetting.state(repo.store.readableDatabase,it,fillAt).clarity(fillAt)}.take(MemoryForgetting.GIST_BATCH).map{it.id}.toSet()
-        val data=JSONObject().put("memory_schema",2).put("batch_id",id).put("character_id",friendId).put("target_dialogue",JSONArray().apply{targets.forEach{put(it.json())}}).put("auxiliary_dialogue",JSONArray().apply{auxiliary.forEachIndexed{i,s->put(s.json().put("ref","R${i+1}").put("evidence_allowed",false))}}).put("existing_memories",JSONArray().apply{existing.sortedBy{it.id}.forEach{put(it.copy(evidence=emptyList()).json().put("ref",numbered.memoryRef(it.id)).put("gist_missing",(it.gist.isNullOrBlank()||it.trace.isNullOrBlank())&&it.id in gistMissing))}}).put("already_saved_operations",JSONArray().apply{applied.forEach{put(JSONObject().put("id",it.getString("id")).put("op",it.getString("op")).put("target",it.getString("target")))}})
+        val targetSources=targets.mapTo(mutableSetOf()) { it.source }
+        val ordered=existing.sortedWith(compareByDescending<StoredMemory> { row ->
+            row.evidence.any { it.source in targetSources }
+        }.thenBy { it.id })
+        val data=JSONObject().put("memory_schema",2).put("batch_id",id).put("character_id",friendId).put("target_dialogue",JSONArray().apply{targets.forEach{put(it.json())}}).put("auxiliary_dialogue",JSONArray().apply{auxiliary.forEachIndexed{i,s->put(s.json().put("ref","R${i+1}").put("evidence_allowed",false))}}).put("existing_memories",JSONArray().apply{ordered.forEach{put(it.copy(evidence=emptyList()).json().put("ref",numbered.memoryRef(it.id)).put("gist_missing",(it.gist.isNullOrBlank()||it.trace.isNullOrBlank())&&it.id in gistMissing))}}).put("already_saved_operations",JSONArray().apply{applied.forEach{put(JSONObject().put("id",it.getString("id")).put("op",it.getString("op")).put("target",it.getString("target")))}})
             .put("core_maintenance",JSONObject().put("goal_tokens",core.goal).put("current_tokens",core.used).put("protected_tokens",core.protected).put("protected_ids",JSONArray(core.protectedIds.toList())).put("strategy","核心记忆由程序按回想和重要程度选择，你不用维护容量，也不要为了容量降级任何记忆"))
         data.put("target_sources",numbered.sourceRows())
         if(feedback.isNotEmpty())data.put("validation_feedback",JSONObject().put("attempt",attempt).put("max_attempts",MemoryRepairFeedback.MAX_ATTEMPTS)
             .put("note","上一次输出未通过程序校验，整批没有保存。请逐条修正以下错误，然后重新输出完整的一批（全部操作与结束回执），沿用原 id；不要解释。")
             .put("errors",JSONArray().apply{feedback.forEach{put(JSONObject().put("operation",it.operation).put("code",it.code).put("problem",it.detail))}}))
-        val query=targets.joinToString(" "){it.messages.joinToString(" "){m->m.text}}
+        val query=targets.joinToString(" "){it.messages.joinToString(" "){m->m.searchText}}
         data.put("association_candidates",JSONArray().apply{MemoryRecall.relationCandidates(query,existing).forEach{m->
             put(JSONObject().put("id",m.id).put("version",m.version).put("text",m.text.take(800)).put("tags",JSONArray(m.tags)))
         }}).put("association_limits",JSONObject().put("candidates",MemoryRecall.RELATION_CANDIDATE_LIMIT).put("per_operation",MemoryRecall.LINKS_PER_OPERATION).put("per_batch",MemoryRecall.LINKS_PER_BATCH))

@@ -56,6 +56,8 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     state:ModelConfigState=viewModel(),
     saveForPurpose:ModelPurpose?=null,
     initialEditConfigId:String?=null,
+    initialTab:Int=0,
+    voiceGuideNotice:String?=null,
     initialPurpose:ModelPurpose?=null,
     returnToChatOnDone:Boolean=false,
     startAtPurposes:Boolean=false,
@@ -67,10 +69,11 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         save = { if (it == "purposes") it else "overview" }, restore = { it }
     )) { mutableStateOf(if(startAtPurposes)"purposes" else "overview") }
     var openedDirectlyToEdit by remember {mutableStateOf(false)}
+    var directPurposes by rememberSaveable {mutableStateOf(false)}
     SideEffect { ProcessDiagnostics.view(when(screen) {
         "purposes" -> "models-purposes"; "edit" -> "model-editor"; "providers" -> "model-providers"; "voice-studio" -> "voice-studio"; else -> "models"
     }) }
-    val tabs=rememberPageTabs(4)
+    val tabs=rememberPageTabs(4,initialTab)
     val servicesScroll=rememberLazyListState()
     val purposesScroll=rememberLazyListState()
     val voiceScroll=rememberLazyListState()
@@ -90,6 +93,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     var prefilledKey by remember {mutableStateOf("")}
     var budgets by remember {mutableStateOf(ModelBudgetDraft())}
     var thinkingMode by remember {mutableStateOf(ThinkingMode.DEFAULT)}
+    var stickerTextOnly by remember { mutableStateOf(false) }
     var streamReplies by remember { mutableStateOf(true) }
     var thinkingMenu by remember {mutableStateOf(false)}
     var thinkingCustom by remember {mutableStateOf("")}
@@ -100,19 +104,21 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
     var query by remember {mutableStateOf("")};var advanced by remember {mutableStateOf(false)}
     var modelQuery by remember {mutableStateOf("")}
     var deleting by remember {mutableStateOf<ModelConfig?>(null)}
+    var duplicateToastId by remember { mutableStateOf<String?>(null) }
     val activity = LocalContext.current.hostActivity() ?: return
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     fun draft():ModelConfig{
-        val config=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies)
+        val config=ModelConfig(draftId,name.trim(),provider,base.trim().trimEnd('/'),model.trim(),budgets.context.toIntOrNull()?:0,budgets.chat.toIntOrNull()?:0,budgets.memory.toIntOrNull()?:-1,thinkingMode.key,thinkingCustom.trim(),streamReplies,stickerTextOnly)
         // 界面只显示当前服务与模型允许的档位；保存值跟界面一致，不把旧档位带过去。
         return config.copy(thinkingMode=ThinkingFields.effectiveMode(config).key)
     }
     fun back(){
         if(state.saving)return
+        duplicateToastId = null
         keyDraft.invalidate()
         state.clearResult()
         if(screen=="providers"){screen=providerReturn;return}
-        if(screen=="purposes"){if(startAtPurposes)onBack() else screen="overview";return}
+        if(screen=="purposes"){if(startAtPurposes||directPurposes)onBack() else screen="overview";return}
         key="";reveal=false
         if(screen=="edit"){
             val directReturn=returnToChatOnDone&&openedDirectlyToEdit
@@ -120,9 +126,9 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
             if(directReturn)onBack() else screen="overview"
         } else onBack()
     }
-    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft();resetThinking();thinkingCustom="";query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
+    fun add(embedding:Boolean=false){if(state.saving||saveForPurpose==ModelPurpose.CHAT&&embedding)return;ProcessDiagnostics.action(ProcessAction.ADD_MODEL);prefilledKey="";keyDraft.invalidate();embeddingEditor=embedding;original=null;originalRevision=null;stickerTextOnly=false;streamReplies=true;draftId=UUID.randomUUID().toString();name="";key="";reveal=false;model="";budgets=ModelBudgetDraft();resetThinking();thinkingCustom="";query="";allProviders=false;providerReturn="overview";state.clearResult();screen="providers"}
     fun sharedWithOtherPurposes(id:String)=saveForPurpose==ModelPurpose.CHAT&&state.purposes.any{(purpose,value)->purpose!=ModelPurpose.CHAT&&value==id}
-    fun edit(config:ModelConfig,embedding:Boolean){if(config.id.isHostModel() || sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.effectiveMode(config);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
+    fun edit(config:ModelConfig,embedding:Boolean){if(config.id.isHostModel() || sharedWithOtherPurposes(config.id))return;ProcessDiagnostics.action(ProcessAction.EDIT_MODEL);prefilledKey="";embeddingEditor=embedding;original=config;stickerTextOnly=config.stickerTextOnly;streamReplies=config.streamReplies;originalRevision=state.configRevisions[config.id];draftId=config.id;name=config.name;provider=config.providerId;base=config.baseUrl;model=config.modelId;budgets=ModelBudgetDraft.existing(config);key="";reveal=false;advanced=false;thinkingMode=ThinkingFields.effectiveMode(config);thinkingMenu=false;thinkingCustom=config.thinkingCustom;state.clearResult();screen="edit"
         keyDraft.invalidate()
         val ticket=keyDraft.ticket()
         editorScope.launch {
@@ -140,13 +146,17 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         if(target!=null && !target.id.isHostModel()){
             openedDirectlyToEdit=true
             edit(target,embedding=ProviderCatalog.modelKind(target)==ProviderModelKind.TEXT_EMBEDDING)
+        } else if(initialPurpose==ModelPurpose.MEMORY) {
+            directPurposes=returnToChatOnDone
+            screen="purposes"
         }
     }
     DisposableEffect(lifecycle){
-        val observer=LifecycleEventObserver {_,event->if(event==Lifecycle.Event.ON_STOP){reveal=false;state.clearResult()}}
+        val observer=LifecycleEventObserver {_,event->if(event==Lifecycle.Event.ON_STOP){reveal=false;duplicateToastId=null;state.clearResult()}}
         lifecycle.addObserver(observer)
         onDispose{keyDraft.invalidate();lifecycle.removeObserver(observer);state.clearResult();activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
     }
+    LaunchedEffect(screen) { if (screen != "edit") duplicateToastId = null }
     SideEffect{if(reveal)activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
     SoftPage(screen,{from,to->if(to=="overview" || from=="edit" && to=="providers")-1 else 1}){panel->
     if (panel == "voice-studio") {
@@ -166,13 +176,16 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         )
         if(saveForPurpose==ModelPurpose.CHAT&&!embeddingEditor)Text("这里只设置全局聊天。其他用途正在使用的配置可直接选用，但不能在这里修改或删除；可另加全局聊天配置。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("config-chat-context"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
         if(panel=="overview"){
-            SlidingPageTabs(tabs, listOf("聊天模型","向量","语音","画图"),
+            if(saveForPurpose==null) SlidingPageTabs(tabs, listOf("聊天模型","向量","语音","画图"),
                 listOf("config-tab-chat","config-tab-embedding","config-tab-voice","config-tab-image"),
                 "config-tab-indicator", inactive = ConfigGreen, labelStyle = MaterialTheme.typography.labelMedium)
             if(saveForPurpose!=null){
                 LazyColumn(Modifier.fillMaxSize().testTag("config-overview"),state=purposesScroll,contentPadding=PaddingValues(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
                     if(state.status.isNotBlank())item("status"){Notice(state.status,state.statusError)}
                     item("purposes"){PurposeSelection(state,only=saveForPurpose)}
+                    if(saveForPurpose==ModelPurpose.CHAT)item("add-chat"){
+                        AddServiceRow("+ 添加聊天服务商","config-add"){add()}
+                    }
                 }
             }else{
             // 四个用途各占一个 tab，每个 tab 只列这个用途的服务商；互相不看对方的列表。
@@ -211,7 +224,10 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                     }}
                     item("emb-hint"){Text("用于记住和回忆，不影响聊天",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)}
                 }
-                2->item("voice"){BreezeVoiceServiceSection { screen = "voice-studio" }}
+                2->{
+                    voiceGuideNotice?.let { item("guide"){ VoiceGuideBanner(it,"voice-guide-banner") } }
+                    item("voice"){BreezeVoiceServiceSection { screen = "voice-studio" }}
+                }
                 else->{
                     item("img-label"){SectionLabel("画图服务")}
                     item("img-list"){Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper)){
@@ -225,7 +241,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         }else if(panel=="purposes"){
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
                 if(state.status.isNotBlank())Notice(state.status,state.statusError)
-                PurposeSelection(state)
+                PurposeSelection(state, only = if (directPurposes) ModelPurpose.MEMORY else null)
             }
         }else if(panel=="providers"){
             OutlinedTextField(query,{query=it.take(80)},placeholder={Text("搜索服务商")},singleLine=true,leadingIcon={ControlIcon("search")},modifier=Modifier.fillMaxWidth().padding(horizontal=UiSpace.page,vertical=12.dp).testTag("provider-search"),shape=RoundedCornerShape(16.dp),colors=OutlinedTextFieldDefaults.colors(unfocusedContainerColor=Paper,focusedContainerColor=Paper,unfocusedBorderColor=Color.Transparent))
@@ -247,7 +263,9 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
             regionGroup?.let{group->AlertDialog(onDismissRequest={regionGroup=null},title={Text("${group.name} · 选择地域")},text={Column{group.regions.forEach{p->TextButton({regionGroup=null;choose(p)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("provider-region-${p.id}")){Text(regionName(p))}}}},confirmButton={TextButton({regionGroup=null}){Text("取消")}})}
             Text(if(embeddingEditor)"默认显示已核对文本向量接口；其他服务可手填。" else "预设不代表已连接；请选择对应地域的密钥。",Modifier.padding(20.dp),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
         }else{
-            ModelEditorForm {
+            ModelEditorForm(toastId = duplicateToastId.takeIf { screen == "edit" && it == original?.id },
+                onToastFinished = { duplicateToastId = null }) {
+                ConfigPaper("1 · 连接服务商") {
                 if(embeddingEditor)Text("用于记忆语义检索，保存后指定为记忆向量；不会用于聊天或总结记忆。",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                 Row(Modifier.fillMaxWidth().clickable(enabled=!state.saving){keyDraft.invalidate();reveal=false;state.clearResult();modelQuery="";query="";providerReturn="edit";screen="providers"}.testTag("provider-picker").padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){ProviderMark(preset);Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){Text(providerName(preset),style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium);Text(providerDetail(preset),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)};Text("更换",color=ConfigGreen,style=MaterialTheme.typography.bodySmall)}
                 if(preset.id=="opencode-go")Notice(preset.hint,false) else if(preset.hint.isNotBlank())Text(preset.hint,style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
@@ -258,6 +276,9 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                     TextField(key,{keyDraft.invalidate();key=it.take(4096);changed()},label={Text("API Key")},placeholder={Text(if(retained)"留空沿用已保存的密钥" else "输入你的密钥")},singleLine=true,visualTransformation=if(reveal)VisualTransformation.None else PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),trailingIcon={IconButton(onClick={reveal=!reveal},modifier=Modifier.testTag("config-key-reveal").semantics{contentDescription=if(reveal)"隐藏密钥" else "显示密钥"}){ControlIcon(if(reveal)"eye" else "eye-off")}},colors=fieldColors(),modifier=Modifier.fillMaxWidth().testTag("config-key"))
                     if(original!=null&&!retained)Text("更换地址或服务商后需要重新输入密钥。",Modifier.padding(horizontal=4.dp,vertical=4.dp).testTag("config-key-reentry"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                     if(reveal)Text("显示密钥时禁止系统截图。",Modifier.padding(horizontal=4.dp,vertical=4.dp).testTag("config-key-secure"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
+                }
+                }
+                ConfigPaper("2 · 选择模型") {
                     ConfigField(model,{chooseModel(it.take(200))},if(embeddingEditor)"向量模型 ID" else "模型 ID / Endpoint ID","config-model",placeholder="选择或填写模型")
                     if(preset.modelsPath!=null||preset.modelsUrl!=null){
                         Row(Modifier.align(Alignment.End),verticalAlignment=Alignment.CenterVertically){
@@ -270,7 +291,6 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                         if(preset.modelsUrl!=null)Text(preset.modelsHint,Modifier.padding(horizontal=16.dp,vertical=4.dp).testTag("config-models-note"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                     }
                     else Text(preset.modelsHint,Modifier.padding(vertical=12.dp,horizontal=16.dp).testTag("config-models-unavailable"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
-                }
                 if(state.models.isNotEmpty()){
                     Notice(state.status,state.statusError)
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Paper).padding(12.dp)){
@@ -291,6 +311,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                 ProviderRequestMetadata.compatibilityNotice(draft())?.let{Notice(it,true)}
                 if (!embeddingEditor) {
                     Column {
+                        FilterChip(selected=stickerTextOnly,onClick={stickerTextOnly=!stickerTextOnly;changed()},label={Text("纯文字模型 · 表情只传标签")})
                         SectionLabel("回复方式")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = streamReplies, onClick = { if(!streamReplies){streamReplies = true;changed()} }, label = { Text("流式") },
@@ -301,12 +322,17 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                     }
                 }
                 if(embeddingEditor)Text("向量维度：自动，以模型实际返回为准。无需填写 4096，不向服务强发 dimensions 参数；不同维度不会混合计算。",Modifier.testTag("embedding-dimensions"),style=MaterialTheme.typography.bodyMedium,color=ConfigMuted)
-                Column(Modifier.fillMaxWidth()){
+                }
+                ConfigPaper("3 · 验证这份配置"){
                     if(embeddingEditor){
-                        TextButton(onClick={reveal=false;state.testEmbedding(draft(),enteredKey())},enabled=!state.busy,modifier=Modifier.heightIn(min=48.dp).testTag("config-test")){Text(if(state.testing)"正在测试向量…" else "测试向量连接（返回维度）")}
+                        TextButton(onClick={reveal=false;state.testEmbedding(draft(),enteredKey())},enabled=!state.busy,modifier=Modifier.heightIn(min=48.dp).testTag("config-test")){if(state.testing)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp) else Text(if(state.probe.phase==ProbePhase.FAILED)"重新测试向量连接" else "测试向量连接（返回维度）")}
                     }else Row(Modifier.heightIn(min=48.dp).clickable(enabled=!state.busy,role=Role.Button){ProcessDiagnostics.action(ProcessAction.TEST_MODEL);reveal=false;state.request(draft(),enteredKey(),false)}.testTag("config-test").padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){ControlIcon("plug");Spacer(Modifier.width(8.dp));Text(if(state.probe.phase==ProbePhase.TESTING)"正在等模型回话…" else if(state.probe.phase==ProbePhase.FAILED)"重新测试" else "测试连接",color=ConfigGreen,style=MaterialTheme.typography.bodyMedium);if(state.probe.phase==ProbePhase.TESTING)CircularProgressIndicator(Modifier.padding(start=12.dp).size(18.dp),strokeWidth=2.dp)}
                     val result=state.probe
-                    Text(when(result.phase){ProbePhase.UNTESTED->"未测试";ProbePhase.TESTING->"正在等模型回话…";else->result.text},Modifier.padding(start=4.dp,top=2.dp).testTag("config-probe-inline"),style=MaterialTheme.typography.bodySmall,color=when(result.phase){ProbePhase.REACHABLE->ConfigGreen;ProbePhase.FAILED->ConfigErrorColor;else->ConfigMuted})
+                    androidx.compose.animation.AnimatedContent(result.phase,label="probe-receipt"){phase->
+                        val tone=when(phase){ProbePhase.REACHABLE->ConfigSuccess;ProbePhase.FAILED->ConfigErrorColor;else->ConfigMuted}
+                        val label=when(phase){ProbePhase.UNTESTED->"未测试";ProbePhase.TESTING->"正在等模型回话…";ProbePhase.REACHABLE->"✓ "+result.text;else->result.text}
+                        Text(label,Modifier.fillMaxWidth().background(tone.copy(alpha=.08f),RoundedCornerShape(10.dp)).padding(10.dp).testTag("config-probe-inline"),style=MaterialTheme.typography.bodySmall,color=tone)
+                    }
                     Text(if(embeddingEditor)"点击测试才向 /embeddings 发送一句合成文本，可能按服务商规则计费；不会发送聊天或记忆。" else "点击测试会真发一句话让模型回，可能按服务商规则计费；不会发送聊天记录或记忆。",Modifier.padding(start=4.dp,top=8.dp).testTag("config-test-note"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                 }
                 ModelAdvancedSettings(advanced, onToggle = { advanced = !advanced }) {
@@ -349,8 +375,18 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                         }
                         }
                 }
-                if(saveForPurpose==null)original?.let{saved->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){TextButton(onClick={state.makeDefault(saved)},enabled=!state.busy&&state.defaultId!=saved.id,modifier=Modifier.testTag("config-default-${saved.id}")){Text(if(state.defaultId==saved.id)"已为默认" else "设为默认",style=MaterialTheme.typography.bodySmall)};TextButton(onClick={deleting=saved},enabled=!state.busy,modifier=Modifier.testTag("config-delete-${saved.id}")){Text("删除配置",style=MaterialTheme.typography.bodySmall,color=ConfigErrorColor)}}}
-                Spacer(Modifier.height(12.dp))
+                if (saveForPurpose == null) original?.takeUnless { it.id.isHostModel() }?.let { saved ->
+                    ModelEditorActions(
+                        id = saved.id, isDefault = state.defaultId == saved.id, enabled = !state.busy,
+                        makeDefault = { state.makeDefault(saved) }, delete = { deleting = saved },
+                        duplicate = {
+                            state.duplicate(saved) { copy ->
+                                edit(copy, embeddingEditor)
+                                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) duplicateToastId = copy.id
+                            }
+                        }
+                    )
+                }
             }
         }
     }}}
@@ -361,15 +397,38 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
 }
 
 
+@Composable private fun ConfigPaper(title:String,content:@Composable ColumnScope.()->Unit){
+    Column(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(18.dp)).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text(title,style=MaterialTheme.typography.titleMedium,color=ConfigInk)
+        content()
+    }
+}
+
 // Keep the editor and advanced fields in separate DEX methods from the navigation branches.
 @Composable
-private fun ModelEditorForm(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("config-editor")
-            .padding(horizontal = UiSpace.page, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        content = content
-    )
+private fun ModelEditorForm(toastId: String?, onToastFinished: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(toastId) {
+        if (toastId != null) {
+            withFrameNanos { }
+            scroll.scrollTo(scroll.maxValue)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).testTag("config-editor")
+                .padding(start = UiSpace.page, end = UiSpace.page, top = 12.dp,
+                    bottom = if (toastId == null) 12.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            content()
+            if (toastId == null) Spacer(Modifier.height(12.dp))
+        }
+        if (toastId != null) {
+            DuplicateSuccessToast(toastId, onToastFinished,
+                Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp))
+        }
+    }
 }
 
 @Composable
@@ -385,8 +444,8 @@ private fun ModelAdvancedSettings(expanded: Boolean, onToggle: () -> Unit, conte
             }
             ControlIcon(if (expanded) "up" else "chevron")
         }
-        if (expanded) Column(Modifier.padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        androidx.compose.animation.AnimatedVisibility(expanded){ Column(Modifier.padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp), content = content) }
     }
 }
 
