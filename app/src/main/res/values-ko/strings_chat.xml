@@ -478,6 +478,10 @@
     <string name="chat_stopped_toast">중지했어요</string>
     <string name="chat_stop_requested">중지 요청됨</string>
     <string name="chat_context_compressed">컨텍스트가 압축되었어요</string>
+    <string name="chat_model_failover_toast">모델 \"%1$s\" 요청이 실패해 \"%2$s\"(으)로 전환했어요</string>
+    <string name="chat_model_failover_toast_short">기본 모델 요청이 실패해 예비 모델로 전환했어요</string>
+    <string name="chat_model_retry_toast">모델 \"%1$s\"이(가) 요청을 거부해 호환 파라미터로 재시도했어요</string>
+    <string name="chat_model_retry_toast_short">요청이 거부되어 호환 파라미터로 재시도했어요</string>
     <string name="chat_context_compression_not_needed">대화가 너무 짧아 압축할 내용이 없습니다</string>
     <string name="chat_context_compression_in_progress">압축이 진행 중입니다. 잠시만 기다려 주세요</string>
     <string name="chat_agent_context_compressing">대화를 압축하는 중</string>

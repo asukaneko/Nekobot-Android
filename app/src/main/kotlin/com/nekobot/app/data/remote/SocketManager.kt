@@ -344,6 +344,21 @@ sealed class RealtimeEvent {
     data class AutoMemoryStatus(
         val notice: com.nekobot.app.data.local.ai.AgentMemoryNotice
     ) : RealtimeEvent()
+    /**
+     * 模型请求的自动恢复提示（仅本地模式发出）。
+     *
+     * - [RecoveryKind.FAILOVER]：当前模型请求失败，已按故障转移队列换到下一个模型；
+     * - [RecoveryKind.RETRY]：服务商拒绝请求（如 400），已改用兼容参数重发一次。
+     *
+     * 聊天界面收到后弹 toast，让用户知道本轮回复并非首选模型一次成功给出。
+     */
+    data class ModelRecovery(
+        val kind: RecoveryKind,
+        val retriedModel: String? = null,
+        val activeModel: String? = null
+    ) : RealtimeEvent() {
+        enum class RecoveryKind { FAILOVER, RETRY }
+    }
 }
 
 /** 返回事件所属会话；远程聊天使用它做严格隔离，避免全局 SharedFlow 串到其他页面。 */
@@ -372,6 +387,7 @@ fun RealtimeEvent.targetSessionId(): String? = when (this) {
     is RealtimeEvent.PluginInstallConfirmationRequired -> request.sessionId
     is RealtimeEvent.AutoSkillDistillStatus -> notice.sessionId
     is RealtimeEvent.AutoMemoryStatus -> notice.sessionId
+    is RealtimeEvent.ModelRecovery -> null
     is RealtimeEvent.Usage -> null
 }
 

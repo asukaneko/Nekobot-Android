@@ -21,13 +21,33 @@ internal fun LocalAiClient.characterQueueStream(
             try {
                 val result = chatOnce(model, messages, CharacterChatQueue.extraFor(model, extra), requestTag,
                     LocalAiStreamCallbacks(onContentChunk = { hadContent = true; relay.onContentChunk(it) },
-                        onThinkingChunk = { hadThinking = true; relay.onReasoningChunk(it) }).takeIf { model.supportsStream })
+                        onThinkingChunk = { hadThinking = true; relay.onReasoningChunk(it) }).takeIf { model.supportsStream },
+                    onCompatibilityRetry = { retried ->
+                        trySend(
+                            RealtimeEvent.ModelRecovery(
+                                kind = RealtimeEvent.ModelRecovery.RecoveryKind.RETRY,
+                                retriedModel = retried.name,
+                                activeModel = retried.name
+                            )
+                        )
+                    })
                 result.error?.let { throw FailoverHttpException(result.statusCode, it) }
                 require(result.content.isNotBlank()) { "模型返回了空回复" }
                 if (!hadThinking && result.thinkingContent.isNotBlank()) relay.onReasoningChunk(result.thinkingContent)
                 if (!hadContent) relay.onContentChunk(result.content)
                 result
             } finally { relay.flush() }
+        }
+        // 角色队列真正发生回退时提示聊天界面；全部失败则走下面的 Error，不再提示回退。
+        execution.failures.lastOrNull()?.let { failure ->
+            val failed = models.firstOrNull { it.id == failure.modelId }
+            send(
+                RealtimeEvent.ModelRecovery(
+                    kind = RealtimeEvent.ModelRecovery.RecoveryKind.FAILOVER,
+                    retriedModel = failed?.name ?: failure.modelId,
+                    activeModel = execution.model.name
+                )
+            )
         }
         val usage = usageMapToDetail(execution.value.usage)
         send(RealtimeEvent.Usage(inputTokens = usage.promptTokens, outputTokens = usage.completionTokens,

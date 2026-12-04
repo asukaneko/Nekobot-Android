@@ -356,7 +356,17 @@ class LocalAiClient(
                 headers = headers,
                 messages = messages,
                 stream = true,
-                extra = extra
+                extra = extra,
+                // 服务商拒绝后改用兼容参数重发：提示聊天界面本轮是自动重试的结果。
+                onCompatibilityRetry = { retried ->
+                    emit(
+                        RealtimeEvent.ModelRecovery(
+                            kind = RealtimeEvent.ModelRecovery.RecoveryKind.RETRY,
+                            retriedModel = retried.name,
+                            activeModel = retried.name
+                        )
+                    )
+                }
             )
             if (!response.isSuccessful) {
                 val errBody = response.body?.string().orEmpty().take(500)
@@ -473,7 +483,9 @@ class LocalAiClient(
         messages: List<Map<String, Any>>,
         extra: Map<String, Any?> = emptyMap(),
         requestTag: String? = null,
-        streamCallbacks: LocalAiStreamCallbacks? = null
+        streamCallbacks: LocalAiStreamCallbacks? = null,
+        /** 400 兼容重试真正发生时回调，供聊天界面提示本轮请求被自动重发。 */
+        onCompatibilityRetry: (suspend (LocalAiModelEntity) -> Unit)? = null
     ): LocalAiResult {
         val (runtimeModel, credential) = resolveRuntimeModel(model)
         val protocol = LocalProtocols.get(runtimeModel.protocol)
@@ -487,7 +499,8 @@ class LocalAiClient(
                 messages = messages,
                 extra = extra,
                 requestTag = requestTag,
-                streamCallbacks = streamCallbacks
+                streamCallbacks = streamCallbacks,
+                onCompatibilityRetry = onCompatibilityRetry
             )
         }
         val url = protocol.resolveUrl(
@@ -512,7 +525,8 @@ class LocalAiClient(
                 messages = messages,
                 stream = false,
                 extra = extra,
-                requestTag = requestTag
+                requestTag = requestTag,
+                onCompatibilityRetry = onCompatibilityRetry
             ).use { resp ->
                 if (!resp.isSuccessful) {
                     val errBody = resp.body?.string().orEmpty().take(500)
@@ -570,7 +584,8 @@ class LocalAiClient(
         messages: List<Map<String, Any>>,
         extra: Map<String, Any?>,
         requestTag: String?,
-        streamCallbacks: LocalAiStreamCallbacks? = null
+        streamCallbacks: LocalAiStreamCallbacks? = null,
+        onCompatibilityRetry: (suspend (LocalAiModelEntity) -> Unit)? = null
     ): LocalAiResult {
         val protocol = LocalProtocols.get(model.protocol)
         val url = protocol.resolveUrl(
@@ -594,7 +609,8 @@ class LocalAiClient(
             messages = messages,
             stream = true,
             extra = extra,
-            requestTag = requestTag
+            requestTag = requestTag,
+            onCompatibilityRetry = onCompatibilityRetry
         ).use { response ->
             if (!response.isSuccessful) {
                 val errorBody = response.body?.string().orEmpty().take(500)
@@ -978,7 +994,8 @@ class LocalAiClient(
         messages: List<Map<String, Any>>,
         stream: Boolean,
         extra: Map<String, Any?>,
-        requestTag: String? = null
+        requestTag: String? = null,
+        onCompatibilityRetry: (suspend (LocalAiModelEntity) -> Unit)? = null
     ): Response {
         fun buildRequest(normalizedExtra: Map<String, Any?>): Request {
             val payload = protocol.buildPayload(
@@ -1069,6 +1086,7 @@ class LocalAiClient(
         (fallbackExtra[com.nekobot.app.data.model.CustomReasoningParam.EXTRA_KEY] as? com.nekobot.app.data.model.CustomReasoningParam)?.let {
             runCatching { LocalLogger.w(TAG, "400 重试仍保留自定义思考参数：${it.path}") }
         }
+        onCompatibilityRetry?.invoke(model)
         return send(clientFor(model), buildRequest(fallbackExtra))
     }
 
@@ -1305,7 +1323,8 @@ class LocalAiClient(
         requestTag: String? = null,
         shouldStop: () -> Boolean = { false },
         streamCallbacks: LocalAiStreamCallbacks? = null,
-        requiredContextTokens: Int? = null
+        requiredContextTokens: Int? = null,
+        onCompatibilityRetry: (suspend (LocalAiModelEntity) -> Unit)? = null
     ): LocalAiResult {
         if (models.isEmpty()) return LocalAiResult("", error = "无可用模型")
         if (shouldStop()) throw CancellationException("生成已停止")
@@ -1328,7 +1347,14 @@ class LocalAiClient(
             exclude.add(model.id)
 
             try {
-                val result = chatOnce(model, messages, extra, requestTag, streamCallbacks)
+                val result = chatOnce(
+                    model,
+                    messages,
+                    extra,
+                    requestTag,
+                    streamCallbacks,
+                    onCompatibilityRetry = onCompatibilityRetry
+                )
                 failover.recordSuccess(model.id)
                 return result.copy(
                     usedModelId = model.id,
@@ -1453,6 +1479,8 @@ class LocalAiClient(
         val failover = getFailoverState()
         val exclude = mutableSetOf<String>()
         var lastErrorMsg: String? = null
+        // 上一次真正发出请求的模型：切换到下一个模型时用它说明“从谁回退到谁”。
+        var previousAttemptModel: LocalAiModelEntity? = null
         val primaryModelId = models.firstOrNull()?.id
 
         emit(RealtimeEvent.StreamStart(null))
@@ -1469,6 +1497,18 @@ class LocalAiClient(
                 ?: break
             exclude.add(model.id)
             val (runtimeModel, credential) = resolveRuntimeModel(model)
+
+            // 故障转移队列真正生效：告诉聊天界面已从失败模型换到当前模型。
+            previousAttemptModel?.takeIf { attempt > 0 && it.id != model.id }?.let { failed ->
+                emit(
+                    RealtimeEvent.ModelRecovery(
+                        kind = RealtimeEvent.ModelRecovery.RecoveryKind.FAILOVER,
+                        retriedModel = failed.name,
+                        activeModel = model.name
+                    )
+                )
+            }
+            previousAttemptModel = model
 
             // 标签与暂存原生思考均属于单次请求，备用模型不能继承失败请求的状态。
             if (attempt > 0 && extra[CHARACTER_THINKING_EXTRA] == true) {
@@ -1562,7 +1602,16 @@ class LocalAiClient(
                     headers = headers,
                     messages = messages,
                     stream = true,
-                    extra = extra
+                    extra = extra,
+                    onCompatibilityRetry = { retried ->
+                        emit(
+                            RealtimeEvent.ModelRecovery(
+                                kind = RealtimeEvent.ModelRecovery.RecoveryKind.RETRY,
+                                retriedModel = retried.name,
+                                activeModel = retried.name
+                            )
+                        )
+                    }
                 )
                 if (!response.isSuccessful) {
                     val errBody = response.body?.string().orEmpty().take(500)

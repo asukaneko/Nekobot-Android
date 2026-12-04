@@ -1210,6 +1210,38 @@ internal class LocalPipelineCallbacks(
             modelQueue
         }
 
+    /** 本轮是否已提示过模型回退/重试：同一轮只提示一次，避免工具循环里反复弹 toast。 */
+    private val modelRecoveryNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun notifyModelRecovery(event: RealtimeEvent.ModelRecovery) {
+        if (!modelRecoveryNotified.compareAndSet(false, true)) return
+        emitEvent(event)
+    }
+
+    /** 模型调用成功但实际用过备用模型：提示聊天界面已发生故障转移。 */
+    private fun notifyModelFailover(failures: List<FailoverFailure>, usedModelName: String?) {
+        val failed = failures.lastOrNull() ?: return
+        val failedName = modelQueue.firstOrNull { it.id == failed.modelId }?.name ?: failed.modelId
+        notifyModelRecovery(
+            RealtimeEvent.ModelRecovery(
+                kind = RealtimeEvent.ModelRecovery.RecoveryKind.FAILOVER,
+                retriedModel = failedName,
+                activeModel = usedModelName
+            )
+        )
+    }
+
+    /** 服务商拒绝请求后已自动用兼容参数重试：提示聊天界面。 */
+    private fun notifyModelRetry(retried: LocalAiModelEntity) {
+        notifyModelRecovery(
+            RealtimeEvent.ModelRecovery(
+                kind = RealtimeEvent.ModelRecovery.RecoveryKind.RETRY,
+                retriedModel = retried.name,
+                activeModel = retried.name
+            )
+        )
+    }
+
     override fun buildModelCall(ctx: PipelineContext, tools: List<Map<String, Any>>): ModelCall {
         // 在模型调用前触发 character.before_turn.finished（此时 ctx.characterTurn 已就绪）
         triggerBeforeTurnHook(ctx)
@@ -1301,7 +1333,8 @@ internal class LocalPipelineCallbacks(
                             requestTag = session.id,
                             shouldStop = { generationController.isStopped },
                             streamCallbacks = streamCallbacks,
-                            requiredContextTokens = estimateLocalMessagesTokens(requestMessages) + estimateToolDefinitionsTokens(requestTools)
+                            requiredContextTokens = estimateLocalMessagesTokens(requestMessages) + estimateToolDefinitionsTokens(requestTools),
+                            onCompatibilityRetry = { retried -> notifyModelRetry(retried) }
                         )
                     }
                 }
@@ -1322,6 +1355,7 @@ internal class LocalPipelineCallbacks(
                         .find(rawResult.error)?.groupValues?.get(1)?.toIntOrNull()))
                 throw RuntimeException(rawResult.error)
             }
+            notifyModelFailover(rawResult.failoverFailures, rawResult.usedModelName)
             val diagnosticModel = modelQueueFor(ctx).firstOrNull { it.id == rawResult.usedModelId } ?: activeModel
             diagnostic("model_result", mapOf("status" to "completed", "finish_reason" to rawResult.finishReason,
                 "duration_ms" to (System.currentTimeMillis() - requestStartedAt),
@@ -1485,6 +1519,8 @@ internal class LocalPipelineCallbacks(
                                 }
                             }
                             is RealtimeEvent.Error -> streamError = event.message
+                            // 故障转移 / 兼容重试提示：直接送到聊天界面，不参与正文聚合。
+                            is RealtimeEvent.ModelRecovery -> emitEvent(event)
                             else -> Unit
                         }
                     }
@@ -1543,7 +1579,8 @@ internal class LocalPipelineCallbacks(
                 LocalAiResult("", error = e.message ?: "所有模型均失败")
             }
         } ?: aiClient.chatOnceWithFailover(queue, messages, plain, requestTag = session.id, shouldStop = stopped,
-            streamCallbacks = null, requiredContextTokens = required)
+            streamCallbacks = null, requiredContextTokens = required,
+            onCompatibilityRetry = { retried -> notifyModelRetry(retried) })
     }
 
     private suspend fun chatOnceForGeneration(
@@ -1561,7 +1598,8 @@ internal class LocalPipelineCallbacks(
                 messages,
                 if (strictCharacterQueue) CharacterChatQueue.extraFor(model, extra) else extra,
                 requestTag = session.id,
-                streamCallbacks = streamCallbacks.takeIf { !strictCharacterQueue || model.supportsStream }
+                streamCallbacks = streamCallbacks.takeIf { !strictCharacterQueue || model.supportsStream },
+                onCompatibilityRetry = { retried -> notifyModelRetry(retried) }
             ).also { if (strictCharacterQueue) it.error?.let { message -> throw FailoverHttpException(it.statusCode, message) } }
         } catch (error: Exception) {
             if (generationController.isStopped) {
