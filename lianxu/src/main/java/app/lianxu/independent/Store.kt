@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 23) {
+class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 24) {
     companion object {
         internal const val DRAFT_GENERATION = "chat-draft-generation:"
         internal fun replaceDraftGeneration(db:SQLiteDatabase,role:String){
@@ -22,7 +22,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
     }
     init {ImageDisk.cacheDirectory=context.applicationContext.cacheDir}
     internal val applicationContext=context.applicationContext
-    internal val memorySummary=MemorySummaryGuard()
+    internal val memorySummary=MemorySummaryGuard.forDatabase(context.getDatabasePath(name).canonicalPath)
     /**
      * A page reload or a test's poll can open the database while the running turn holds a write
      * transaction; Android has no busy timeout here, so wait briefly instead of throwing at the user.
@@ -58,6 +58,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         MemoryForgetting.migrate(db,AppServices.companionClock())
         ChatImages.create(db)
         ReceivedChatReply.create(db)
+        Stickers.create(db)
         MemoryVectorStore.create(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { if(oldVersion<2)ChatLedger.createSchema(db);if(oldVersion<5)ProcessingSchema.create(db);if(oldVersion<7)CompanionRepository.create(db);if(oldVersion in 7 until 8)CompanionRepository.create(db);if(oldVersion<9)RetiredRelationshipMigration.remove(db);if(oldVersion<10)createReasoningSchema(db);if(oldVersion<11){
@@ -86,6 +87,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
             db.execSQL("DROP TABLE IF EXISTS memory_history")
             db.execSQL("DROP TABLE IF EXISTS message_history")
         }
+        if(oldVersion<24) Stickers.create(db)
         if(oldVersion<23){
             MemoryVectorStore.create(db)
             db.execSQL("DELETE FROM preferences WHERE key GLOB 'memory-vectors-v1:*'")
@@ -116,16 +118,17 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         val reasoning=if(includeReasoning)"COALESCE(r.display_reasoning,'')" else "''"
         val sql="""SELECT m.id,m.friend_id,CASE WHEN COALESCE(s.deleted,0)=1 THEN '【已撤回】' ELSE m.body END,
             m.mine,m.created,$reasoning,r.message_id,
-            i.path,i.mime,i.hash,i.width,i.height,i.revision,i.storage_kind
+            i.path,i.mime,i.hash,i.width,i.height,i.revision,i.storage_kind,${Stickers.snapshotColumns("st")},st.position
             FROM messages m LEFT JOIN message_state s ON s.message_id=m.id
             LEFT JOIN message_reasoning r ON r.message_id=m.id AND m.mine=0 AND COALESCE(s.deleted,0)=0
-            LEFT JOIN chat_images i ON i.message_id=m.id AND COALESCE(s.deleted,0)=0 $extra"""
+            LEFT JOIN chat_images i ON i.message_id=m.id AND COALESCE(s.deleted,0)=0
+            LEFT JOIN message_stickers st ON st.message_id=m.id AND COALESCE(s.deleted,0)=0 $extra"""
         return readableDatabase.rawQuery(sql,args).use { c -> buildList {
             while(c.moveToNext()){
                 val id=c.getLong(0);val role=c.getString(1)
                 val image=if(c.isNull(7))null else ChatImageRef(role,id,c.getString(7),c.getString(8),c.getString(9),
                     c.getInt(10),c.getInt(11),c.getLong(12),c.getString(13))
-                add(Message(id,role,c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5),image,!c.isNull(6)))
+                add(Message(id,role,c.getString(2),c.getInt(3)==1,c.getLong(4),c.getString(5),image,!c.isNull(6),Stickers.readSnapshot(c,14),c.getInt(18)))
             }
         } }
     }
@@ -142,7 +145,19 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
     }
     suspend fun messagesFor(friendId:String,includeReasoning:Boolean=true):List<Message> = withContext(Dispatchers.IO) { readMessages("WHERE m.friend_id=? ORDER BY m.id",arrayOf(friendId),includeReasoning) }
     suspend fun messageFingerprints():Map<String,MessageFingerprint> = withContext(Dispatchers.IO) {
-        readableDatabase.rawQuery("SELECT m.friend_id,count(*),max(m.id),sum(COALESCE(s.deleted,0)),sum(COALESCE(s.revision,0)),count(r.message_id),sum(length(m.body)) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id LEFT JOIN message_reasoning r ON r.message_id=m.id GROUP BY m.friend_id",null).use{c->buildMap{while(c.moveToNext())put(c.getString(0),MessageFingerprint(c.getString(0),c.getInt(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6)))}}
+        val sql="""SELECT m.friend_id,count(*),max(m.id),sum(COALESCE(s.deleted,0)),sum(COALESCE(s.revision,0)),
+            count(r.message_id),sum(length(m.body)),COALESCE(max(st.label_only_count),0)
+            FROM messages m LEFT JOIN message_state s ON s.message_id=m.id
+            LEFT JOIN message_reasoning r ON r.message_id=m.id
+            LEFT JOIN (SELECT friend_id,count(*) AS label_only_count FROM message_stickers
+                WHERE text_only<>0 GROUP BY friend_id) st ON st.friend_id=m.friend_id
+            GROUP BY m.friend_id"""
+        readableDatabase.rawQuery(sql,null).use{c->buildMap{
+            while(c.moveToNext()){
+                val role=c.getString(0)
+                put(role,MessageFingerprint(role,c.getInt(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6),c.getLong(7)))
+            }
+        }}
     }
     suspend fun add(friends: List<Friend>, demoGreeting:Boolean=true) = withContext(Dispatchers.IO) {
         require(friends.all { it.id.isNotBlank() && it.name.isNotBlank() && it.bio.isNotBlank() })
@@ -212,7 +227,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
             val raw=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(id))).use{if(it.moveToFirst())it.getString(0)else""}
             val previous=RolePromptStore.decode(raw)
             val p=change(previous);require(p.characterDefinition.isNotBlank()&&p.initialRelationship.length<=4000&&listOf(p.characterDefinition,p.expression,p.opening,p.extra,p.thinkingPrompt).all{it.length<=8000})
-            db.compileStatement("UPDATE friends SET name=?,bio=CASE WHEN bio=? THEN ? ELSE bio END WHERE id=?").use{statement->
+            db.compileStatement("UPDATE friends SET name=?,bio=CASE WHEN bio<>'' AND bio=? THEN ? ELSE bio END WHERE id=?").use{statement->
                 statement.bindAllArgsAsStrings(arrayOf(name.trim(),characterSummary(previous.characterDefinition),characterSummary(p.characterDefinition),id))
                 check(statement.executeUpdateDelete()==1)
             }
@@ -227,4 +242,4 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
 
 internal fun characterSummary(definition:String)=definition.trim().take(500).dropLastWhile{it.isHighSurrogate()}
 
-data class MessageFingerprint(val friendId:String,val count:Int,val maxId:Long,val deletedSum:Long,val revisionSum:Long,val reasoningChars:Long,val bodyChars:Long)
+data class MessageFingerprint(val friendId:String,val count:Int,val maxId:Long,val deletedSum:Long,val revisionSum:Long,val reasoningChars:Long,val bodyChars:Long,val labelOnlyStickers:Long=0)

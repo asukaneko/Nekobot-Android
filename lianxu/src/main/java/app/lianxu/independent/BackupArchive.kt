@@ -120,7 +120,7 @@ internal object BackupArchive {
     }
     private fun validateRoot(root:JsonObject){
         val fields=setOf("scope","roles","preferences","models","selections","includesKeys")
-        require(root.keySet()==fields||root.keySet()==fields+BackupKeySeal.FIELD){"备份资料字段不支持"}
+        require(root.keySet().containsAll(fields) && (root.keySet()-fields).all{it in setOf(BackupKeySeal.FIELD,"stickers")}){"备份资料字段不支持"}
         require(root["scope"].isJsonPrimitive&&root["scope"].asJsonPrimitive.isString&&root["scope"].asString in setOf("role","all")&&root["includesKeys"].isJsonPrimitive&&root["includesKeys"].asJsonPrimitive.isBoolean){"备份范围或密钥标识无效"}
         require(root["roles"].isJsonArray&&root["roles"].asJsonArray.size() in 0..100&&root["models"].isJsonArray&&root["models"].asJsonArray.size()<=100&&root["preferences"].isJsonObject&&root["selections"].isJsonObject){"备份资料类别或数量无效"}
         if(root["scope"].asString=="role")require(root["roles"].asJsonArray.size()==1&&root["models"].asJsonArray.isEmpty&&root["preferences"].asJsonObject.size()==0&&root["selections"].asJsonObject.size()==0&&!root["includesKeys"].asBoolean){"单角色包不能包含全局设置或密钥"}

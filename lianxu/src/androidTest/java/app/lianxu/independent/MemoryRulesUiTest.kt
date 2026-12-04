@@ -81,6 +81,27 @@ class MemoryRulesUiTest{
         ui.activityRule.scenario.recreate()
         ui.onNodeWithTag("rules-related-open").assertTextContains("19",substring=true)
     }
+    @Test fun legacyCountsSurviveOtherEditsAndNewCountsAreBounded(){
+        ui.waitUntil(15000){app().ready}
+        val repo=app().processing
+        val old=MemoryRules(relatedCount=150,reviewRounds=151)
+        runBlocking { repo.tx { db ->
+            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(MemoryRules.KEY,old.json().put("version",1).toString()))
+        };repo.saveMemoryTools(false,true) }
+        assertEquals(old.copy(proactiveRecall=false,immediateWrite=true),stored())
+        open()
+        for (field in listOf("related","review")) {
+            ui.onNodeWithTag("rules-$field-open").performClick()
+            for (bad in listOf("101",Int.MAX_VALUE.toString())) {
+                ui.onNodeWithTag("rules-value").performTextReplacement(bad)
+                ui.onNodeWithTag("rules-save").assertIsNotEnabled()
+            }
+            ui.onNodeWithTag("rules-value").performTextReplacement("100")
+            hideIme();ui.onNodeWithTag("rules-save").performClick()
+            ui.waitUntil(5000){ui.onAllNodesWithTag("rules-save").fetchSemanticsNodes().isEmpty()}
+        }
+        assertEquals(old.copy(relatedCount=100,reviewRounds=100,proactiveRecall=false,immediateWrite=true),stored())
+    }
     @Test fun oldCustomCountsArePreservedAndReviewSavesAlone(){
         val old=MemoryRules(46,20,9,proactiveRecall=false,immediateWrite=true,adaptiveContext=true)
         ui.waitUntil(15000){app().ready}

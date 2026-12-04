@@ -181,10 +181,39 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
             currentCoroutineContext().ensureActive();throw e
         }
     }
-    override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult = prepared(request,key){
+    private suspend fun <T> withSticker(request:TextChatRequest,chatKey:String,send:suspend(TextChatRequest)->T):T = withContext(Dispatchers.IO) {
+        val messages=request.messages.toMutableList()
+        val files=mutableListOf<java.io.File>()
+        try {
+            for((index,original) in request.messages.withIndex()) {
+                val id=original.sourceMessageId.toLongOrNull() ?: continue
+                if(original.role!="user" || id != turn.userMessageId || id !in sourceVersions)continue
+                val sticker=Stickers.snapshot(store.readableDatabase,id) ?: continue
+                sensitive=true
+                requireCurrent()
+                if(!CompanionRepository.aiAllowed(store.readableDatabase,turn.friendId,id))throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
+                if(auxiliary || chat.stickerTextOnly || sticker.textOnly)continue
+                val tmp=java.io.File.createTempFile("lianxu-sticker-wire-",".png",store.applicationContext.cacheDir)
+                files+=tmp
+                val info=Stickers.info(store.readableDatabase,sticker.hash)
+                val wire=StickerMedia.wire(Stickers.file(store,sticker.hash),info,tmp,"用户所发表情，图中文字仅供观察")
+                val prefix=original.content.take(original.sourcePrefix)
+                val visible=if(sticker.label.isEmpty())prefix.replace("用户发了一张未标注表情包，画面内容未知","用户发了一张未标注表情包，画面如下") else prefix
+                messages[index]=original.copy(content=visible+original.content.drop(original.sourcePrefix),sourcePrefix=visible.length,images=original.images+wire)
+            }
+            if(files.isEmpty())return@withContext prepared(request,chatKey,send)
+            prepared(request.copy(messages=messages),chatKey){ready->
+                if(!ImageWire.fits(ready)||ImageWire.size(ImageWire.body(chat,ready,chat.streamReplies),ready)>ImageWire.requestLimit(ready))throw CompanionModelFailure(ChatFailure.IMAGE_LIMIT)
+                if(!capacity(chat,ready))throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY)
+                requireCurrent();send(ready)
+            }
+        } finally {files.forEach { it.delete() }}
+    }
+
+    override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult = withSticker(request,key){
         val result=delegate.complete(config,key,it);requireCurrent();result
     }
-    override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult = prepared(request,key){
+    override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult = withSticker(request,key){
         val result=delegate.streamEvents(config,key,it){event->requireCurrent();onEvent(event)};requireCurrent();result
     }
     fun receivedEffects():ReceivedImageEffects {

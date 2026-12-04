@@ -71,16 +71,8 @@ import java.time.Instant
             AppField(text,{if(side=="user")userText=it.take(8000) else assistantText=it.take(8000)},"原话内容","source-text",minLines=4,enabled=!loading)
             SheetPrimary("撤回这条原话",{preview(true)},enabled=editable&&!loading,tone=BackupConfirmTone.PRIVACY)
         } else {
-            Column(Modifier.selectableGroup(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                SourceMemoryChoice.entries.forEach { item ->
-                    val selected=item==choice
-                    Row(Modifier.fillMaxWidth().clip(backupPanel).background(if(selected)backupGreenTint else Chrome)
-                        .border(.5.dp,Line,backupPanel).selectable(selected,role=Role.RadioButton){choice=item}
-                        .heightIn(min=52.dp).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Text(if(item==SourceMemoryChoice.KEEP)"保留记忆文字（仅标旧证据失效）" else "连同相关自动记忆一起作废",Modifier.weight(1f),color=Ink)
-                        RadioButton(selected,null)
-                    }
-                }
+            LianxuPlanPicker(SourceMemoryChoice.entries,choice,select={choice=it}) { item ->
+                Text(if(item==SourceMemoryChoice.KEEP)"保留记忆文字（仅标旧证据失效）" else "连同相关自动记忆一起作废",color=Ink)
             }
             SheetPanel(accent=true) {
                 Text("受影响的记忆 ${review.memories.size} 条 · 候选 ${review.candidates.size} 条",style=MaterialTheme.typography.titleSmall,color=Ink)

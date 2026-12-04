@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.activity.compose.setContent
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.geometry.Offset
@@ -71,9 +72,61 @@ class MemoryV2UiTest {
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="rain"}.locked}}
         ui.onNodeWithTag("back").performClick();ui.onNodeWithTag("memory-timeline").assertExists()
         ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
-        ui.onNodeWithTag("memory-task-status").assertExists();ui.onNodeWithTag("back").performClick()
+        ui.onNodeWithTag("memory-task-status").assertExists()
+        ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
+        ui.onNodeWithTag("core-budget-warning").assertDoesNotExist()
+        val rules=runBlocking{repo.memoryRules().first}
+        ui.onNodeWithTag("memory-rules-open").assertTextContains("${rules.recentRounds} / ${rules.summaryRounds} ›")
+        shot("maintenance-collapsed")
+        ui.onNodeWithTag("core-budget-status").performClick()
+        val field=ui.onNodeWithTag("memory-core-goal").assertIsDisplayed()
+        ui.onNodeWithTag("processing-sources").assertIsDisplayed()
+        shot("maintenance-expanded")
+        field.performTextReplacement("99")
+        ui.onNodeWithText("保存").assertIsNotEnabled()
+        field.performTextReplacement("1500")
+        ui.onNodeWithText("保存").performClick()
+        ui.waitUntil(10_000){runBlocking{repo.policy(role).first.coreGoal==1500}}
+        ui.onNodeWithTag("processing-sources").assertExists()
+        ui.dismissMemoryMaintenance()
+        ui.onNodeWithTag("memory-timeline").assertExists()
+        ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
+        ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
+        ui.onNodeWithTag("memory-rules-open").performClick()
+        ui.onNodeWithTag("memory-rules-page").assertExists()
+        ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("memory-timeline").assertExists();ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("role-processing-open").assertExists()
     }
 
+    @Test fun sourceImpactKeepsSelectionInDraftUntilConfirmed(){
+        val vm=app()
+        ui.waitUntil(15000){vm.ready}
+        val repo=vm.processing
+        val source=runBlocking {
+            val ledger=ChatLedger(repo.store)
+            val turn=ledger.begin("seed-lin","合成原话","fixture")
+            ledger.finish(turn.id,turn.attempt,"合成回复")
+            val row=repo.sources("seed-lin").first{it.source.turnId==turn.userMessageId}
+            val evidence=MemoryEvidence(row.source,"user",row.user.text,row.user.text,row.user.created,row.zone)
+            val proposal=StoredMemory("source-test","seed-lin",MemoryCategory.USER_PROFILE,"合成候选",evidence=listOf(evidence))
+            repo.tx{repo.candidate(it,"seed-lin",null,proposal,"合成建议","source-test")}
+            row
+        }
+        var confirmed:SourceImpact?=null
+        ui.activityRule.scenario.onActivity { activity->
+            activity.setContent{LianxuTheme{SourceEditor(repo,source,{}){confirmed=it}}}
+        }
+        ui.onNodeWithTag("source-text").performTextReplacement("已修订的原话")
+        ui.onNodeWithTag("source-save").performClick()
+        val keep="保留记忆文字（仅标旧证据失效）"
+        val invalidate="连同相关自动记忆一起作废"
+        ui.waitUntil(10000){ui.onAllNodesWithTag("source-confirm").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText(keep).assertIsSelected()
+        ui.onNodeWithText(invalidate).performClick().assertIsSelected()
+        assertNull(confirmed)
+        ui.onNodeWithTag("source-confirm").performClick()
+        assertEquals(SourceMemoryChoice.INVALIDATE,confirmed?.choice)
+        assertEquals("已修订的原话",confirmed?.text)
+    }
 }

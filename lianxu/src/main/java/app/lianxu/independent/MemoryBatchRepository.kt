@@ -155,12 +155,12 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
             rejectUnless(local.matches(Regex("new:[A-Za-z0-9_-]{1,64}")))
             localTarget(db,work,local)
         }else if(local.startsWith("new:"))localTarget(db,work,local) else local
-        fun skipDeleted(deleted:StoredMemory):String{
-            db.insertOrThrow("memory_operations",null,ContentValues().apply{put("batch_id",work.id);put("op_key",key);put("json",canonicalJson(original));put("digest",digest);put("result_id",deleted.id);put("result_version",0);put("saved",0)})
-            return deleted.id
+        fun skippedReceipt(resultId:String,version:Int=0):String{
+            db.insertOrThrow("memory_operations",null,ContentValues().apply{put("batch_id",work.id);put("op_key",key);put("json",canonicalJson(original));put("digest",digest);put("result_id",resultId);put("result_version",version);put("saved",0)})
+            return resultId
         }
         // 指向已删那条的改写/补回一律跳过；同文本的新增要等证据算出来再看是不是旧来源。
-        repo.memory(db,work.friendId,id)?.takeIf{it.userDeleted}?.let{return skipDeleted(it)}
+        repo.memory(db,work.friendId,id)?.takeIf{it.userDeleted}?.let{return skippedReceipt(it.id)}
         var old=repo.memory(db,work.friendId,id)
         var deduplicated=false
         if(kind!="ADD")rejectUnless(old!=null&&(local.startsWith("new:")||id in work.existingVersions||id in semanticVersions),"UNKNOWN_TARGET")
@@ -170,7 +170,7 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         val tags=if(op.has("tags")){val a=op.getJSONArray("tags");rejectUnless(a.length()<=12);MemoryFacets.tags((0 until a.length()).map{a.getString(it)})}else old?.tags?:emptyList()
         val text=op.optString("text").ifBlank{old?.text.orEmpty()};rejectUnless(text.isNotBlank()&&text.length<=4000)
         val proof=evidence(work,op)
-        repo.deletedMatch(db,work.friendId,id,text,proof)?.let{return skipDeleted(it)}
+        repo.deletedMatch(db,work.friendId,id,text,proof)?.let{return skippedReceipt(it.id)}
         if(about==MemoryAbout.USER)rejectUnless(proof.any{it.side=="user"},"USER_EVIDENCE")
         if(about==MemoryAbout.BOTH&&proof.any{it.side=="image"})rejectUnless(proof.any{it.side=="user"},"USER_EVIDENCE")
         val dateType=if(op.has("date_type"))op.getString("date_type").also{rejectUnless(it in setOf("day","habit","birthday"))} else old?.dateType
@@ -189,8 +189,18 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         val fact=StoredMemory(id,work.friendId,category,text,life,dateExpression=expression,eventDate=date,about=about,dueExpression=dueExpression,dueDate=dueDate,expiresAt=old?.expiresAt,dateType=dateType,annualMonthDay=annual)
         if(kind=="ADD"){
             if(old!=null)rejectUnless(MemoryEvidenceRules.sameFact(old,fact)&&MemoryEvidenceRules.overlaps(old.evidence,proof),"OPERATION_CHANGED")
+            val pending = repo.candidates(db,work.friendId).firstOrNull { candidate ->
+                candidate.valid && MemoryEvidenceRules.sameSourceContent(candidate.proposed,fact,proof) &&
+                    (candidate.targetId == null || repo.memory(db,work.friendId,candidate.targetId)?.let {
+                        !it.userDeleted && it.valid && it.version == candidate.targetVersion
+                    } == true)
+            }
+            if (pending != null) {
+                skipped(work,key,"pending_confirmation",log)
+                return skippedReceipt(pending.targetId ?: pending.proposed.id,pending.targetVersion ?: 0)
+            }
             // Dedup identity: same source message + source version + content hash.
-            else old=repo.memories(db,work.friendId).firstOrNull{it.valid&&MemoryEvidenceRules.sameSourceContent(it,fact,proof)}?.also{deduplicated=true}
+            if(old==null)old=repo.memories(db,work.friendId).firstOrNull{it.valid&&MemoryEvidenceRules.sameSourceContent(it,fact,proof)}?.also{deduplicated=true}
         }
         val actualId=old?.id?:id
         val proposed=MemoryForgetting.metadata(StoredMemory(actualId,work.friendId,category,text,life,if(op.has("core"))op.getBoolean("core") else old?.core?:false,false,false,(old?.version?:0)+1,true,expression,date,MemoryEvidenceRules.merge(old?.evidence.orEmpty(),proof),about,tags,dueExpression,dueDate,old?.expiresAt,dateType,annual),op,old)

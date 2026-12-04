@@ -1,0 +1,191 @@
+package app.lianxu.independent
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.*
+
+@Composable internal fun StickerFace(color:Color){
+    Canvas(Modifier.size(22.dp)){
+        val pen=1.8.dp.toPx()
+        drawCircle(color, size.minDimension/2-pen,style=Stroke(pen))
+        for(x in listOf(.35f,.65f))drawCircle(color,pen*.7f,androidx.compose.ui.geometry.Offset(size.width*x,size.height*.39f))
+        drawArc(color,22f,136f,false,androidx.compose.ui.geometry.Offset(size.width*.26f,size.height*.38f),androidx.compose.ui.geometry.Size(size.width*.48f,size.height*.34f),style=Stroke(pen))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun StickerGrid(store:Store,items:List<StickerEntry>,manager:Boolean,organize:Boolean,selected:Set<String>,
+    modifier:Modifier,first:()->Unit,tap:(StickerEntry)->Unit,hold:(StickerEntry)->Unit) {
+    val shape=RoundedCornerShape(12.dp);val line=Line;val accent=GreenText
+    LazyVerticalGrid(GridCells.Fixed(4),modifier.testTag(if(manager)"sticker-wall" else "sticker-tray"),
+        contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        item(key="add"){
+            Box(Modifier.aspectRatio(1f).drawBehind{drawRoundRect(line,cornerRadius=CornerRadius(12.dp.toPx()),style=Stroke(1.dp.toPx(),pathEffect=PathEffect.dashPathEffect(floatArrayOf(8f,6f))))}
+                .clip(shape).clickable(enabled=!organize,onClick=first).testTag(if(manager)"sticker-import" else "sticker-manage"),contentAlignment=Alignment.Center){
+                Column(horizontalAlignment=Alignment.CenterHorizontally){Text(if(manager)"＋" else "▦",fontSize=25.sp,color=Muted);if(!manager)Text("管理",fontSize=11.sp,color=Muted)}
+            }
+        }
+        items(items,key={it.id}){e->
+            val checked=e.id in selected
+            Box(Modifier.aspectRatio(1f).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .then(if(checked)Modifier.border(2.dp,accent,shape)else Modifier)
+                .combinedClickable(onClick={tap(e)},onLongClick={hold(e)}).testTag("sticker-"+e.id)){
+                StickerArt(store,e.hash,e.label.ifBlank{"未标注表情"},Modifier.fillMaxSize().padding(4.dp))
+                if(!organize && e.label.isBlank())Box(Modifier.align(Alignment.TopStart).padding(6.dp).size(5.dp).background(Color(0xffc2824b),CircleShape))
+                if(e.info.frames>1)Text("GIF",Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color.Black.copy(alpha=.60f),RoundedCornerShape(4.dp)).padding(horizontal=3.dp),color=Color.White,fontSize=9.sp,lineHeight=12.sp)
+                if(organize)Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp).background(if(checked)accent else Color.Black.copy(alpha=.24f),CircleShape).border(1.dp,Color.White,CircleShape),contentAlignment=Alignment.Center){if(checked)Text("✓",color=Color.White,fontSize=13.sp)}
+            }
+        }
+    }
+}
+
+@Composable internal fun StickerEditor(store:Store,e:StickerEntry,editable:Boolean,close:()->Unit,changed:()->Unit={}) {
+    var label by remember(e.id){mutableStateOf(e.label)};val scope=rememberCoroutineScope()
+    var error by remember{mutableStateOf("")};var busy by remember{mutableStateOf(false)}
+    fun finish(action:()->Unit){if(busy)return;busy=true;scope.launch{try{withContext(Dispatchers.IO){action()};changed();close()}catch(ex:Exception){error=ex.localizedMessage.orEmpty()}finally{busy=false}}}
+    Dialog(onDismissRequest=close){
+        Surface(shape=RoundedCornerShape(20.dp),color=Paper,modifier=Modifier.fillMaxWidth().testTag("sticker-editor")){
+            Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                StickerArt(store,e.hash,label.ifBlank{"未标注表情"},Modifier.align(Alignment.CenterHorizontally).size(156.dp).clip(RoundedCornerShape(18.dp)),512)
+                if(editable){
+                    OutlinedTextField(label,{label=it.take(240)},shape=RoundedCornerShape(12.dp),placeholder={Text("输入简短画面说明（留空则仅自己可发）")},modifier=Modifier.fillMaxWidth().testTag("sticker-label"),maxLines=3)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                        TextButton({finish{Stickers.remove(store,setOf(e.id))}},enabled=!busy){Text("移出表情库",color=MaterialTheme.colorScheme.error)}
+                        Button({finish{check(Stickers.update(store.writableDatabase,e,label)){"表情已更新，请重新打开"}}},enabled=!busy){Text("保存")}
+                    }
+                }else Text(e.label.ifBlank{"未补标签"},color=Muted)
+                if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+@Composable internal fun StickerPanel(vm:AppState,role:String,items:List<StickerEntry>,height:androidx.compose.ui.unit.Dp,tap:(StickerEntry)->Unit) {
+    val store=vm.processing.store
+    var preview by remember { mutableStateOf<StickerEntry?>(null) }
+    StickerGrid(store,items,false,false,emptySet(),Modifier.fillMaxWidth().height(height).background(Paper),
+        {vm.open("toolbox-stickers",role)},tap,{preview=it})
+    preview?.let{StickerEditor(store,it,false,{preview=null})}
+}
+
+@Composable internal fun StickerLibrary(vm:AppState){
+    val store=vm.processing.store;val resolver=LocalContext.current.contentResolver
+    val scope=rememberCoroutineScope();var revision by remember { mutableIntStateOf(0) }
+    var rows by remember { mutableStateOf(emptyList<StickerEntry>()) }
+    var organize by remember { mutableStateOf(false) };var selected by remember { mutableStateOf(emptySet<String>()) }
+    var editor by remember{mutableStateOf<StickerEntry?>(null)}
+    var confirm by remember{mutableStateOf<List<StickerEntry>?>(null)}
+    var options by remember{mutableStateOf(emptyList<Pair<ModelPurpose,String>>())};var purpose by remember{mutableStateOf(ModelPurpose.AUX_VISION)}
+    var count by remember{mutableIntStateOf(0)};var total by remember{mutableIntStateOf(0)}
+    var job by remember{mutableStateOf<Job?>(null)};var info by remember{mutableStateOf("")}
+    var importing by remember{mutableStateOf(false)}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    LaunchedEffect(lifecycle.value){if(!lifecycle.value.isAtLeast(Lifecycle.State.STARTED))job?.cancel()}
+    LaunchedEffect(store,revision){rows=withContext(Dispatchers.IO){Stickers.list(store.readableDatabase)}}
+    val missing=rows.filter{it.label.isBlank()}
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
+        if(uris.isNotEmpty())scope.launch{
+            importing=true;var added=0;var duplicate=0;var errors=0;var reason=""
+            try{
+                for(uri in uris){
+                    currentCoroutineContext().ensureActive()
+                    try{val ok=withContext(Dispatchers.IO){resolver.openInputStream(uri)?.use{Stickers.add(store,it)}?:error("无法读取文件")}
+                        if(ok)added++ else duplicate++}
+                    catch(e:CancellationException){throw e}catch(e:Exception){errors++;reason=e.localizedMessage.orEmpty()}
+                }
+                info="已添加 $added 张"+(if(duplicate>0)"，重复 $duplicate 张" else "")+(if(errors>0)"，失败 $errors 张：$reason" else "")
+            }finally{importing=false;revision++}
+        }
+    }
+    var pendingRemoval by remember { mutableStateOf<Set<String>?>(null) }
+    var batchBusy by remember { mutableStateOf(false) }
+    fun toggle(e:StickerEntry){
+        if(!batchBusy && pendingRemoval==null)selected=if(e.id in selected)selected-e.id else selected+e.id
+    }
+    fun batch(ids:Set<String>,remove:Boolean){
+        if(batchBusy || ids.isEmpty())return
+        batchBusy=true
+        scope.launch {
+            try{
+                withContext(Dispatchers.IO){if(remove)Stickers.remove(store,ids) else Stickers.move(store.writableDatabase,ids)}
+                organize=false;selected=emptySet();revision++
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){info=e.localizedMessage.orEmpty()}
+            finally{batchBusy=false}
+        }
+    }
+    pendingRemoval?.let { ids ->
+        AlertDialog(onDismissRequest={pendingRemoval=null},containerColor=Paper,
+            title={Text("移出所选的 ${ids.size} 张表情？")},text={Text("历史聊天中已发送的表情会完整保留。")},
+            dismissButton={TextButton({pendingRemoval=null}){Text("先留着")}},
+            confirmButton={TextButton({if(pendingRemoval===ids){pendingRemoval=null;batch(ids,true)}}){Text("移出收藏",color=MaterialTheme.colorScheme.error)}})
+    }
+    Column(Modifier.fillMaxSize().background(Paper)){
+        Row(Modifier.fillMaxWidth().background(Chrome).heightIn(min=56.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+            IconButton({vm.back()},Modifier.testTag("back").semantics{contentDescription="返回"}){ControlIcon("back",Ink)}
+            Text("添加的表情",style=MaterialTheme.typography.titleMedium)
+            Text(rows.size.toString(),Modifier.padding(start=8.dp),color=Muted,style=MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.weight(1f))
+            TextButton({organize=!organize;selected=emptySet()},enabled=job==null&&!importing&&!batchBusy){Text(if(organize)"完成" else "整理",color=GreenText)}
+        }
+        if(!organize && (missing.isNotEmpty()||job!=null)){
+            Column(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,top=10.dp).background(Chrome,RoundedCornerShape(12.dp)).border(.5.dp,Line,RoundedCornerShape(12.dp)).padding(horizontal=10.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                    Text(if(job!=null)"已完成 $count / $total" else "${missing.size} 张未补标签",color=Muted,fontSize=13.sp)
+                    if(job!=null)TextButton({job?.cancel()}){Text("停止")}else TextButton({
+                        scope.launch{options=listOf(ModelPurpose.AUX_VISION,ModelPurpose.CHAT).mapNotNull{p->vm.modelAccess.credential(p)?.config?.takeUnless{it.stickerTextOnly}?.let{p to it.name}}
+                            purpose=options.firstOrNull()?.first?:ModelPurpose.AUX_VISION;confirm=missing}
+                    }){Text("一键补全")}
+                }
+                if(job!=null)LinearProgressIndicator(progress={count.toFloat()/total.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
+            }
+        }
+        if(importing || info.isNotBlank())Text(if(importing)"正在导入…" else info,Modifier.padding(horizontal=16.dp),color=Muted,fontSize=12.sp)
+        StickerGrid(store,rows,true,organize,selected,Modifier.fillMaxWidth().weight(1f),
+            {if(!importing)picker.launch(arrayOf("image/*"))},{if(organize)toggle(it)else editor=it},{if(organize)toggle(it)else editor=it})
+        if(organize)Row(Modifier.fillMaxWidth().background(Chrome).padding(horizontal=12.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceBetween){
+            TextButton({batch(selected,false)},enabled=selected.isNotEmpty()&&!batchBusy){Text("移到最前")}
+            TextButton({if(!batchBusy && pendingRemoval==null)pendingRemoval=selected.toSet()},enabled=selected.isNotEmpty()&&!batchBusy){Text("删除",color=if(selected.isEmpty())Muted else MaterialTheme.colorScheme.error)}
+        }
+    }
+    editor?.let{StickerEditor(store,it,true,{editor=null},{revision++})}
+    confirm?.let{targets->
+        AlertDialog(onDismissRequest={confirm=null},title={Text("补全标签")},text={Column{
+            Text("用所选视觉模型为 ${targets.size} 张缺标签表情自动生成简短说明？")
+            if(options.isEmpty())Text("请先配置可看图的聊天模型或辅助视觉模型",color=Muted)
+            options.forEach{(p,name)->Row(Modifier.fillMaxWidth().clickable{purpose=p},verticalAlignment=Alignment.CenterVertically){
+                RadioButton(p==purpose,{purpose=p});Text(p.title+" · "+name)
+            }}
+        }},dismissButton={TextButton({confirm=null}){Text("取消")}},confirmButton={TextButton({
+            confirm=null;total=targets.size;count=0;info=""
+            job=scope.launch{try{val failed=fillStickerLabels(store,vm.modelAccess,vm.stickerClient,purpose,targets){done,_->count=done;revision++}
+                if(failed>0)info="有 $failed 张未能生成说明，可重试或手动填写"}
+                catch(e:CancellationException){throw e}catch(e:Exception){info=e.localizedMessage.orEmpty()}finally{job=null;revision++}}
+        },enabled=options.isNotEmpty()){Text("开始补全")}})
+    }
+}

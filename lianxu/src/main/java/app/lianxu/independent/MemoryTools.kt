@@ -12,7 +12,7 @@ import java.time.Instant
 
 /** Adapts our optional recall tools and FusedMemoryWriter to Lianxu's source/version transactions. */
 internal class MemoryTools(private val repo:ProcessingRepository,private val turn:ChatTurn,private val input:String,
-    private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val controlTool:(suspend(JSONObject)->Map<String,Any>)?=null,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val freshControlContext:(suspend()->Pair<TextChatRequest,ProcessingRepository.References>)?=null,private val recordNeedsExperience:Boolean=false,private val contactTool:(suspend(String)->Map<String,Any>)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val active:()->Boolean) {
+    private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val controlTool:(suspend(JSONObject)->Map<String,Any>)?=null,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val freshControlContext:(suspend()->Pair<TextChatRequest,ProcessingRepository.References>)?=null,private val recordNeedsExperience:Boolean=false,private val contactTool:(suspend(String)->Map<String,Any>)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val stickerOffer:StickerCandidates?=null,private val active:()->Boolean) {
     private var contactAttempts=0
     private var controlAttempts=0
     private var recordAttempts=0
@@ -92,7 +92,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         override suspend fun searchHistory(sessionId:String,terms:List<String>,limit:Int)=repo.read{db->recallReadSnapshot(db){
             val versions=db.rawQuery("SELECT m.id,COALESCE(s.revision,1) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id WHERE m.friend_id=?",arrayOf(sessionId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getInt(1))}}
             repo.sources(db,sessionId).flatMap{it.messages}
-                .filter{m->terms.any{it in m.text.lowercase()}}.sortedWith(compareByDescending<Message>{m->terms.sumOf{if(it in m.text.lowercase())it.length.coerceAtMost(8) else 0}}.thenByDescending{it.created})
+                .filter{m->terms.any{it in m.searchText.lowercase()}}.sortedWith(compareByDescending<Message>{m->terms.sumOf{if(it in m.searchText.lowercase())it.length.coerceAtMost(8) else 0}}.thenByDescending{it.created})
                 .take(limit).map{m->history(m).copy(displayVersion=versions[m.id])}
         }}
         override suspend fun readHistory(sessionId:String,anchorMessageId:String,before:Int,after:Int):List<AgentHistoryMessage>{
@@ -100,7 +100,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if(index<0)return emptyList();return rows.subList((index-before).coerceAtLeast(0),(index+after+1).coerceAtMost(rows.size)).map(::history)
         }
     }
-    private fun history(m:Message)=AgentHistoryMessage(m.id.toString(),if(m.mine)"user" else "assistant",m.text,Instant.ofEpochMilli(m.created).toString())
+    private fun history(m:Message)=AgentHistoryMessage(m.id.toString(),if(m.mine)"user" else "assistant",m.searchText,Instant.ofEpochMilli(m.created).toString())
     private val recall=AgentRecallToolHandler(turn.friendId,reader,true)
     private fun register(id:String,version:Int,candidate:String?=null):String {
         targets.entries.firstOrNull{it.value==Target(id,version,candidate)}?.let{return it.key}
@@ -128,7 +128,11 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     var spokenReply: RequestedVoiceReply? = null
         private set
 
-    private fun definitions(target:VoiceTarget?=voiceEligibility().target)=(if(target!=null)listOf(ChatVoiceDelivery.definition)else emptyList())+(if(contactScheduling&&contactTool!=null)listOf(ImmediateContact.definition(turn.userMessageId,contactTime,contactZone))else emptyList())+(if(controlTool!=null)listOf(JointControl.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(rules.proactiveRecall)buildAgentRecallToolDefinitions(true) else emptyList())+(if(rules.immediateWrite&&allowWrite&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
+    var selectedSticker:StickerSnapshot?=null
+        private set
+    private val stickerDefinition=stickerOffer?.let(SendSticker::definition)
+
+    private fun definitions(target:VoiceTarget?=voiceEligibility().target)=listOfNotNull(stickerDefinition)+(if(target!=null)listOf(ChatVoiceDelivery.definition)else emptyList())+(if(contactScheduling&&contactTool!=null)listOf(ImmediateContact.definition(turn.userMessageId,contactTime,contactZone))else emptyList())+(if(controlTool!=null)listOf(JointControl.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(rules.proactiveRecall)buildAgentRecallToolDefinitions(true) else emptyList())+(if(rules.immediateWrite&&allowWrite&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
     internal fun reservedTokens():Int {val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList());return if(offered.isEmpty())0 else ConservativeTokens.tokens(gson.toJson(offered))+(if(rules.proactiveRecall)ConservativeTokens.tokens(CompanionRecallBudget.QUERY_RULES) else 0)+768}
     /** Read-only planning, before any model/tool execution. Same messages and cost as the first send. */
     internal suspend fun initialCapacityFailure(config:ModelConfig,request:TextChatRequest):ChatFailure? {
@@ -139,7 +143,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
         val outgoing=CompanionPrompt.forSend(request.copy(messages=initialMessages),offered)
         return if(requestCost(outgoing,offered)>=config.contextTokens)ChatFailure.CONTEXT_CAPACITY else null
     }
-    private fun noTools(eligibility:VoiceEligibility=voiceEligibility())=eligibility.target==null&&controlTool==null&&contactTool==null&&recordTool==null&&!relationEnabled&&!rules.proactiveRecall&&!(rules.immediateWrite&&allowWrite&&writeSourceAllowed)
+    private fun noTools(eligibility:VoiceEligibility=voiceEligibility())=stickerDefinition==null&&eligibility.target==null&&controlTool==null&&contactTool==null&&recordTool==null&&!relationEnabled&&!rules.proactiveRecall&&!(rules.immediateWrite&&allowWrite&&writeSourceAllowed)
     private fun messageMaps(messages:List<WireMessage>)=messages.map{m->buildMap<String,Any>{
         put("role",m.role);put("content",m.content)
         if(m.name.isNotEmpty())put("name",m.name)
@@ -186,7 +190,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             withContext(Diagnostics.linkedContext(mapOf("turn" to turn.id, "attempt" to turn.attempt, "request_role" to "ordinary_chat", "request_number" to ++requestNumber))) {
             val target = eligibility.target
             val voice = trace(target)
-            val provided = value.tools.any { toolNameOf(it) == "send_short_voice" }
+            val provided = value.tools.any { toolNameOf(it) == OrderedChatReply.TOOL_NAME }
             onResponseStart?.invoke()
             voice.offer(provided, eligibility.reason, fallback)
             val result=if(onEvent==null)client.complete(config,key,value)else client.streamEvents(config,key,value,onEvent)
@@ -240,11 +244,24 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             if(result !is TextChatResult.Success)return result
             // Thinking is kept across tool rounds: the saved display must match what the user watched.
             if(result.toolCalls.isEmpty())return result.copy(displayReasoning=displayReasoning)
+            if(result.toolCalls.any { it.name==SendSticker.NAME }) {
+                val call=result.toolCalls.singleOrNull()
+                val selection=if(call!=null && stickerOffer!=null && offered.any { toolNameOf(it)==SendSticker.NAME })
+                    SendSticker.parse(call.arguments,stickerOffer){Stickers.resolve(repo.store,turn,it)} else null
+                if(selection==null) {
+                    if(result.text.isNotBlank()) return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
+                    val plain=withoutTools(eligibility)
+                    return if(plain is TextChatResult.Success) plain.copy(displayReasoning=displayReasoning+plain.displayReasoning) else plain
+                }
+                selectedSticker=selection.snapshot
+                orderedParts=selection.parts
+                return result.copy(text=OrderedChatReply.body(selection.parts),toolCalls=emptyList(),displayReasoning=displayReasoning)
+            }
             if(result.toolCalls.size>8||result.toolCalls.any{c->c.name !in offered.map(::toolNameOf)}) {
-                if(result.toolCalls.any{it.name=="send_short_voice"} && offered.any{toolNameOf(it)=="send_short_voice"}) trace(offeredVoice).rejected(offeredVoice,VoiceReason.INVALID_CALL)
+                if(result.toolCalls.any{it.name==OrderedChatReply.TOOL_NAME} && offered.any{toolNameOf(it)==OrderedChatReply.TOOL_NAME}) trace(offeredVoice).rejected(offeredVoice,VoiceReason.INVALID_CALL)
                 return TextChatResult.Failure(ChatFailure.TOOLS_UNAVAILABLE)
             }
-            if(result.toolCalls.any{it.name=="send_short_voice"})
+            if(result.toolCalls.any{it.name==OrderedChatReply.TOOL_NAME})
                 return finishVoiceTool(result,displayReasoning,offeredVoice,{voiceEligibility().target},trace(offeredVoice), onParts={ orderedParts=it }){spokenReply=it}
             // Display metadata only: even two responses at the same thinking offset stay separate.
             val recallDisplayGroup=java.util.UUID.randomUUID().toString()
@@ -439,10 +456,10 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
 internal fun voiceRejection(result: TextChatResult, request: TextChatRequest): VoiceReason? {
     val sawVoice = when (result) {
         is TextChatResult.Failure -> result.rejectedVoiceCall
-        is TextChatResult.Success -> result.toolCalls.any { it.name == "send_short_voice" }
+        is TextChatResult.Success -> result.toolCalls.any { it.name == OrderedChatReply.TOOL_NAME }
     }
     if (!sawVoice) return null
-    if (request.tools.none { toolNameOf(it) == "send_short_voice" }) return VoiceReason.NOT_OFFERED
+    if (request.tools.none { toolNameOf(it) == OrderedChatReply.TOOL_NAME }) return VoiceReason.NOT_OFFERED
     if (result !is TextChatResult.Failure) return null
     return when (result.reason) {
         ChatFailure.TOOLS_UNAVAILABLE, ChatFailure.FORMAT, ChatFailure.REPLY_TEXT_INVALID -> VoiceReason.INVALID_CALL
@@ -452,7 +469,7 @@ internal fun voiceRejection(result: TextChatResult, request: TextChatRequest): V
 
 internal fun finishVoiceTool(result:TextChatResult.Success,displayReasoning:String,offeredVoice:VoiceTarget?,
     voiceTarget:(()->VoiceTarget?)?,trace:VoiceTrace,onParts:(List<ReplyPart>)->Unit={},accept:(RequestedVoiceReply)->Unit):TextChatResult {
-    val speech=result.toolCalls.singleOrNull()?.takeIf{it.name=="send_short_voice"}
+    val speech=result.toolCalls.singleOrNull()?.takeIf{it.name==OrderedChatReply.TOOL_NAME}
     val parts=speech?.let { OrderedChatReply.parse(it.arguments) }
     if(parts==null) {
         trace.rejected(offeredVoice,VoiceReason.INVALID_CALL)

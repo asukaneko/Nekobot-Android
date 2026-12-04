@@ -152,7 +152,7 @@ class BreezeVoiceEntryTest {
             ui.runOnIdle{vm.open("home");vm.tab=2}
             ui.onNodeWithTag("settings-toolbox").performClick()
             ui.onNodeWithTag("tool-card-voice").assertDoesNotExist()
-            assertEquals(listOf("video","contact","memory","image"),
+            assertEquals(listOf("video","contact","memory","image","stickers"),
                 ToolboxPreferences.order("""["video","voice","contact","memory","image"]"""))
             ui.onNodeWithTag("back").performClick()
             ui.onNodeWithTag("settings-models").performClick()

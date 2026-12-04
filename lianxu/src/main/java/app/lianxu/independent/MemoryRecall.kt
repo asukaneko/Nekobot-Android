@@ -74,11 +74,13 @@ internal object MemoryRecall {
         .sortedWith(compareByDescending<Pair<StoredMemory,Double>>{it.second}.thenBy{it.first.id})
         .take(RELATION_CANDIDATE_LIMIT).map{it.first}
     fun relationCandidates(query:String,existing:List<StoredMemory>)=relationCandidates(ranked(query,existing))
-    fun summaryContext(query:String,existing:List<StoredMemory>):List<StoredMemory>{
+    fun summaryContext(query:String,existing:List<StoredMemory>,targets:Set<SourceRef> = emptySet()):List<StoredMemory>{
         val scored=ranked(query,existing)
         val remaining=scored.sortedWith(compareByDescending<Pair<StoredMemory,Double>>{it.first.manual||it.first.locked}
             .thenByDescending{it.first.core}.thenByDescending{it.second}.thenBy{it.first.id})
-        return (relationCandidates(scored)+remaining.map{it.first}).distinctBy{it.id}.take(SUMMARY_CONTEXT_LIMIT)
+        val ranked = (relationCandidates(scored) + remaining.map { it.first }).distinctBy { it.id }
+        val (fromBatch, others) = ranked.partition { row -> row.evidence.any { it.source in targets } }
+        return (fromBatch + others).take(SUMMARY_CONTEXT_LIMIT)
     }
 
     /** Callers supply only verified current rows. Score every direct candidate before selecting. */

@@ -2,6 +2,7 @@ package app.lianxu.independent
 
 import android.content.Context
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -163,6 +164,21 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var persistedVersion by draftState.persistedVersion
     var submittedAt by draftState.submittedAt
     var lastSeen by rememberSaveable(friend.id){mutableStateOf<Long?>(null)}
+    var tray by rememberSaveable(friend.id){mutableStateOf(false)}
+    var followPanelResize by remember(friend.id){ mutableStateOf<Boolean?>(null) }
+    var keyboardHandoff by remember(friend.id){ mutableStateOf(false) }
+    fun setTray(open:Boolean, toKeyboard:Boolean=false) {
+        followPanelResize = !list.canScrollForward && !list.isScrollInProgress
+        keyboardHandoff = toKeyboard
+        tray = open
+    }
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect {
+            if(it is androidx.compose.foundation.interaction.DragInteraction.Start) followPanelResize=false
+        }
+    }
+    var blankSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
+    var editSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
     var selectedImage by draftState.image
     var importingImage by draftState.importing
     var imageError by remember(friend.id){mutableStateOf("")}
@@ -232,7 +248,24 @@ private suspend fun LazyListState.showEndOf(index:Int){
         if(VideoPolicy.isVideo(mime)){focusManager.clearFocus();keyboardController?.hide()}
         viewedImage=ChatMediaPreview(source,mime)
     }
-    val imeVisible=WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)>0
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val imeBottom=WindowInsets.ime.getBottom(density)
+    val imeVisible=imeBottom>0
+    val keyboardHeight=with(density){ (imeBottom-WindowInsets.navigationBars.getBottom(this)).coerceAtLeast(0).toDp() }
+    // The parent already reserves the IME inset. Fill only the remaining panel space.
+    val panelHeight=(230.dp-keyboardHeight).coerceAtLeast(0.dp)
+    LaunchedEffect(keyboardHandoff,imeBottom) {
+        if(keyboardHandoff) {
+            // A hardware keyboard can leave the inset at zero.
+            kotlinx.coroutines.delay(if(imeVisible) 90L else 450L)
+            keyboardHandoff=false
+        }
+    }
+    androidx.activity.compose.BackHandler(tray && menu==null && viewedImage==null && memoryBatch==null && editSticker==null) { setTray(false) }
+    var stickerRows by remember(vm.processing.store){ mutableStateOf<List<StickerEntry>?>(null) }
+    LaunchedEffect(tray,stickerRows==null) {
+        if(tray && stickerRows==null) stickerRows=withContext(Dispatchers.IO){Stickers.list(vm.processing.store.readableDatabase)}
+    }
     var keyboardWasVisible by remember(friend.id){mutableStateOf(false)}
     LaunchedEffect(imeVisible,selectedImage){
         if(imeVisible)keyboardWasVisible=true
@@ -298,8 +331,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
             val historyHeight=maxHeight
             // The keyboard can finish opening after the turn state changes. Lazy items outside the shrunken viewport are disposed,
             // so the list itself keeps the latest unfinished turn's status and retry/cancel control at the bottom edge.
-            LaunchedEffect(historyHeight,openTurn?.id,openTurn?.state,openTurn?.attempt,timeline.size){
+            LaunchedEffect(openTurn?.id,openTurn?.state,openTurn?.attempt,timeline.size){
                 if(jump==null&&openTurn!=null&&timeline.isNotEmpty()){withFrameNanos{};list.showEndOf(timeline.lastIndex)}
+            }
+            LaunchedEffect(historyHeight) {
+                if(timeline.isNotEmpty() && (followPanelResize ?: (jump==null && openTurn!=null))) {
+                    withFrameNanos { }
+                    if(followPanelResize!=false) list.showEndOf(timeline.lastIndex)
+                }
             }
             LaunchedEffect(preview?.text?.length,preview?.phase,preview?.tools){
                 if(preview!=null&&!list.isScrollInProgress&&list.layoutInfo.visibleItemsInfo.lastOrNull()?.index==timeline.lastIndex){
@@ -316,9 +355,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     is ChatRow.Date->{val date=LocalDate.ofEpochDay(row.day);Text(if(date==LocalDate.now())"今天" else date.format(DateTimeFormatter.ofPattern("M月d日")),Modifier.fillMaxWidth().padding(bottom=8.dp),style=MaterialTheme.typography.labelSmall,color=Muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center)}
                     is ChatRow.Pill->MemorySummaryPill(row.value){memoryBatch=row.value.batchId}
                     is ChatRow.Group->{val group=row.value
+                        val roleSticker=!group.mine && group.messages.singleOrNull()?.sticker!=null
                         Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=if(group.mine)Arrangement.End else Arrangement.Start,verticalAlignment=Alignment.Top){
-                            if(!group.mine){Avatar(friend,32);Spacer(Modifier.width(8.dp))}
+                            if(!group.mine && !roleSticker){Avatar(friend,32);Spacer(Modifier.width(8.dp))}
                             Column(if(group.mine)Modifier.widthIn(max=width)else Modifier,horizontalAlignment=if(group.mine)Alignment.End else Alignment.Start,verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 group.messages.forEach{message->
                                     key(message.id) { CompositionLocalProvider(LocalBubbleMessage provides message) {
@@ -349,14 +389,15 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     val voiceTurn=if(message.mine)null else byAssistant[message.id]
                                     val voiceId=voiceTurn?.let{ChatVoiceDelivery.key(friend.id,it.id,it.attempt,message.text)}
                                     val voiceFile=remember(voiceId,voiceRevision,context,voiceFileFor){voiceId?.let{voiceFileFor(context,it)}?.takeIf{it.isFile}}
-                                    val ordered=remember(voiceTurn?.replyLayout,message.text){ OrderedChatReply.decode(message.text,voiceTurn?.replyLayout) }
+                                    val ordered=remember(voiceTurn?.replyLayout,message){ if(voiceTurn!=null) OrderedChatReply.forMessage(message,voiceTurn.replyLayout) else null }
+                                    val userSticker=message.mine && message.sticker!=null
                                     val replyQuote=if(message.mine) byUser[message.id]?.replyQuote else null
                                     val reveal=remember(message.id) { BringIntoViewRequester() }
                                     LaunchedEffect(quoteHighlight) { if(message.id==quoteHighlight) reveal.bringIntoView() }
                                     val quoteFocus=Modifier.bringIntoViewRequester(reveal).then(if(message.id==quoteHighlight) Modifier.background(colors.primary.copy(alpha=.18f),shape) else Modifier)
                                     if(ordered!=null && voiceTurn!=null) {
-                                        Column(Modifier.widthIn(max=width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);bounds=Rect(p,it.size.toSize())}.testTag("message-${message.id}"),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                                            OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,speech,
+                                        Column(Modifier.widthIn(max=if(roleSticker) width+40.dp else width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);bounds=Rect(p,it.size.toSize())}.testTag("message-${message.id}"),verticalArrangement=Arrangement.spacedBy(if(roleSticker) 12.dp else 5.dp)){
+                                            OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,speech,vm.processing.store,friend,message.sticker,
                                                 shape,colors.primary.copy(alpha=if(message.id==quoteHighlight) .22f else if(message.id in highlightIds)highlightAlpha else 0f),
                                                 {}, motion={ index -> Modifier.bubbleEntrance(message.id,index) { entrance.saved(message,"${voiceTurn.id}-${voiceTurn.attempt}",index) } }) { rect -> vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !rect.isEmpty && rect.overlaps(viewport) }
                                         }
@@ -368,11 +409,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                         Modifier.widthIn(max = width).then(quoteFocus)
                                             .onGloballyPositioned { bounds = Rect(it.localToWindow(Offset.Zero), it.size.toSize()) }
                                             .testTag("message-${message.id}")
-                                            .semantics(mergeDescendants = true) { text = androidx.compose.ui.text.AnnotatedString(message.text) }
+                                            .semantics(mergeDescendants = true) { text = androidx.compose.ui.text.AnnotatedString(message.searchText) }
                                             .then(if (replyQuote == null) Modifier else Modifier.clip(shape).background(ChatUserBubble)
                                                 .background(colors.primary.copy(alpha = if (message.id == quoteHighlight) .22f else if (message.id in highlightIds) highlightAlpha else 0f))
                                                 .padding(horizontal = 12.dp, vertical = 10.dp)),
-                                        verticalArrangement = Arrangement.spacedBy(if (replyQuote != null) 6.dp else 5.dp)
+                                        horizontalAlignment = if(userSticker) Alignment.End else Alignment.Start,
+                                        verticalArrangement = Arrangement.spacedBy(if(userSticker) 12.dp else if (replyQuote != null) 6.dp else 5.dp)
                                     ) {
                                         if(voiceTurn!=null && ChatVoiceDiagnostics.known(voiceTurn))
                                             ObserveVoiceRow(voiceTurn,VoiceStatus.TEXT_RENDERED,null){vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !bounds.isEmpty && bounds.overlaps(viewport)}
@@ -393,6 +435,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 }
                                             }
                                         }
+                                        message.sticker?.let{st->StickerArt(vm.processing.store,st.hash,st.summary,Modifier.size(116.dp).clip(RoundedCornerShape(12.dp)).bubbleActions(st.summary,"sticker").testTag("sticker-message-"+message.id),360)}
                                         message.image?.let{ref->MessagePicture(vm,ref){data->openMedia(data,ref.mime)}}
                                         val segments=if(message.text.isBlank())emptyList()else ChatBubbleSegments.forMessage(message.text,message.mine)
                                         segments.forEachIndexed{index,segment->
@@ -411,7 +454,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     if(!message.mine)CompanionReadMarker(vm,message,bounds,viewport,viewedImage==null&&menu==null,message.id==latestRoleMessageId)
                                     } }
                                 }
-                                if(row.showTime)Text(time.format(Date(group.messages.last().created)),Modifier.padding(horizontal=4.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
+                                if(row.showTime)Text(time.format(Date(group.messages.last().created)),Modifier.padding(start=if(roleSticker) 44.dp else 4.dp,end=4.dp),style=MaterialTheme.typography.labelSmall,color=Muted)
                             }
                             if(group.mine){Spacer(Modifier.width(8.dp));SelfAvatar(vm.userAvatar,32,"self-avatar-${group.messages.first().id}")}
                         }
@@ -443,6 +486,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 draftState.quote.value=null; draftVersion++
             } }
         }
+        editSticker?.let{StickerEditor(vm.processing.store,it,true,{editSticker=null},{blankSticker=null;stickerRows=null})}
+        blankSticker?.let{entry->Row(verticalAlignment=Alignment.CenterVertically){Text("这张未补标签，纯文字模式下看不到画面",Modifier.weight(1f).padding(start=12.dp),style=MaterialTheme.typography.bodySmall,color=Muted);TextButton({editSticker=entry}){Text("补标签")}}}
+        val lastStickerTurn=vm.turns.lastOrNull{it.friendId==friend.id}
+        if(!vm.chatSending && lastStickerTurn?.state==TurnState.FAILED && messages.lastOrNull{it.id==lastStickerTurn.userMessageId}?.sticker?.let{it.label.isNotBlank()&&!it.textOnly}==true){
+            TextButton({vm.retryStickerLabel(lastStickerTurn)}, enabled=!guard.sendBlocked){Text("改用标签发送")}
+        }
         selectedImage?.let{image->PendingPicture(image,focused,{inputFocus.requestFocus()},{openMedia(image.source,image.mime)},{selectedImage?.close();selectedImage=null;draftVersion++})}
         if(importingImage)Text("正在读取图片或视频…",Modifier.padding(horizontal=56.dp),style=MaterialTheme.typography.bodySmall,color=Muted)
         if(imageError.isNotBlank())Text(imageError,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
@@ -451,10 +500,15 @@ private suspend fun LazyListState.showEndOf(index:Int){
             HorizontalDivider(color=ChatInputBorder,thickness=.5.dp)
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 IconButton(onClick={vm.imagePickerRole=friend.id;picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!importingImage,modifier=Modifier.size(UiSpace.action).testTag("chat-attach").semantics{contentDescription="选择图片或视频"}){ControlIcon("plus")}
+                IconButton({setTray(!tray);if(tray){focusManager.clearFocus();keyboardController?.hide()}},modifier=Modifier.size(UiSpace.action).testTag("chat-stickers").semantics{contentDescription="表情包"}){StickerFace(if(tray)GreenText else Muted)}
                 val shape=RoundedCornerShape(28.dp)
                 val interaction=remember{MutableInteractionSource()}
                 val fieldColors=TextFieldDefaults.colors(focusedContainerColor=Paper,unfocusedContainerColor=Paper,disabledContainerColor=Paper,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,cursorColor=ChatSendButton)
-                BasicTextField(draft,{draft=it.take(2000);draftVersion++},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus}.border(if(focused)1.dp else .5.dp,ChatInputBorder,shape).testTag("message-input"),
+                BasicTextField(draft,{draft=it.take(2000);draftVersion++},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus
+                    if(focused) {
+                        if(tray) setTray(false,toKeyboard=true)
+                        else followPanelResize=!list.canScrollForward && !list.isScrollInProgress
+                    }}.border(if(focused)1.dp else .5.dp,ChatInputBorder,shape).testTag("message-input"),
                     textStyle=MaterialTheme.typography.bodyLarge.copy(color=colors.onSurface),maxLines=4,interactionSource=interaction,cursorBrush=SolidColor(ChatSendButton),
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Send),keyboardActions=KeyboardActions(onSend={send()}),decorationBox={inner->
                         TextFieldDefaults.DecorationBox(draft,inner,true,false,VisualTransformation.None,interaction,
@@ -493,6 +547,18 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 }
             }
         }}
+        if(tray)StickerPanel(vm,friend.id,stickerRows.orEmpty(),panelHeight){entry->
+            if(!guard.sendBlocked && vm.chatInputAvailable){
+                if(vm.sendSticker(StickerSnapshot(entry.hash,entry.label,entry.origin))){
+                    setTray(false)
+                    blankSticker=null
+                    if(entry.label.isBlank())imageScope.launch {
+                        val labelsOnly=withContext(Dispatchers.IO){ChatImages.enabled(vm.processing.store.readableDatabase)} || vm.modelAccess.credential(ModelPurpose.CHAT)?.config?.stickerTextOnly==true
+                        if(labelsOnly)blankSticker=entry
+                    }
+                }
+            }
+        } else if(keyboardHandoff) Spacer(Modifier.height(panelHeight))
     }
     }
     val canResend=menu?.let{item->

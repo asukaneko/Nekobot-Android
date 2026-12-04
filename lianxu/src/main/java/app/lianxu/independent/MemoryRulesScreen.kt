@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -179,11 +180,18 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
 }
 @Composable private fun CountEditor(field:CountField,r:MemoryRules,busy:Boolean,failure:String,save:(MemoryRules)->Unit){
     var raw by rememberSaveable(field){mutableStateOf(field.value(r).toString())}
+    var direction by remember { mutableIntStateOf(0) }
+    var focused by remember { mutableStateOf(false) }
     val n=raw.toIntOrNull()
-    val limit=if(field==CountField.Summary)r.recentRounds else Int.MAX_VALUE
+    val limit=when(field){
+        CountField.Summary -> r.recentRounds
+        CountField.Related, CountField.Review -> MemoryRules.EDITABLE_COUNT.last
+        CountField.Recent -> Int.MAX_VALUE
+    }
     val error=when{
         n==null || n<=0 || raw.any{it !in '0'..'9'}->"请输入可保存的正整数"
-        n>limit->"不能超过近期保留的 ${r.recentRounds} 轮"
+        n>limit && field!=CountField.Summary && n!=field.value(r)->"请输入 1 到 $limit 之间的正整数"
+        field==CountField.Summary && n>limit->"不能超过近期保留的 ${r.recentRounds} 轮"
         else->""
     }
     val c=MaterialTheme.colorScheme
@@ -194,24 +202,24 @@ private enum class CountField(val key:String,val title:String,val unit:String,va
                 Box(contentAlignment=Alignment.Center){Text(label,color=Ink,fontSize=20.sp)}
             }
         }
-        step("−","rules-minus",!busy && base>1){raw=(base-1).coerceIn(1,limit).toString()}
-        BasicTextField(raw,{raw=it},Modifier.weight(1f).testTag("rules-value").semantics{contentDescription=field.title},enabled=!busy,singleLine=true,
+        step("−","rules-minus",!busy && base>1){direction=-1;raw=(base-1).coerceIn(1,limit).toString()}
+        BasicTextField(raw,{direction=0;raw=it},Modifier.onFocusChanged{focused=it.isFocused}.weight(1f).testTag("rules-value").semantics{contentDescription=field.title},enabled=!busy,singleLine=true,
             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
             textStyle=MaterialTheme.typography.titleLarge.copy(color=Ink,textAlign=TextAlign.Center,fontWeight=FontWeight.SemiBold),
             cursorBrush=SolidColor(c.primary),decorationBox={input->
                 Row(Modifier.fillMaxWidth().heightIn(min=48.dp).border(1.dp,if(error.isEmpty())Line else c.error,RoundedCornerShape(14.dp)).padding(horizontal=6.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
-                    Box(Modifier.widthIn(min=28.dp,max=135.dp).width(IntrinsicSize.Min)){input()}
+                    Box(Modifier.widthIn(min=28.dp,max=135.dp).width(IntrinsicSize.Min)){LianxuOdometerValue(raw,direction,focused,input)}
                     Spacer(Modifier.width(4.dp))
                     Text(field.unit,color=Muted,fontSize=13.sp)
                 }
             })
-        step("+","rules-plus",!busy && base<limit){raw=(base.toLong()+1).coerceIn(1,limit.toLong()).toString()}
+        step("+","rules-plus",!busy && base<limit){direction=1;raw=(base.toLong()+1).coerceIn(1,limit.toLong()).toString()}
     }
     val hint=when{error.isNotEmpty()->error;failure.isNotEmpty()->failure;field==CountField.Recent && n!=null && n<r.summaryRounds->"保存后，每批总结也会调为 $n 轮";else->""}
     if(hint.isNotEmpty())Text(hint,Modifier.testTag("rules-hint"),color=if(error.isNotEmpty()||failure.isNotEmpty())c.error else Muted,fontSize=13.sp)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-        field.quick.filter{it<=limit}.forEach{v->RuleChip("$v ${field.unit}",n==v,!busy,Modifier.weight(1f).testTag("rules-quick-$v")){raw=v.toString()}}
+        field.quick.filter{it<=limit}.forEach{v->RuleChip("$v ${field.unit}",n==v,!busy,Modifier.weight(1f).testTag("rules-quick-$v")){direction=0;raw=v.toString()}}
     }
     RuleButton("保存",!busy && error.isEmpty(),Modifier.testTag("rules-save")){save(field.apply(r,requireNotNull(n)))}
 }

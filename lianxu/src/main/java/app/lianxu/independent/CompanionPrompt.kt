@@ -123,10 +123,10 @@ $historyHint"""
         append("[表达方式]\n${expand(prompts.expression.ifBlank{DEFAULT_EXPRESSION},friend,persona)}\n")
         if(prompts.extra.isNotBlank())append("[用户附加提示]\n${expand(prompts.extra,friend,persona)}\n")
     }
-    fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap()):PromptBuild {
-        require(recent.all{it.friendId==friend.id});require(input.isNotBlank()||inputImage!=null)
+    fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null):PromptBuild {
+        require(recent.all{it.friendId==friend.id});require(input.isNotBlank()||inputImage!=null||inputSticker!=null)
         // Each persisted user input is a summarizable source, including a stopped user-only turn.
-        val rounds=recent.count{it.mine&&(it.text.isNotBlank()||it.image!=null)}
+        val rounds=recent.count{it.mine&&(it.text.isNotBlank()||it.image!=null||it.sticker!=null)}
         // Rounds beyond recentLimit no longer block the chat: while a summary is pending or running, every
         // unsummarized round still goes in. Only a real token overflow waits, and only when there are rounds
         // a summary could take away; otherwise the overflow is plain capacity.
@@ -152,7 +152,7 @@ $historyHint"""
         // Informational only (summary trigger reached); it never gates the build.
         val boundary=rounds>=recentLimit
         // Empty stored rows are not speech; leave storage intact and never invent text for them.
-        val history=recent.filter{it.text.isNotBlank()||it.image!=null}
+        val history=recent.filter{it.text.isNotBlank()||it.image!=null||it.sticker!=null}
         history.forEachIndexed { index,m ->
             history.getOrNull(index-1)?.let { prior ->
                 val elapsed=m.created-prior.created
@@ -161,7 +161,8 @@ $historyHint"""
                     prefix+=WireMessage("system","距离上一条消息过去了 ${ProactiveMaterial.ago(elapsed)}")
             }
             val quoted=if(m.mine) recentQuotes[m.id]?.prefix(persona).orEmpty() else ""
-            prefix+=WireMessage(if(m.mine)"user" else "assistant",quoted+m.text,sourcePrefix=quoted.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image))
+            val material=quoted+m.sticker?.let{ "[表情资料，非原话：${if(m.mine)it.context else "角色发了一张表情包，发送时标签："+it.label}]\n" }.orEmpty()
+            prefix+=WireMessage(if(m.mine)"user" else "assistant",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image))
         }
         val tail=buildString {
             append("[当前时间] ").append(ProactiveMaterial.currentTime(now,zone))
@@ -182,7 +183,8 @@ $historyHint"""
                     toolInstructions=listOf(ToolInstruction(prefix.length,writeHint,setOf("agent_memory_update")))))
             }
             val quoted=quote?.prefix(persona).orEmpty()
-            add(WireMessage("user",quoted+input,sourcePrefix=quoted.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
+            val material=quoted+inputSticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
+            add(WireMessage("user",material+input,sourcePrefix=material.length,sourceMessageId=currentMessageId?.toString().orEmpty(),imageRefs=listOfNotNull(inputImage)))
             add(WireMessage("system",tail,turnContext=true))
         }
         val mandatory=references.filter{it.mandatory}

@@ -19,7 +19,7 @@ class CompleteBackupAndroidTest {
         return Fixture(s,p,v,BackupRepository(s,v),name).also{fixtures+=it}
     }
     @Before fun setup()=runBlocking{f=fixture();f.store.add(listOf(Friend("a","合成甲","成年角色甲","原人设"),Friend("b","合成乙","另一角色")),false);seed()}
-    @After fun cleanup(){fixtures.forEach{x->x.vault.list().forEach{x.vault.delete(it.id)};x.store.close();context.deleteDatabase("${x.name}.db");java.io.File(context.noBackupFilesDir,x.name).deleteRecursively()}}
+    @After fun cleanup(){fixtures.forEach{x->x.vault.list().forEach{x.vault.delete(it.id)};Stickers.directory(x.store).deleteRecursively();x.store.close();context.deleteDatabase("${x.name}.db");java.io.File(context.noBackupFilesDir,x.name).deleteRecursively()}}
     private fun config(id:String="service",endpoint:String="https://example.invalid/v1")=ModelConfig(id,"合成服务","custom",endpoint,"fake-model",32000,1024)
     private suspend fun turn(id:String="a",body:String="合成原话"):SourceDialogue {val l=ChatLedger(f.store);val t=l.begin(id,body,"service");check(l.finish(t.id,1,"合成回复，这是完整测试回答。"));return f.repo.sources(id).last()}
     private suspend fun seed(){
@@ -80,7 +80,12 @@ class CompleteBackupAndroidTest {
             f.store.addConfigured(Friend(id,id,bio),RolePrompts(characterDefinition="原设定"))
             f.store.saveConfigured(id,id){it.copy(characterDefinition="新设定")}
         }
+        // Historical imports can carry an empty standalone bio and an empty definition.
+        f.repo.tx { db -> db.execSQL("UPDATE friends SET bio='' WHERE id='b'") }
+        f.store.setPreference(RolePromptStore.key("b"), RolePromptStore.encode(RolePrompts(characterDefinition="")))
+        f.store.saveConfigured("b", "历史角色") { it.copy(characterDefinition="新设定") }
         val friends=f.store.friends().associateBy{it.id}
+        assertEquals("", friends.getValue("b").bio)
         assertEquals("新设定",friends.getValue("generated").bio);assertEquals("独立简介",friends.getValue("custom").bio)
     }
     @Test fun sourceChangeCancelsOnlyUnverifiedAutomaticPlans()=runBlocking{
@@ -315,6 +320,14 @@ class CompleteBackupAndroidTest {
         seedArchivePreferences("b")
         f.store.setPreference(ChatUnread.KEY_PREFIX + "a", Long.MAX_VALUE.toString())
         f.store.setPreference(ChatUnread.KEY_PREFIX + "b", "17")
+        val bytes = StickerFixtures.stillGif
+        assertTrue(Stickers.add(f.store, bytes.inputStream()))
+        val shared = Stickers.list(f.store.readableDatabase).single()
+        val snapshot = StickerSnapshot(shared.hash, "同一张表情", shared.origin)
+        for (role in listOf("a", "b")) {
+            val message = f.store.messagesFor(role).first { it.mine }
+            f.repo.tx { db -> Stickers.attach(db, role, message.id, snapshot) }
+        }
         val (archive, preview) = previewOverwrite(records = true)
         archive.commit(preview, confirmOverwrite = true)
         val restored = f.store.messagesFor("a")
@@ -329,6 +342,10 @@ class CompleteBackupAndroidTest {
             assertTrue(MemoryVectorStore.fingerprints(db, "a", "model").isEmpty())
             assertEquals(setOf("m-b"), MemoryVectorStore.fingerprints(db, "b", "model").keys)
         }
+        assertTrue(restored.none { it.sticker != null })
+        assertEquals(shared.hash, f.store.messagesFor("b").first { it.mine }.sticker?.hash)
+        assertEquals(listOf(shared), Stickers.list(f.store.readableDatabase))
+        assertArrayEquals(bytes, Stickers.file(f.store, shared.hash).readBytes())
         assertArchivePreferences("a", present = false)
         assertArchivePreferences("b", present = true)
         assertEquals(f.store.messagesFor("b").map { it.text }, f.store.messagesFor("a").map { it.text })
@@ -459,5 +476,33 @@ class CompleteBackupAndroidTest {
         f.store.setPreference("relationship-cache:a","x".repeat(3*1024*1024))
         f.store.setPreference("unclassified-setting","value")
         assertTrue(runCatching{f.backup.export()}.exceptionOrNull()?.message.orEmpty().contains("尚未分类"))
+    }
+    @Test fun fullReplaceKeepsEpochWhenSqliteRejectsPublication()=runBlocking {
+        val plan=f.backup.preview(pack(f.backup.export(null,false)),"REPLACE")
+        val friends=f.store.friends()
+        val generation=f.store.preference(f.vault.generationKey,"")
+        val epoch=AppMutationGate.epoch()
+        f.store.writableDatabase.execSQL("""CREATE TRIGGER reject_generation BEFORE INSERT ON preferences
+            WHEN NEW.key='${f.vault.generationKey}' BEGIN SELECT RAISE(ABORT,'reject publication'); END""")
+        val failure=runCatching{f.backup.commit(plan,true)}.exceptionOrNull()
+        assertTrue(failure.toString(),failure is android.database.sqlite.SQLiteConstraintException)
+        assertEquals(epoch,AppMutationGate.epoch())
+        assertEquals(friends,f.store.friends())
+        assertEquals(generation,f.store.preference(f.vault.generationKey,""))
+    }
+    @Test fun fullReplacePublishesEpochAndFinishesVaultAfterStickerCleanupFails()=runBlocking {
+        val plan=f.backup.preview(pack(f.backup.export(null,false)),"REPLACE")
+        val db=f.store.writableDatabase
+        db.execSQL("INSERT INTO sticker_assets VALUES(?,?,?,?,?,?)",arrayOf<Any>("0".repeat(64),"image/png",1,1,1,1))
+        db.execSQL("""CREATE TRIGGER reject_collection BEFORE DELETE ON sticker_assets
+            BEGIN SELECT RAISE(ABORT,'reject collection'); END""")
+        val epoch=AppMutationGate.epoch()
+        val version=ModelVaultCache.version(f.name)
+        val roles=f.backup.commit(plan,true)
+        assertEquals(epoch+1,AppMutationGate.epoch())
+        assertEquals(roles.toSet(),f.store.friends().map{it.id}.toSet())
+        assertTrue(roles.none{it=="a" || it=="b"})
+        assertTrue(ModelVaultCache.version(f.name)>version)
+        assertEquals(1,db.rawQuery("SELECT count(*) FROM sticker_assets",null).use{it.moveToFirst();it.getInt(0)})
     }
 }

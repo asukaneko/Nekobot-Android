@@ -25,6 +25,11 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val id=vault.purposeId(ModelPurpose.CHAT)
         vault.list().find{it.id==id}?.let{config->val key=vault.secret(id);if(key.isBlank())null else Auth(config,key,AppMutationGate.epoch())}
     }}
+    fun sendSticker(friendId:String,sticker:StickerSnapshot):Boolean {
+        stop(friendId,"new_message")
+        launch(friendId,"",null,{},sticker=sticker)
+        return true
+    }
     fun send(friendId:String,input:String,onPersisted:()->Unit):Boolean=sendImage(friendId,input,null,onPersisted=onPersisted)
     fun sendImage(friendId:String,input:String,image:PendingChatImage?,quote:ChatReplyQuote?=null,onPersisted:()->Unit):Boolean {
         if((input.isBlank()&&image==null)||input.length>2000)return false
@@ -65,9 +70,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             }
         }
     }
-    fun retry(turn:ChatTurn,allowEmptySuperseded:Boolean=false):Boolean {
+    fun retry(turn:ChatTurn,allowEmptySuperseded:Boolean=false,useStickerLabel:Boolean=false):Boolean {
         if(turn.friendId in sending)return false
-        launch(turn.friendId,null,turn.id,{},allowEmptySuperseded=allowEmptySuperseded)
+        launch(turn.friendId,null,turn.id,{},allowEmptySuperseded=allowEmptySuperseded,
+            labelOnlyAttempt=turn.attempt.takeIf { useStickerLabel })
         return true
     }
     fun cancel(friendId:String,origin:String="caller"){
@@ -98,9 +104,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     internal val hasActiveAttempts get()=attempts.isNotEmpty()
     fun cancelAll(){leases.keys.toList().forEach{cancel(it)}}
     /** A failure while settling must never strand the per-role lock, or the role stops answering. */
-    private suspend fun releaseRole(friendId:String,turn:ChatTurn?,settled:BooleanArray,lease:ChatAttemptLease,locked:Boolean,lock:kotlinx.coroutines.sync.Mutex){
+    private suspend fun releaseRole(friendId:String,turn:ChatTurn?,settled:Settlement,lease:ChatAttemptLease,locked:Boolean,lock:kotlinx.coroutines.sync.Mutex){
         try{
-            withContext(NonCancellable){turn?.let{ledger.settleActivities(it.id,it.attempt,settled[0]||lease.wasCommitted(),settled[1],settled[2])}}
+            withContext(NonCancellable){turn?.let{ledger.settleActivities(it.id,it.attempt,settled.committed||lease.wasCommitted(),settled.recordAccepted,settled.memoryCommitted)}}
         }catch(e:Exception){
             Diagnostics.failure("chat.settle.failed",e,mapOf("character" to friendId,"turn" to turn?.id))
         }finally{
@@ -114,7 +120,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     internal suspend fun restoreReceived(){
         ledger.claimReceived().forEach{(turn,result)->launch(turn.friendId,null,null,{},recovered=turn to result)}
     }
-    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false){
+    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,labelOnlyAttempt:Int?=null){
         val imageHold=image?.retain()
         CompanionRuntime.foreground(friendId)
         val lease=ChatAttemptLease();leases[friendId]=lease;sending=sending+friendId
@@ -136,7 +142,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             val selected=withContext(Dispatchers.IO){vault.purposeId(ModelPurpose.CHAT)}
             st.turn=recovered?.first?:run{
                 companion.beginInput(friendId)
-                if(retryId==null)ledger.begin(friendId,input!!,selected,UUID.randomUUID().toString(),st.epoch,image,quote) else ledger.retry(retryId,selected,st.epoch,allowEmptySuperseded,resendArchivedText=allowEmptySuperseded)
+                if(retryId==null)ledger.begin(friendId,input!!,selected,UUID.randomUUID().toString(),st.epoch,image,quote,sticker) else ledger.retry(retryId,selected,st.epoch,allowEmptySuperseded,
+                    resendArchivedText=allowEmptySuperseded,labelOnlyAttempt=labelOnlyAttempt)
             }
             st.turn?.let{t->
                 st.initialSpoken=ledger.spoken(t.id)
@@ -260,22 +267,27 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             companion.current(store.readableDatabase,reply.companion)&&processing.referenceCurrent(turn.friendId,referencesStamp)
         if(context.stamp!=reply.contextStamp||!current())throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
         st.current=::current
-        st.settled[1]=reply.recordAccepted
+        st.settled.recordAccepted=reply.recordAccepted
         val tools=MemoryTools(processing,turn,context.input,ProcessingRepository.References(emptyList(),emptyList(),referencesStamp,reply.memory.at),active=::current)
         val activities=ledger.activities(turn.id)
         st.delivery.restoreFinal(reply.bubbles)
         if (config.streamReplies && reply.replyLayout==null) previews=previews+(turn.friendId to ChatReplyPreview(turn.id,turn.attempt,text=reply.bubbles.joinToString("\n\n"),reasoning=reply.reasoning,
             phase=ChatReplyPhase.REPLYING,tools=activities,bubbles=st.delivery.bubbles,visible=st.delivery.visible))
-        if(!displayReplies || reply.replyLayout!=null)st.delivery.acknowledge(st.delivery.bubbles.size)
-        val transcript=finalTranscript(turn.friendId,st,config.streamReplies,::current)
+        if(!displayReplies && reply.replyLayout==null)st.delivery.acknowledge(st.delivery.bubbles.size)
+        val transcript=finalTranscript(turn.friendId,st,config.streamReplies && reply.replyLayout==null,::current)
         val saved=ledger.finishWithMemory(turn.id,turn.attempt,transcript,lease,reply.contextStamp,{db->
             route.commit(db,reply.images);tools.commit(db,reply.memory);companion.finishReply(db,turn,reply.companion);OrderedChatReply.save(db,turn.id,reply.replyLayout)
-        },reply.reasoning,::current)
+        },reply.reasoning,reply.sticker,reply.replyLayout,::current)
         if(!saved)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
-        st.settled[0]=true;st.settled[2]=true
+        st.settled.committed=true;st.settled.memoryCommitted=true
         notifySavedReply(turn)
         submitVoiceParts(turn,reply,transcript)
         changed()
+    }
+    private class Settlement {
+        var committed=false
+        var recordAccepted=false
+        var memoryCommitted=false
     }
     /** What one attempt shares with its cleanup; allocated up front so the cancellation path allocates nothing new. */
     private class AttemptState {
@@ -291,7 +303,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         var locked=false
         // A staged write is only a success once this turn really commits it; the record also
         // needs its own acceptance to survive the post-control re-validation.
-        val settled=BooleanArray(3) // 0 committed, 1 record accepted, 2 memory committed
+        val settled=Settlement()
         var shownEmitted=false
         // A summary saved mid-reply would void this reply's snapshot; while this flag is set the summary's save waits.
         var gated=false
@@ -443,13 +455,14 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             }
         }
         val voiceAccount=BreezeVoiceAccount(store.applicationContext)
-        fun toolRunner()=MemoryTools(processing,current,context.input,refs,memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,controlTool=controlTool,freshControlContext={requireNotNull(freshControlContext).invoke()},contactTool=contactTool,contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,voiceEligibility={voiceAccount.eligibility(friendId)}){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
+        val stickerOffer=withContext(Dispatchers.IO){StickerCandidates.load(store,current,context)}
+        fun toolRunner()=MemoryTools(processing,current,context.input,refs,memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,controlTool=controlTool,freshControlContext={requireNotNull(freshControlContext).invoke()},contactTool=contactTool,contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)}){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
         val accountRecord=false // Mood/relationship review waits for the configured batch, never the reply.
         fun toolReserve()=toolRunner().reservedTokens()
         fun jointReserve()=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(context.recent.size+6)*8 else 0
         suspend fun build():PromptBuild {
             if(CompanionPrompt.profile(context.friend,prompts,context.persona)!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
-            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0)
+            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0)
             val prepared=if(needsPlan&&base is PromptBuild.Ready)planner.prepareReply(base,credentials.config,originalInput,interpretation,roleState,appraisalTime,rules.proactiveRecall,emptyMap(),toolReserve(),accountRecord,context.persona)else base
             if(prepared is PromptBuild.Ready&&toolRunner().initialCapacityFailure(credentials.config,prepared.request)!=null){
                 return PromptBuild.Blocked(if(prepared.summaryCanShrink)ChatFailure.CONTEXT_NEEDS_MEMORY else ChatFailure.CONTEXT_CAPACITY)
@@ -466,7 +479,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         suspend fun fitExperiences(){
             if(needsPlan)return
             if(rules.adaptiveContext){companionState=replySnapshot();return}
-            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId)
+            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId)
             val empty=replySnapshot(0)
             val available=if(base is PromptBuild.Ready)stateBudget-base.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}-ConservativeTokens.tokens(empty.prompt)-8 else 0
             companionState=replySnapshot(available.coerceAtLeast(0))
@@ -474,10 +487,10 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         fitExperiences()
         var built=build()
         Diagnostics.event("prompt.assembled",mapOf("character" to friendId,"turn" to current.id,"recent_rounds" to context.recent.size,"reference_count" to refs.valid.size,"pending_count" to refs.pending.size,"result" to built.javaClass.simpleName))
-        val fixedOnly=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,refs.valid.filter{it.mandatory},capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId)
+        val fixedOnly=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,refs.valid.filter{it.mandatory},capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId)
         if(fixedOnly is PromptBuild.Blocked&&processing.coreBudget(friendId).overGoal){ledger.fail(current.id,current.attempt,ChatFailure.CORE_CAPACITY);changed();return}
         while(built.waitsForSummary()&&context.recent.isNotEmpty()){
-            val fixed=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,references().filter{it.mandatory},capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId)
+            val fixed=CompanionPrompt.build(context.friend,prompts,emptyList(),context.input,references().filter{it.mandatory},capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId)
             val available=AdaptiveContext.inputLimit(credentials.config.contextTokens,credentials.config.outputTokens,toolReserve()+jointReserve())-((fixed as? PromptBuild.Ready)?.estimatedInputTokens?:credentials.config.contextTokens)
             val before=context.recent.map{it.id}
             // This turn itself waits for the summary here, so it must not hold the summary's save back.
@@ -499,7 +512,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 onResponseStart={decoder=ChatDisplayDecoder();resetPreview()},onEvent=if(credentials.config.streamReplies) { event -> receive(event,decoder) } else null,onToolActivity={showTool(it)})}
             if(raw is TextChatResult.Success){
                 val text=if(tools.orderedParts!=null) raw.text else ChatDisplayDecoder().append(raw.text)
-                if(text.isBlank()||text.length>16000)TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)else raw.copy(text=text)
+                if((text.isBlank() && tools.selectedSticker==null)||text.length>16000)TextChatResult.Failure(ChatFailure.REPLY_TEXT_INVALID)else raw.copy(text=text)
             }else raw
         }
         interpretation=executedControl?:interpretation
@@ -515,13 +528,13 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
                 val receipt=ReceivedChatReply(st.delivery.bubbles,result.displayReasoning,context.stamp,refs.stamp,
                     stableDigest(credentials.config.toString()),companionState.copy(prompt="",overview="",learning=emptyList(),references=emptyList(),roleProfile="",replyPrompt="",proactivePrompt=""),
-                    imageRoute.receivedEffects(),tools.receivedEffects(),st.settled[1],parts?.let(OrderedChatReply::encode),tools.spokenReply?.target)
+                    imageRoute.receivedEffects(),tools.receivedEffects(),st.settled.recordAccepted,parts?.let(OrderedChatReply::encode),tools.spokenReply?.target,tools.selectedSticker)
                 if(!ledger.saveReceived(current,receipt,lease){modelCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)})
                     throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 ChatRequestOwner.release(st.owner)
                 currentCoroutineContext().ensureActive()
                 withContext(Dispatchers.Main.immediate){
-                    if(!displayReplies || parts!=null)st.delivery.acknowledge(st.delivery.bubbles.size)
+                    if(!displayReplies && parts==null)st.delivery.acknowledge(st.delivery.bubbles.size)
                     if(credentials.config.streamReplies && parts==null) previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?.let{
                         previews=previews+(friendId to it.copy(text=result.text,phase=ChatReplyPhase.REPLYING,bubbles=st.delivery.bubbles,visible=if(displayReplies)it.visible else st.delivery.visible))
                     }
@@ -529,13 +542,13 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
 
                 fun receivedCurrent()=modelCurrent()&&ledger.hasReceived(current.id,current.attempt)
                 st.current=::receivedCurrent
-                val transcript=finalTranscript(friendId,st,credentials.config.streamReplies,::receivedCurrent)
-                val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.stamp,{db->imageRoute.commit(db);tools.commit(db);companion.finishReply(db,current,companionState);OrderedChatReply.save(db,current.id,receipt.replyLayout)},displayReasoning=result.displayReasoning){
+                val transcript=finalTranscript(friendId,st,credentials.config.streamReplies && parts==null,::receivedCurrent)
+                val saved=ledger.finishWithMemory(current.id,current.attempt,transcript,lease,context.stamp,{db->imageRoute.commit(db);tools.commit(db);companion.finishReply(db,current,companionState);OrderedChatReply.save(db,current.id,receipt.replyLayout)},displayReasoning=result.displayReasoning,sticker=receipt.sticker,layout=receipt.replyLayout){
                     receivedCurrent()&&companion.current(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)
                 }
                 if(!saved)ledger.fail(current.id,current.attempt,ChatFailure.SOURCE_CHANGED)
                 else {
-                    st.settled[0]=true;st.settled[2]=true
+                    st.settled.committed=true;st.settled.memoryCommitted=true
                     notifySavedReply(current)
                     submitVoiceParts(current,receipt,transcript)
                     memory.afterChat(friendId)
