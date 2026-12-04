@@ -100,7 +100,7 @@ internal class RoleArchiveRepository(private val store:Store) {
     private fun clearRecords(db:SQLiteDatabase,id:String){
         db.delete("message_stickers","friend_id=?",arrayOf(id))
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
-        db.delete("preferences","key=?",arrayOf(ChatUnread.KEY_PREFIX+id))
+        db.delete("preferences","key IN (?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,ReplyDelay.WAIT_PREFIX+id))
         val view=CompanionRepository(store).relationship(db,id)
         val turns=db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val transientKeys=db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext()){val key=c.getString(0)

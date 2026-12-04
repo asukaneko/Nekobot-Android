@@ -21,7 +21,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private val companionTables=listOf("companion_state","companion_sources","companion_blocks","companion_uses","companion_opportunities","companion_receipts","companion_action_learning")
     private val order=base+extra+companionTables
     // One-off migration markers travel as global settings, so a full backup never stops on them and a restore never reruns the migration.
-    private val globalKeys=setOf(DailyPlanSettings.KEY,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,LocalUpdateReceipt.KEY,MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
+    private val globalKeys=setOf(ReplyDelay.KEY,DailyPlanSettings.KEY,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,LocalUpdateReceipt.KEY,MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
     private val legacy=RoleArchiveRepository(store)
     private val repo=ProcessingRepository(store)
     private fun ownerFilter(table:String)=when(table){
@@ -56,7 +56,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      * recomputed, so they travel with their role; only receipts whose turn belongs to no role are skipped.
      */
     private val derivedPrefixes=listOf(Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:")
-    private val excludedPrefs=derivedPrefixes+listOf(Stickers.PIN_PREFIX,ROLE_MAP,FOLLOW_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
+    private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ROLE_MAP,FOLLOW_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
     private fun ignored(key:String)=listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
@@ -128,7 +128,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     }
     private fun validate(db:SQLiteDatabase,root:JsonObject,files:Map<String,ByteArray>,valid:()->Unit={}){
         require(root["preferences"].asJsonObject.keySet().all{it in globalKeys})
-        root["preferences"].asJsonObject.entrySet().forEach{(k,v)->require(v.isJsonPrimitive&&v.asJsonPrimitive.isString);when(k){DailyPlanSettings.KEY->DailyPlanSettings.decode(v.asString);QuietHours.KEY->QuietHours.decode(v.asString);ToolboxPreferences.ORDER_KEY->ToolboxPreferences.order(v.asString);ToolboxPreferences.VIDEO_KEY->ToolboxPreferences.VideoMode.valueOf(v.asString);"compact"->require(v.asString in setOf("true","false"));ChatImages.SWITCH->require(v.asString in setOf("0","1"));ChatImages.SWITCH_REVISION,ToolboxPreferences.VIDEO_REVISION->require(v.asString.length<=80);"diagnostic-detailed",EXPORT_DETAIL_PREF->require(v.asString in setOf("0","1"));"nickname"->require(v.asString.length in 1..80);MemoryRules.KEY->require(MemoryRules.from(JSONObject(v.asString)).valid());UserPersona.KEY->UserPersona.decode(v.asString);LocalUpdateReceipt.KEY->LocalUpdateReceipt.decode(v.asString);MemoryForgetting.RECALL_DEFAULT_MIGRATED->require(v.asString=="true");UserAvatarData.KEY->require(v.asString.length<=UserAvatarData.MAX_ENCODED){"本人头像资料过大"}}}
+        root["preferences"].asJsonObject.entrySet().forEach{(k,v)->require(v.isJsonPrimitive&&v.asJsonPrimitive.isString);when(k){ReplyDelay.KEY->require(ReplyDelay.parse(v.asString)!=null);DailyPlanSettings.KEY->DailyPlanSettings.decode(v.asString);QuietHours.KEY->QuietHours.decode(v.asString);ToolboxPreferences.ORDER_KEY->ToolboxPreferences.order(v.asString);ToolboxPreferences.VIDEO_KEY->ToolboxPreferences.VideoMode.valueOf(v.asString);"compact"->require(v.asString in setOf("true","false"));ChatImages.SWITCH->require(v.asString in setOf("0","1"));ChatImages.SWITCH_REVISION,ToolboxPreferences.VIDEO_REVISION->require(v.asString.length<=80);"diagnostic-detailed",EXPORT_DETAIL_PREF->require(v.asString in setOf("0","1"));"nickname"->require(v.asString.length in 1..80);MemoryRules.KEY->require(MemoryRules.from(JSONObject(v.asString)).valid());UserPersona.KEY->UserPersona.decode(v.asString);LocalUpdateReceipt.KEY->LocalUpdateReceipt.decode(v.asString);MemoryForgetting.RECALL_DEFAULT_MIGRATED->require(v.asString=="true");UserAvatarData.KEY->require(v.asString.length<=UserAvatarData.MAX_ENCODED){"本人头像资料过大"}}}
         val configs=models(root);require(configs.map{it.config.id}.distinct().size==configs.size)
         backupPurposeSelections(root["selections"].asJsonObject).values.forEach{id->require(id.isEmpty() || configs.any{it.config.id==id})}
         val ids=hashSetOf<String>();val used=hashSetOf<String>()
@@ -383,7 +383,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     }
     private fun clearRole(db:SQLiteDatabase,id:String){
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
-        db.delete("preferences","key IN (?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id))
+        db.delete("preferences","key IN (?,?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id,ReplyDelay.WAIT_PREFIX+id))
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
@@ -471,7 +471,7 @@ private val turnPreferencePrefixes = listOf("memory-recall-usage:", ChatToolJour
 internal fun storedTurnKey(key:String,turns:Set<String>)=turnPreferencePrefixes.any{prefix->key.startsWith(prefix) && key.removePrefix(prefix) in turns}
 
 internal fun transientTurnKey(key:String, turns:Set<String>):Boolean {
-    for (prefix in listOf(ChatLedger.ERROR_META_PREFIX, ChatLedger.ERROR_PREFIX))
+    for (prefix in listOf(ChatLedger.ERROR_META_PREFIX, ChatLedger.ERROR_PREFIX, ReplyDelay.BATCH_PREFIX))
         if (key.startsWith(prefix) && key.removePrefix(prefix) in turns) return true
     if (!key.startsWith("memory-tools:")) return false
     val suffix=key.removePrefix("memory-tools:")

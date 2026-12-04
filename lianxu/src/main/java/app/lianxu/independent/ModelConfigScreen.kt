@@ -176,13 +176,16 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         )
         if(saveForPurpose==ModelPurpose.CHAT&&!embeddingEditor)Text("这里只设置全局聊天。其他用途正在使用的配置可直接选用，但不能在这里修改或删除；可另加全局聊天配置。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("config-chat-context"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
         if(panel=="overview"){
-            SlidingPageTabs(tabs, listOf("聊天模型","向量","语音","画图"),
+            if(saveForPurpose==null) SlidingPageTabs(tabs, listOf("聊天模型","向量","语音","画图"),
                 listOf("config-tab-chat","config-tab-embedding","config-tab-voice","config-tab-image"),
                 "config-tab-indicator", inactive = ConfigGreen, labelStyle = MaterialTheme.typography.labelMedium)
             if(saveForPurpose!=null){
                 LazyColumn(Modifier.fillMaxSize().testTag("config-overview"),state=purposesScroll,contentPadding=PaddingValues(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
                     if(state.status.isNotBlank())item("status"){Notice(state.status,state.statusError)}
                     item("purposes"){PurposeSelection(state,only=saveForPurpose)}
+                    if(saveForPurpose==ModelPurpose.CHAT)item("add-chat"){
+                        AddServiceRow("+ 添加聊天服务商","config-add"){add()}
+                    }
                 }
             }else{
             // 四个用途各占一个 tab，每个 tab 只列这个用途的服务商；互相不看对方的列表。
@@ -262,6 +265,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
         }else{
             ModelEditorForm(toastId = duplicateToastId.takeIf { screen == "edit" && it == original?.id },
                 onToastFinished = { duplicateToastId = null }) {
+                ConfigPaper("1 · 连接服务商") {
                 if(embeddingEditor)Text("用于记忆语义检索，保存后指定为记忆向量；不会用于聊天或总结记忆。",style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                 Row(Modifier.fillMaxWidth().clickable(enabled=!state.saving){keyDraft.invalidate();reveal=false;state.clearResult();modelQuery="";query="";providerReturn="edit";screen="providers"}.testTag("provider-picker").padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){ProviderMark(preset);Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){Text(providerName(preset),style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium);Text(providerDetail(preset),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)};Text("更换",color=ConfigGreen,style=MaterialTheme.typography.bodySmall)}
                 if(preset.id=="opencode-go")Notice(preset.hint,false) else if(preset.hint.isNotBlank())Text(preset.hint,style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
@@ -272,6 +276,9 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                     TextField(key,{keyDraft.invalidate();key=it.take(4096);changed()},label={Text("API Key")},placeholder={Text(if(retained)"留空沿用已保存的密钥" else "输入你的密钥")},singleLine=true,visualTransformation=if(reveal)VisualTransformation.None else PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),trailingIcon={IconButton(onClick={reveal=!reveal},modifier=Modifier.testTag("config-key-reveal").semantics{contentDescription=if(reveal)"隐藏密钥" else "显示密钥"}){ControlIcon(if(reveal)"eye" else "eye-off")}},colors=fieldColors(),modifier=Modifier.fillMaxWidth().testTag("config-key"))
                     if(original!=null&&!retained)Text("更换地址或服务商后需要重新输入密钥。",Modifier.padding(horizontal=4.dp,vertical=4.dp).testTag("config-key-reentry"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                     if(reveal)Text("显示密钥时禁止系统截图。",Modifier.padding(horizontal=4.dp,vertical=4.dp).testTag("config-key-secure"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
+                }
+                }
+                ConfigPaper("2 · 选择模型") {
                     ConfigField(model,{chooseModel(it.take(200))},if(embeddingEditor)"向量模型 ID" else "模型 ID / Endpoint ID","config-model",placeholder="选择或填写模型")
                     if(preset.modelsPath!=null||preset.modelsUrl!=null){
                         Row(Modifier.align(Alignment.End),verticalAlignment=Alignment.CenterVertically){
@@ -284,7 +291,6 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                         if(preset.modelsUrl!=null)Text(preset.modelsHint,Modifier.padding(horizontal=16.dp,vertical=4.dp).testTag("config-models-note"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                     }
                     else Text(preset.modelsHint,Modifier.padding(vertical=12.dp,horizontal=16.dp).testTag("config-models-unavailable"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
-                }
                 if(state.models.isNotEmpty()){
                     Notice(state.status,state.statusError)
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Paper).padding(12.dp)){
@@ -305,6 +311,7 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                 ProviderRequestMetadata.compatibilityNotice(draft())?.let{Notice(it,true)}
                 if (!embeddingEditor) {
                     Column {
+                        FilterChip(selected=stickerTextOnly,onClick={stickerTextOnly=!stickerTextOnly;changed()},label={Text("纯文字模型 · 表情只传标签")})
                         SectionLabel("回复方式")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = streamReplies, onClick = { if(!streamReplies){streamReplies = true;changed()} }, label = { Text("流式") },
@@ -312,16 +319,20 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                             FilterChip(selected = !streamReplies, onClick = { if(streamReplies){streamReplies = false;changed()} }, label = { Text("非流式") },
                                 modifier = Modifier.testTag("reply-mode-complete"))
                         }
-                        FilterChip(selected=stickerTextOnly,onClick={stickerTextOnly=!stickerTextOnly;changed()},label={Text("纯文字模型 · 表情只传标签")})
                     }
                 }
                 if(embeddingEditor)Text("向量维度：自动，以模型实际返回为准。无需填写 4096，不向服务强发 dimensions 参数；不同维度不会混合计算。",Modifier.testTag("embedding-dimensions"),style=MaterialTheme.typography.bodyMedium,color=ConfigMuted)
-                Column(Modifier.fillMaxWidth()){
+                }
+                ConfigPaper("3 · 验证这份配置"){
                     if(embeddingEditor){
-                        TextButton(onClick={reveal=false;state.testEmbedding(draft(),enteredKey())},enabled=!state.busy,modifier=Modifier.heightIn(min=48.dp).testTag("config-test")){Text(if(state.testing)"正在测试向量…" else "测试向量连接（返回维度）")}
+                        TextButton(onClick={reveal=false;state.testEmbedding(draft(),enteredKey())},enabled=!state.busy,modifier=Modifier.heightIn(min=48.dp).testTag("config-test")){if(state.testing)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp) else Text(if(state.probe.phase==ProbePhase.FAILED)"重新测试向量连接" else "测试向量连接（返回维度）")}
                     }else Row(Modifier.heightIn(min=48.dp).clickable(enabled=!state.busy,role=Role.Button){ProcessDiagnostics.action(ProcessAction.TEST_MODEL);reveal=false;state.request(draft(),enteredKey(),false)}.testTag("config-test").padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){ControlIcon("plug");Spacer(Modifier.width(8.dp));Text(if(state.probe.phase==ProbePhase.TESTING)"正在等模型回话…" else if(state.probe.phase==ProbePhase.FAILED)"重新测试" else "测试连接",color=ConfigGreen,style=MaterialTheme.typography.bodyMedium);if(state.probe.phase==ProbePhase.TESTING)CircularProgressIndicator(Modifier.padding(start=12.dp).size(18.dp),strokeWidth=2.dp)}
                     val result=state.probe
-                    Text(when(result.phase){ProbePhase.UNTESTED->"未测试";ProbePhase.TESTING->"正在等模型回话…";else->result.text},Modifier.padding(start=4.dp,top=2.dp).testTag("config-probe-inline"),style=MaterialTheme.typography.bodySmall,color=when(result.phase){ProbePhase.REACHABLE->ConfigGreen;ProbePhase.FAILED->ConfigErrorColor;else->ConfigMuted})
+                    androidx.compose.animation.AnimatedContent(result.phase,label="probe-receipt"){phase->
+                        val tone=when(phase){ProbePhase.REACHABLE->ConfigSuccess;ProbePhase.FAILED->ConfigErrorColor;else->ConfigMuted}
+                        val label=when(phase){ProbePhase.UNTESTED->"未测试";ProbePhase.TESTING->"正在等模型回话…";ProbePhase.REACHABLE->"✓ "+result.text;else->result.text}
+                        Text(label,Modifier.fillMaxWidth().background(tone.copy(alpha=.08f),RoundedCornerShape(10.dp)).padding(10.dp).testTag("config-probe-inline"),style=MaterialTheme.typography.bodySmall,color=tone)
+                    }
                     Text(if(embeddingEditor)"点击测试才向 /embeddings 发送一句合成文本，可能按服务商规则计费；不会发送聊天或记忆。" else "点击测试会真发一句话让模型回，可能按服务商规则计费；不会发送聊天记录或记忆。",Modifier.padding(start=4.dp,top=8.dp).testTag("config-test-note"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                 }
                 ModelAdvancedSettings(advanced, onToggle = { advanced = !advanced }) {
@@ -386,6 +397,13 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
 }
 
 
+@Composable private fun ConfigPaper(title:String,content:@Composable ColumnScope.()->Unit){
+    Column(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(18.dp)).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text(title,style=MaterialTheme.typography.titleMedium,color=ConfigInk)
+        content()
+    }
+}
+
 // Keep the editor and advanced fields in separate DEX methods from the navigation branches.
 @Composable
 private fun ModelEditorForm(toastId: String?, onToastFinished: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -426,8 +444,8 @@ private fun ModelAdvancedSettings(expanded: Boolean, onToggle: () -> Unit, conte
             }
             ControlIcon(if (expanded) "up" else "chevron")
         }
-        if (expanded) Column(Modifier.padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        androidx.compose.animation.AnimatedVisibility(expanded){ Column(Modifier.padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp), content = content) }
     }
 }
 

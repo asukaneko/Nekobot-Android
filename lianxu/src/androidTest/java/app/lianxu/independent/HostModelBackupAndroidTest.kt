@@ -7,6 +7,35 @@ import org.junit.Test
 import java.util.UUID
 
 class HostModelBackupAndroidTest {
+    @Test fun damagedLocalPurposesLeaveMirrorsAndSelectionsUntouched() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "damaged-purposes-" + UUID.randomUUID()
+        val store = Store(context, "$namespace.db")
+        val vault = ModelVault(context, namespace, store)
+        val file = context.noBackupFilesDir.resolve(namespace).resolve("purpose-selections")
+        fun mirror(key:String) = HostModelSnapshot("one","镜像","https://example.invalid/v1","model",key,"chat",true,16000,2048)
+        val first = mirror("synthetic-old")
+        try {
+            HostModelSync.refresh(store,vault,HostModelBridge { listOf(first) })
+            assertEquals(first.config().id, vault.purposeId(ModelPurpose.CHAT))
+            val broken = file.readBytes() + "broken".toByteArray()
+            file.writeBytes(broken)
+            val changed = mirror("synthetic-new")
+            HostModelSync.refresh(store,vault,HostModelBridge { listOf(changed) })
+            HostModelSync.refresh(store,vault,HostModelBridge { emptyList() })
+            assertArrayEquals(broken, file.readBytes())
+            assertEquals(listOf(first.config()), vault.list())
+            assertEquals("synthetic-old", vault.secret(first.config().id))
+            assertTrue(runCatching { vault.purposeId(ModelPurpose.CHAT) }.exceptionOrNull() is ModelVault.InvalidSelections)
+        } finally {
+            file.delete()
+            vault.list().forEach { vault.delete(it.id) }
+            store.close()
+            context.deleteDatabase("$namespace.db")
+            context.noBackupFilesDir.resolve(namespace).deleteRecursively()
+        }
+    }
+
     @Test fun streamedRestoreAcceptsBothPasswordVersionsAndRejectsHostConfigurations() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val namespace = UUID.randomUUID().toString()

@@ -4,11 +4,11 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
-import android.os.SystemClock
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.math.cos
@@ -43,44 +42,68 @@ import kotlin.math.cos
     }
     val animate=resumed&&!reduce
     var phase by remember{mutableFloatStateOf(0f)}
+    val report by rememberUpdatedState(onFrame)
     LaunchedEffect(animate){
+        report?.invoke(phase,animate)
         if(animate){
-            var previous=SystemClock.uptimeMillis()
-            while(true){
-                delay(50)
-                val now=SystemClock.uptimeMillis()
-                phase=(phase+(now-previous)/9600f)%1f
+            var previous=withFrameNanos { it }
+            while(true) withInfiniteAnimationFrameNanos { now ->
+                phase=(phase+(now-previous)/18_000_000_000f)%1f
                 previous=now
+                report?.invoke(phase,true)
             }
         }
     }
-    if(onFrame!=null){val p=phase;SideEffect{onFrame(p,animate)}}
     Column(Modifier.fillMaxWidth().padding(vertical=if(compact)8.dp else 40.dp).testTag("role-generation-waiting").semantics(mergeDescendants=true){liveRegion=LiveRegionMode.Polite},horizontalAlignment=Alignment.CenterHorizontally){
-     val ink=Muted
-     Canvas(Modifier.size(if(compact)168.dp else 240.dp,if(compact)133.dp else 190.dp)){
-      val phase=if(animate)phase else .15f
-      val u=size.width/240f
-      fun card(index:Int){
-       val t=(phase+index*.5f)%1f
-       val wave=(.5f-.5f*cos(t*2f*PI.toFloat()))
-       val alpha=.18f+.82f*wave
-       val x=(if(index==0)50f else 92f)+sin(t*2f*PI.toFloat())*5f
-       val y=33f+(1f-wave)*17f
-       val c=ink.copy(alpha=alpha*.75f)
-       translate(x*u,y*u){
-        rotate(if(index==0)-5f else 5f,pivot=Offset(48*u,62*u)){
-         drawRoundRect(Color.White.copy(alpha=alpha),size=Size(96*u,124*u),cornerRadius=CornerRadius(15*u))
-         drawRoundRect(c.copy(alpha=alpha*.42f),size=Size(96*u,124*u),cornerRadius=CornerRadius(15*u),style=Stroke(1.2f*u))
-         drawCircle(c,10*u,Offset(48*u,35*u),style=Stroke(1.5f*u))
-         drawArc(c,195f,150f,false,Offset(29*u,46*u),Size(38*u,26*u),style=Stroke(1.5f*u,cap=StrokeCap.Round))
-         drawLine(c.copy(alpha=alpha*.48f),Offset(24*u,88*u),Offset(72*u,88*u),2*u,StrokeCap.Round)
-         drawLine(c.copy(alpha=alpha*.27f),Offset(32*u,99*u),Offset(64*u,99*u),2*u,StrokeCap.Round)
+        val paper=Paper
+        val primary=GreenText
+        val line=Line
+        val muted=Muted
+        val soft=MaterialTheme.colorScheme.surfaceContainerHigh
+        val back=MaterialTheme.colorScheme.surfaceContainerLow
+        Canvas(Modifier.size(if(compact)157.dp else 196.dp,if(compact)118.dp else 148.dp)){
+            val t=if(animate)phase else 0f
+            val wave=(1f-cos(t*8f*PI.toFloat()))/2f
+            val unit=size.width/196f
+            withTransform({ scale(unit,unit,Offset.Zero) }) {
+                val middle=Offset(98f,74f)
+                val radius=70f+7f*wave
+                drawCircle(Brush.radialGradient(listOf(primary.copy(alpha=.22f),primary.copy(alpha=0f)),middle,radius),radius,middle)
+                rotate(t*360f,middle){
+                    drawCircle(line.copy(alpha=.8f),66f,middle,style=Stroke(.75f))
+                    drawCircle(primary.copy(alpha=.8f),2.8f,Offset(98f,8f))
+                }
+                fun card(side:Int) {
+                    val main=side==0
+                    val x=98f+side*(27f+wave*4f)
+                    val y=74f+(if(main) 2f-8f*wave else 7f-6f*wave)
+                    withTransform({
+                        translate(x,y)
+                        rotate(side*(11f+2f*wave),Offset.Zero)
+                        if(!main)scale(.92f,.92f,Offset.Zero)
+                    }){
+                        val bounds=Size(78f,102f)
+                        val start=Offset(-39f,-51f)
+                        val corner=CornerRadius(15f)
+                        drawRoundRect(if(main) paper else lerp(back,paper,.65f),start,bounds,corner)
+                        drawRoundRect(line,start,bounds,corner,style=Stroke(.8f))
+                        drawRoundRect(soft,Offset(-14f,-36f),Size(28f,28f),CornerRadius(10f))
+                        drawLine(primary.copy(alpha=.34f),Offset(-19f,3f),Offset(19f,3f),5f,StrokeCap.Round)
+                        drawLine(muted.copy(alpha=.22f),Offset(-24f,14f),Offset(24f,14f),4f,StrokeCap.Round)
+                        drawLine(muted.copy(alpha=.16f),Offset(-15f,25f),Offset(15f,25f),4f,StrokeCap.Round)
+                        if(main && animate){
+                            val xSweep=(t*7f%1f)*170f-85f
+                            drawRoundRect(Brush.linearGradient(listOf(soft.copy(alpha=0f),soft.copy(alpha=.34f),soft.copy(alpha=0f)),
+                                Offset(xSweep-17f,-8f),Offset(xSweep+17f,0f)),start,bounds,corner)
+                        }
+                    }
+                }
+                card(-1)
+                card(1)
+                card(0)
+            }
         }
-       }
-      }
-      if(phase<.5f){card(1);card(0)}else{card(0);card(1)}
-     }
-        Text("正在构思角色…",style=MaterialTheme.typography.bodyMedium,color=Muted)
+        Text("正在构思角色…",Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodyMedium,color=Ink)
         if(compact)Text("上一组候选仍保留",style=MaterialTheme.typography.bodySmall,color=Muted,modifier=Modifier.padding(top=4.dp))
     }
 }

@@ -60,12 +60,13 @@ class ChatReplyNotificationTest {
     }
 
     private fun replies() = manager.activeNotifications.filter { it.tag == ChatReplyNotifications.TAG }
-    private fun waiting() = manager.activeNotifications.filter { it.notification.channelId == ChatRequestService.CHANNEL_ID }
+    private var waitingId: Int? = null
+    private fun waiting() = manager.activeNotifications.filter { it.id == waitingId && it.notification.channelId == ChatRequestService.CHANNEL_ID }
     private suspend fun until(condition: () -> Boolean) = withTimeout(45_000) {
         while (!condition()) delay(100)
     }
 
-    private fun chat(test: suspend (ActivityScenario<LianxuActivity>, AppState) -> Unit) {
+    private fun chat(sticker:Boolean=false,test: suspend (ActivityScenario<LianxuActivity>, AppState) -> Unit) {
         ActivityScenario.launch(LianxuActivity::class.java).use { scenario ->
             lateinit var vm: AppState
             scenario.onActivity { vm = ViewModelProvider(it)[AppState::class.java] }
@@ -75,7 +76,14 @@ class ChatReplyNotificationTest {
                         until { vm.ready }
                         vm.open("chat", role)
                         assertTrue(vm.isReadingChat(role))
-                        assertTrue(vm.send("合成测试输入"))
+                        if(sticker) withContext(Dispatchers.IO) {
+                            val store=vm.processing.store
+                            Stickers.add(store,StickerFixtures.gif.inputStream())
+                            Stickers.update(store.writableDatabase,Stickers.list(store.readableDatabase).single(),"挥手")
+                        }
+                        val previous = ChatRequestOwner.active.keys.toSet()
+                        assertTrue(vm.send(if(sticker)"发个挥手表情包" else "合成测试输入"))
+                        waitingId = ChatRequestOwner.active.values.single { it.id !in previous }.notificationId
                     }
                     withTimeout(45_000) { received.await() }
                     if (manager.areNotificationsEnabled()) until { waiting().isNotEmpty() }
@@ -88,7 +96,7 @@ class ChatReplyNotificationTest {
         }
     }
 
-    private suspend fun settled(vm: AppState, state: TurnState) = withContext(Dispatchers.Main) {
+    private suspend fun settled(vm: AppState, state: TurnState, expectedText:String=reply) = withContext(Dispatchers.Main) {
         val finished = withTimeoutOrNull(45_000) {
             while (vm.turns.singleOrNull()?.state != state || vm.isReplying(role)) delay(100)
             true
@@ -96,11 +104,21 @@ class ChatReplyNotificationTest {
         assertEquals("Expected $state, got ${vm.turns.map { it.state to it.failure }} (active=${vm.isReplying(role)})", true, finished)
         if (state == TurnState.COMPLETED) {
             val id = vm.turns.single().assistantMessageId
-            assertEquals(reply, vm.messages.single { it.id == id }.text)
+            assertEquals(expectedText, vm.messages.single { it.id == id }.text)
         }
         until { waiting().isEmpty() }
     }
 
+    @Test fun backgroundStickerOnlyReplyPostsSnapshotOnce() = chat(sticker=true) { _,vm ->
+        shell("input keyevent KEYCODE_HOME")
+        withContext(Dispatchers.Main) { until { !vm.isReadingChat(role) } }
+        result.complete(TextChatResult.Success("",listOf(ChatToolCall("choose",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"}]}"""))))
+        settled(vm,TurnState.COMPLETED,"")
+        until { replies().size==1 }
+        val entry=replies().single()
+        assertEquals(vm.turns.single().assistantMessageId,entry.id.toLong())
+        assertEquals("[表情：挥手]",entry.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+    }
     @Test fun backgroundSavesThenPostsOneRoleMessage() = chat { _, vm ->
         shell("input keyevent KEYCODE_HOME")
         withContext(Dispatchers.Main) { until { !vm.isReadingChat(role) } }

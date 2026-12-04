@@ -52,6 +52,21 @@ internal data class DailyPlanSettings(val enabled: Boolean = true, val minute: I
         }
     }
 }
+internal suspend fun ProcessingRepository.saveDailyPlanSettings(value:DailyPlanSettings) = tx{db->
+        db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(DailyPlanSettings.KEY,value.encode()))
+        refreshPlanDue(db,value,QuietHours.read(db))
+    }
+
+internal suspend fun ProcessingRepository.saveQuietHours(value:QuietHours) = tx{db->
+        db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(QuietHours.KEY,value.encode()))
+        refreshPlanDue(db,DailyPlanSettings.read(db),value)
+    }
+
+private fun refreshPlanDue(db:SQLiteDatabase,plan:DailyPlanSettings,quiet:QuietHours){
+    val due=plan.nextPlanAt(AppServices.companionClock(),quiet,ZoneId.systemDefault())
+    db.execSQL("UPDATE companion_state SET plan_due=? WHERE policy='enabled' AND plan_retry=0 AND plan_due>0",arrayOf<Any>(due))
+}
+
 internal data class CompanionPlanStatus(val lastPlanAt:Long,val nextPlanAt:Long,val streak:Int,val streakPaused:Boolean,val planError:String)
 internal data class DailyPoint(val at:Long,val reason:String)
 internal data class ContactPace(val lastUser:Long,val streak:Int,val today:Int){

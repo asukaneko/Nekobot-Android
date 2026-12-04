@@ -171,12 +171,15 @@ private suspend fun LazyListState.showEndOf(index:Int){
         followPanelResize = !list.canScrollForward && !list.isScrollInProgress
         keyboardHandoff = toKeyboard
         tray = open
+        vm.composerChanged(friend.id,open || draft.isNotBlank())
     }
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect {
             if(it is androidx.compose.foundation.interaction.DragInteraction.Start) followPanelResize=false
         }
     }
+    val composerPaused=tray || draft.isNotBlank()
+    SideEffect { vm.composerChanged(friend.id,composerPaused) }
     var blankSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
     var editSticker by remember(friend.id){mutableStateOf<StickerEntry?>(null)}
     var selectedImage by draftState.image
@@ -295,7 +298,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val catchUps by vm.memory.catchUpRoles.collectAsState()
     val catchingUp = catchUps[friend.id] == true
     val guard = vm.summaryGuard(friend.id, friend.id in summaryRoles || catchingUp, catchingUp)
-    val typing=vm.chatSending
+    val typing=vm.chatReplyStarted
     fun send(sent:String=draft,version:Long=draftVersion){if(!guard.sendBlocked&&(sent.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable&&
         (version>submittedVersion||version==submittedVersion&&!vm.chatSending&&version>persistedVersion)){
         val previous=submittedVersion
@@ -463,7 +466,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))
                                 CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
-                                if(turn.state==TurnState.PENDING)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader,entrance=entrance){count->vm.replyShown(friend.id,turn.id,turn.attempt,count)}
+                                if(turn.state==TurnState.PENDING && vm.chatReplyStarted)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader,entrance=entrance){count->vm.replyShown(friend.id,turn.id,turn.attempt,count)}
                                 else Column(Modifier.width(width),verticalArrangement=Arrangement.spacedBy(8.dp)){if(turn.assistantMessageId==null)ChatToolActivities(turn.toolActivities,loadRecall=recallReader);ChatTurnControls(vm,turn)}
                                 }
                             }
@@ -504,7 +507,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 val shape=RoundedCornerShape(28.dp)
                 val interaction=remember{MutableInteractionSource()}
                 val fieldColors=TextFieldDefaults.colors(focusedContainerColor=Paper,unfocusedContainerColor=Paper,disabledContainerColor=Paper,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,cursorColor=ChatSendButton)
-                BasicTextField(draft,{draft=it.take(2000);draftVersion++},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus
+                BasicTextField(draft,{draft=it.take(2000);draftVersion++;vm.composerChanged(friend.id,tray || draft.isNotBlank())},modifier=Modifier.weight(1f).padding(vertical=6.dp).heightIn(min=36.dp).focusRequester(inputFocus).onFocusChanged{focused=it.hasFocus
                     if(focused) {
                         if(tray) setTray(false,toKeyboard=true)
                         else followPanelResize=!list.canScrollForward && !list.isScrollInProgress
@@ -514,7 +517,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                         TextFieldDefaults.DecorationBox(draft,inner,true,false,VisualTransformation.None,interaction,
                             placeholder={Text("说点什么…",style=MaterialTheme.typography.bodyLarge)},shape=shape,colors=fieldColors,contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp))
                     })
-                val stopping=vm.chatSending&&draft.isBlank()&&selectedImage==null
+                val stopping=vm.chatReplyStarted&&draft.isBlank()&&selectedImage==null
                 val enabled=stopping||!guard.sendBlocked&&(draft.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable
                 val dark=Paper.luminance()<.5f
                 val actionColor=when{

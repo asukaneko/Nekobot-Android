@@ -107,6 +107,8 @@ class ChatMessageMenuUiTest {
     }
     private fun resendEarlierMessage(dark:Boolean){
         val replyId=open(dark)
+        // This case exercises immediate resend while a separate quoted draft stays in the editor.
+        kotlinx.coroutines.runBlocking { vm.processing.store.setPreference(ReplyDelay.KEY, "0") }
         val original=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
         hold(replyId)
         ui.onNodeWithTag("chat-menu-resend").assertDoesNotExist()

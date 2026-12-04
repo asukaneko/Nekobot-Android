@@ -161,6 +161,48 @@ class StickerIntegrationTest {
         assertNull(ledger.retry(turn.id, config.id, labelOnlyAttempt=turn.attempt))
     }
 
+    @Test fun earlierStickersTravelWithTheLastTextOnlyWithinThisBatch():Unit=runBlocking {
+        val ledger=ChatLedger(store)
+        val sticker=snap(item("抱抱"))
+        val older=ledger.begin(role.id,"",config.id,sticker=sticker)
+        assertTrue(ledger.finish(older.id,older.attempt,"好的"))
+        val a=ledger.begin(role.id,"",config.id,sticker=sticker,waiting=true)
+        ledger.interrupt(a.id,a.attempt,"")
+        val b=ledger.begin(role.id,"",config.id,sticker=sticker,waiting=true,previousWaitId=a.id)
+        ledger.interrupt(b.id,b.attempt,"")
+        val c=ledger.begin(role.id,"最后一句",config.id,waiting=true,previousWaitId=b.id)
+        val first=requireNotNull(ledger.claimWait(c))
+        assertEquals(a.userMessageId,first)
+        assertNull(ledger.claimWait(c))
+        val ctx=ledger.context(c.id)
+        val prompt=CompanionPrompt.build(role,RolePrompts(),ctx.recent,ctx.input,currentMessageId=c.userMessageId) as PromptBuild.Ready
+        ChatImages.setEnabled(store.writableDatabase,false)
+        val route=ChatImageRoute(store,vault,client{request->
+            assertEquals(listOf(a.userMessageId,b.userMessageId),request.messages.filter{it.images.isNotEmpty()}.map{it.sourceMessageId.toLong()})
+            "收到"
+        },c,config,AppMutationGate.epoch(),first){true}
+        assertTrue(route.complete(config,"synthetic-key-only",prompt.request) is TextChatResult.Success)
+    }
+
+    @Test fun fullBackupRestoresDelayAndOmitsLocalWait():Unit=runBlocking {
+        assertEquals(2,ReplyDelay.seconds(store))
+        store.setPreference(ReplyDelay.KEY,"17")
+        val t=ChatLedger(store).begin(role.id,"稍等",config.id,waiting=true)
+        val backup=BackupRepository(store,vault)
+        backup.export(role.id).use { assertEquals(0,it.root["preferences"].asJsonObject.size()) }
+        backup.export().use { export ->
+            assertEquals("17",export.root["preferences"].asJsonObject[ReplyDelay.KEY].asString)
+            assertFalse(export.root.toString().contains(ReplyDelay.WAIT_PREFIX))
+            val zip=ByteArrayOutputStream().also { BackupArchive.write(export.root,export.files,it) }
+            store.setPreference(ReplyDelay.KEY,"0")
+            BackupArchive.read(zip.toByteArray().inputStream(),app.cacheDir).use { archive ->
+                backup.commit(backup.preview(archive,"REPLACE"),true)
+            }
+        }
+        assertEquals(17,ReplyDelay.seconds(store))
+        assertTrue(ChatLedger(store).waitingTurns().none { it.id==t.id })
+    }
+
     @Test fun actualWireOnlySeesCurrentStickerAndTextRoutesNeverCallVision():Unit=runBlocking{
         val gif=item("移动圆点",true);val static=item("捂脸")
         val ledger=ChatLedger(store);val db=store.writableDatabase

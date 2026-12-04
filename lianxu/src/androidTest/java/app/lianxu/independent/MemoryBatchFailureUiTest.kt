@@ -16,6 +16,32 @@ class MemoryBatchFailureUiTest {
     private fun app():AppState{lateinit var v:AppState;ui.activityRule.scenario.onActivity{v=ViewModelProvider(it)[AppState::class.java]};return v}
     private fun shot(name:String){ui.waitForIdle();val dir=File(ui.activity.getExternalFilesDir(null),"xinghe-ui").apply{mkdirs()}
         File(dir,"$name.png").outputStream().use{InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG,100,it)}}
+    @Test fun formatFailureOpensFromChatWithSeparateStatusAndDetail() {
+        ui.waitUntil(15000) { app().ready }
+        val vm = app()
+        val role = "seed-lin"
+        val repo = vm.processing
+        runBlocking {
+            val ledger = ChatLedger(repo.store)
+            val turn = ledger.begin(role, "合成原话", "synthetic")
+            Assert.assertTrue(ledger.finish(turn.id, turn.attempt, "合成回复"))
+            val batches = MemoryBatchRepository(repo)
+            val batch = batches.prepare(role, repo.sources(role), "format-ui")
+            batches.recordFailure(batch, "FORMAT", "", 3)
+            batches.fail(batch, "FORMAT")
+            vm.refreshProcessing()
+        }
+        ui.runOnIdle { vm.open("chat", role) }
+        ui.onNodeWithTag("chat-role-detail").performClick()
+        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick()
+        ui.onNodeWithTag("inner-tab-2").performClick()
+        ui.onNodeWithText("更多").performClick()
+        ui.onNodeWithTag("memory-maintenance").performClick()
+        ui.onNodeWithTag("memory-task-status").assertTextEquals("待重试")
+        ui.onNodeWithTag("memory-task-detail").assertTextEquals(processingMessage("FORMAT"))
+        ui.onNodeWithTag("memory-batch-failure").assertTextContains("已尝试 3 次", substring = true)
+    }
+
     @Test fun failedBatchIsVisibleWithRoundsReasonAndManualRetryThenClears(){
         ui.waitUntil(15000){app().ready};val v=app();val repo=v.processing;val id="failure-ui"
         runBlocking{

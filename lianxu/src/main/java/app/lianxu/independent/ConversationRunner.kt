@@ -15,6 +15,16 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     /** What the panel showed when an external cancel clears the preview before the task records it. */
     private val shownSnapshots=java.util.concurrent.ConcurrentHashMap<String,ChatReplyPreview>()
     internal val foregroundRequests = mutableStateMapOf<String, String>()
+    internal var replying by mutableStateOf(emptySet<String>());private set
+    private val pausedComposers=mutableSetOf<String>()
+    fun composerChanged(role:String, paused:Boolean) {
+        if(paused)pausedComposers.add(role) else pausedComposers.remove(role)
+        attempts[role]?.wait?.pause(paused)
+    }
+    fun leaveChat(role:String) {
+        pausedComposers.remove(role)
+        attempts[role]?.wait?.release()
+    }
     private val jobs=mutableMapOf<String,Job>()
     private val activeTurns=mutableMapOf<String,ChatTurn>()
     private val leases=mutableMapOf<String,ChatAttemptLease>()
@@ -37,7 +47,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         launch(friendId,input,null,onPersisted,image,quote=quote);return true
     }
     fun stop(friendId:String,origin:String="user_stop"){
-        attempts[friendId]?.let{it.keepSpoken=true;it.delivery.stop()}
+        attempts[friendId]?.let{it.keepSpoken=true;it.replacedByInput=origin=="new_message";it.delivery.stop()}
         cancel(friendId,origin)
     }
     internal fun acknowledge(friendId:String,turnId:String,attempt:Int,count:Int){
@@ -83,7 +93,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val lock=CompanionRuntime.mutex(friendId)
         runCatching{if(lock.holdsLock(lease))lock.unlock(lease)}
         foregroundRequests.remove(friendId)
-        jobs.remove(friendId)?.cancel(ChatRequestCancellation(origin));sending=sending-friendId
+        jobs.remove(friendId)?.cancel(ChatRequestCancellation(origin));sending=sending-friendId;replying=replying-friendId
         ChatRequestOwner.release(attempts[friendId]?.owner)
         activeTurns.remove(friendId)?.let{turn->scope.launch(NonCancellable+Dispatchers.Main.immediate){
             if(previews[friendId]?.let{it.turnId==turn.id&&it.attempt==turn.attempt}==true){
@@ -92,7 +102,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 previews=previews-friendId
             }
             val failure=serviceFailure(origin)
-            if(failure==null)ledger.cancel(turn.id,turn.attempt)else ledger.fail(turn.id,turn.attempt,failure)
+            if(failure!=null)ledger.fail(turn.id,turn.attempt,failure)
+            else if(origin!="new_message")ledger.cancel(turn.id,turn.attempt)
             changed()
         }}
     }
@@ -118,13 +129,15 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
     }
     internal suspend fun restoreReceived(){
+        ledger.waitingTurns().filterNot { it.friendId in sending }.forEach { turn -> launch(turn.friendId,null,null,{},waitingTurn=turn) }
         ledger.claimReceived().forEach{(turn,result)->launch(turn.friendId,null,null,{},recovered=turn to result)}
     }
-    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,labelOnlyAttempt:Int?=null){
+    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false,sticker:StickerSnapshot?=null,waitingTurn:ChatTurn?=null,labelOnlyAttempt:Int?=null){
         val imageHold=image?.retain()
         CompanionRuntime.foreground(friendId)
         val lease=ChatAttemptLease();leases[friendId]=lease;sending=sending+friendId
         val st=AttemptState();attempts[friendId]=st
+        st.wait.pause(friendId in pausedComposers)
         // Registration happens synchronously with the user's click, before media or network preparation.
         if(ownForegroundRequests&&recovered==null){
             st.owner=ChatRequestOwner.begin(store.applicationContext){reason->
@@ -138,19 +151,19 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             try{
             if(st.epoch!=AppMutationGate.epoch())return@submit st
             previous?.displaySave?.join()
-            if(previous?.keepSpoken==true&&previous.epoch==AppMutationGate.epoch())previous.turn?.let{ledger.interrupt(it.id,it.attempt,previous.delivery.spoken)}
+            if(previous?.keepSpoken==true&&previous.epoch==AppMutationGate.epoch())previous.turn?.let{ledger.interrupt(it.id,it.attempt,previous.delivery.spoken,previous.replacedByInput)}
             val selected=withContext(Dispatchers.IO){vault.purposeId(ModelPurpose.CHAT)}
-            st.turn=recovered?.first?:run{
+            st.delaySeconds=if(input!=null) ReplyDelay.seconds(store) else 0
+            st.turn=waitingTurn?:recovered?.first?:run{
                 companion.beginInput(friendId)
-                if(retryId==null)ledger.begin(friendId,input!!,selected,UUID.randomUUID().toString(),st.epoch,image,quote,sticker) else ledger.retry(retryId,selected,st.epoch,allowEmptySuperseded,
-                    resendArchivedText=allowEmptySuperseded,labelOnlyAttempt=labelOnlyAttempt)
+                if(retryId==null)ledger.begin(friendId,input!!,selected,UUID.randomUUID().toString(),st.epoch,image,quote,sticker,st.delaySeconds>0,previous?.turn?.id) else ledger.retry(retryId,selected,st.epoch,allowEmptySuperseded,resendArchivedText=allowEmptySuperseded,labelOnlyAttempt=labelOnlyAttempt)
             }
             st.turn?.let{t->
                 st.initialSpoken=ledger.spoken(t.id)
                 st.delivery.restore(st.initialSpoken)
                 Diagnostics.event("chat.persisted",mapOf("character" to friendId,"turn" to t.id,"attempt" to t.attempt,"input" to Diagnostics.raw(input),"retry" to (retryId==t.id)))
                 if(leases[friendId]===lease)activeTurns[friendId]=t
-                else if(st.keepSpoken)ledger.interrupt(t.id,t.attempt,st.delivery.spoken) else ledger.cancel(t.id,t.attempt)
+                else if(st.keepSpoken)ledger.interrupt(t.id,t.attempt,st.delivery.spoken,st.replacedByInput) else ledger.cancel(t.id,t.attempt)
                 runCatching{onPersisted()}
             }
             runCatching{changed()};st
@@ -164,6 +177,13 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             val roleLock=CompanionRuntime.mutex(friendId)
             try {
                 prepared.await()
+                if(st.delaySeconds>0 || waitingTurn!=null) {
+                    st.wait.await(st.delaySeconds)
+                    val current=st.turn?:return@launch
+                    st.batchFirst=ledger.claimWait(current)?:return@launch
+                }
+                currentCoroutineContext().ensureActive()
+                replying=replying+friendId
                 st.owner?.let{owner->
                     if(withTimeoutOrNull(10_000){owner.started.await()}!=true)throw CompanionModelFailure(ChatFailure.FOREGROUND_UNAVAILABLE)
                     if (leases[friendId] === lease) foregroundRequests[friendId] = owner.id
@@ -183,7 +203,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 // Cancelling the turn clears the preview; record what had already been shown first.
                 st.turn?.let{shownOnce(st,friendId,it.id,it.attempt,if(lease.wasCommitted())"success" else "cancelled")}
                 Diagnostics.event("chat.cancelled",mapOf("character" to friendId,"turn" to st.turn?.id))
-                withContext(NonCancellable){st.turn?.let{if(st.serviceFailure!=null)ledger.fail(it.id,it.attempt,requireNotNull(st.serviceFailure))else if(st.keepSpoken&&st.epoch==AppMutationGate.epoch())ledger.interrupt(it.id,it.attempt,st.delivery.spoken)else ledger.cancel(it.id,it.attempt)};changed()};throw e
+                withContext(NonCancellable){st.turn?.let{if(st.serviceFailure!=null)ledger.fail(it.id,it.attempt,requireNotNull(st.serviceFailure))else if(st.keepSpoken&&st.epoch==AppMutationGate.epoch())ledger.interrupt(it.id,it.attempt,st.delivery.spoken,st.replacedByInput)else ledger.cancel(it.id,it.attempt)};changed()};throw e
             }catch(e:Exception){
                 st.turn?.let{shownOnce(st,friendId,it.id,it.attempt,if(lease.wasCommitted())"success" else "error",mapOf("error_type" to e.javaClass.name))}
                 Diagnostics.failure("chat.failed",e,mapOf("character" to friendId,"turn" to st.turn?.id))
@@ -204,7 +224,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 withContext(NonCancellable+Dispatchers.Main.immediate){
                     st.turn?.let{owned->if(previews[friendId]?.let{it.turnId==owned.id&&it.attempt==owned.attempt}==true)previews=previews-friendId;shownSnapshots.remove("${owned.id}:${owned.attempt}")}
                     if(attempts[friendId]===st)attempts.remove(friendId)
-                    if(leases[friendId]===lease){leases.remove(friendId);jobs.remove(friendId);activeTurns.remove(friendId);sending=sending-friendId}
+                    if(leases[friendId]===lease){leases.remove(friendId);jobs.remove(friendId);activeTurns.remove(friendId);sending=sending-friendId;replying=replying-friendId}
                 }
                 withContext(NonCancellable){runCatching{settled()};runCatching{ReplyAccountingScheduler.enqueue(store,friendId)}}
                 if(attempts.isEmpty())onIdle()
@@ -291,6 +311,9 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     }
     /** What one attempt shares with its cleanup; allocated up front so the cancellation path allocates nothing new. */
     private class AttemptState {
+        val wait=ReplyWait()
+        var delaySeconds=0
+        var batchFirst:Long?=null
         var current:()->Boolean={true}
         var turn:ChatTurn?=null
         var owner:ChatRequestOwner.Attempt?=null
@@ -299,6 +322,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val delivery=ReplyDelivery()
         var initialSpoken=""
         var displaySave:Job?=null
+        var replacedByInput=false
         var keepSpoken=false
         var locked=false
         // A staged write is only a success once this turn really commits it; the record also
@@ -331,7 +355,8 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         }
         val credentials=auth()
         if(credentials==null){ledger.fail(current.id,current.attempt,ChatFailure.MISSING_CONFIG);changed();return}
-        val imageRoute=ChatImageRoute(store,vault,client,current,credentials.config,credentials.epoch){lease.isActive()}
+        val batchFirst=st.batchFirst ?: retryId?.let { store.preference(ReplyDelay.BATCH_PREFIX+it,"").toLongOrNull() } ?: current.userMessageId
+        val imageRoute=ChatImageRoute(store,vault,client,current,credentials.config,credentials.epoch,batchFirst){lease.isActive()}
         fun modelCurrent()=imageRoute.current()&&lease.isActive()&&AppMutationGate.epoch()==credentials.epoch&&vault.purposeId(ModelPurpose.CHAT)==credentials.config.id&&vault.matchesCached(credentials.config)
         st.current=::modelCurrent
         suspend fun resetPreview()=withContext(Dispatchers.Main.immediate){

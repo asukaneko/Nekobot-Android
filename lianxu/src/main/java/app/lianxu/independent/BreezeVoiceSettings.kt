@@ -52,11 +52,12 @@ import kotlinx.coroutines.launch
             vm.voiceGuideNotice?.let { VoiceGuideBanner(it, "role-voice-guide-banner") }
             VoiceSection("当前角色"){Text(role.name)}
             VoiceSection("语音") {
+                val ink=remember(role.id){InkAction()}
                 Row(Modifier.fillMaxWidth().toggleable(enabled,role=Role.Switch,onValueChange={
-                    account.enable(role.id,it);enabled=it
+                    ink.change(it){ next -> account.enable(role.id,next);enabled=next }
                 }).testTag("voice-allow"),verticalAlignment=Alignment.CenterVertically) {
                     Text("允许发语音",Modifier.weight(1f))
-                    Switch(enabled,null)
+                    LianxuInkSwitch(enabled,null,action=ink)
                 }
                 HorizontalDivider(color=Line)
                 Text("绑定音色")

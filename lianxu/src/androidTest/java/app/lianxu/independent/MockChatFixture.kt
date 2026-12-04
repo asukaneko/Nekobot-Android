@@ -70,6 +70,15 @@ internal fun seedLegacyTestRoles(context:android.content.Context,database:String
     }finally{store.close()}
 }
 
+internal fun initializeTestModule(context:android.content.Context, hostModels:HostModelBridge=HostModelBridge { emptyList() }) {
+    LianxuModule.initialize(context.applicationContext as android.app.Application,
+            hostModels, HostRoleBridge { null },
+            { object : HostPrivacyGate {
+                @androidx.compose.runtime.Composable override fun Content(content: @androidx.compose.runtime.Composable () -> Unit) = content()
+                override fun returningToHost() {}
+            } }, {})
+}
+
 /** Instrumentation-only data/client injection; no credentials or fake reply in the production default. */
 class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,private val hostModels:HostModelBridge=HostModelBridge { emptyList() }):ExternalResource(){
     private val id=System.nanoTime().toString()
@@ -82,12 +91,7 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         previousDatabase=AppServices.databaseName;previousNamespace=AppServices.vaultNamespace;previousClient=AppServices.createTextClient
         AppServices.databaseName=database;AppServices.vaultNamespace=namespace
-        LianxuModule.initialize(context.applicationContext as android.app.Application,
-            hostModels, HostRoleBridge { null },
-            { object : HostPrivacyGate {
-                @androidx.compose.runtime.Composable override fun Content(content: @androidx.compose.runtime.Composable () -> Unit) = content()
-                override fun returningToHost() {}
-            } }, {})
+        initializeTestModule(context, hostModels)
         seedLegacyTestRoles(context,database)
         runBlocking { val store=Store(context,database); try {
             val code=InstalledBuild.read(context).versionCode
