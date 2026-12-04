@@ -12,6 +12,24 @@ data class MemoryWork(val id:String,val friendId:String,val targets:List<SourceD
 }
 /** [detail] carries model-facing validation feedback; the message stays the stable code. */
 class ProcessingRejected(val code:String,val detail:String=""):Exception(code)
+internal fun containsDateExpression(quote:String,expression:String,snapshot:String=quote):Boolean {
+    if(expression.isEmpty() || quote.isEmpty())return false
+    if(app.lianxu.independent.time.TimeWordEngine.hasExpression(expression))
+        return app.lianxu.independent.time.TimeWordEngine.isWholeExpression(expression,snapshot,quote)
+    var start=snapshot.indexOf(quote)
+    while(start>=0){
+        var offset=quote.indexOf(expression)
+        while(offset>=0){
+            val position=start+offset
+            val left=expression.first().isDigit() && snapshot.getOrNull(position-1)?.isDigit()==true
+            val right=expression.last().isDigit() && snapshot.getOrNull(position+expression.length)?.isDigit()==true
+            if(!left && !right)return true
+            offset=quote.indexOf(expression,offset+1)
+        }
+        start=snapshot.indexOf(quote,start+1)
+    }
+    return false
+}
 internal fun rejectUnless(value:Boolean,code:String="FORMAT"){if(!value)throw ProcessingRejected(code)}
 internal fun canonicalJson(value:Any?):String=when(value){
     null,JSONObject.NULL->"null"
@@ -157,15 +175,15 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         if(about==MemoryAbout.BOTH&&proof.any{it.side=="image"})rejectUnless(proof.any{it.side=="user"},"USER_EVIDENCE")
         val dateType=if(op.has("date_type"))op.getString("date_type").also{rejectUnless(it in setOf("day","habit","birthday"))} else old?.dateType
         val expression=if(op.optString("date_type")=="habit")null else if(!op.has("date_expression"))old?.dateExpression else if(op.isNull("date_expression"))null else op.optString("date_expression").takeIf{it.isNotBlank()}
-        if(expression!=null&&op.has("date_expression"))rejectUnless(proof.any{expression in it.quote&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
-        val dates=proof.filter{expression!=null&&expression in it.quote}.map{MemoryDates.resolve(expression,it.sourceAt,it.zone)}.toSet()
+        if(expression!=null&&op.has("date_expression"))rejectUnless(proof.any{containsDateExpression(it.quote,expression,it.snapshot)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
+        val dates=proof.filter{expression!=null&&(about!=MemoryAbout.USER||it.side=="user")&&containsDateExpression(it.quote,expression,it.snapshot)}.map{MemoryDates.resolve(expression,it.sourceAt,it.zone)}.toSet()
         val birthday=if(dateType=="birthday")MemoryDates.birthday(expression) else null
         val annual=if(birthday!=null)birthday.second else if(!op.has("date_type")&&!op.has("date_expression"))old?.annualMonthDay else null
         val date=if(birthday!=null)birthday.first else if(op.optString("date_type")=="habit")null else if(!op.has("date_expression"))old?.eventDate else if(dates.size==1)dates.first() else null
         rejectUnless(!op.has("due_date"),"DATE_EVIDENCE")
         val dueExpression=if(!op.has("due_expression"))old?.dueExpression else if(op.isNull("due_expression"))null else op.getString("due_expression").takeIf{it.isNotBlank()}
-        if(dueExpression!=null&&op.has("due_expression"))rejectUnless(proof.any{dueExpression in it.quote&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
-        val dueDates=proof.filter{dueExpression!=null&&dueExpression in it.quote}.map{MemoryDates.resolve(dueExpression,it.sourceAt,it.zone)}.toSet()
+        if(dueExpression!=null&&op.has("due_expression"))rejectUnless(proof.any{containsDateExpression(it.quote,dueExpression,it.snapshot)&&(about!=MemoryAbout.USER||it.side=="user")},"DATE_EVIDENCE")
+        val dueDates=proof.filter{dueExpression!=null&&(about!=MemoryAbout.USER||it.side=="user")&&containsDateExpression(it.quote,dueExpression,it.snapshot)}.map{MemoryDates.resolve(dueExpression,it.sourceAt,it.zone)}.toSet()
         val dueDate=if(!op.has("due_expression"))old?.dueDate else if(dueDates.size==1)dueDates.first() else null
         val life=when(kind){"CANCEL"->MemoryLife.CANCELLED;"COMPLETE"->MemoryLife.COMPLETED;"RETRACT"->MemoryLife.RETRACTED;else->old?.life?:MemoryLife.ACTIVE}
         val fact=StoredMemory(id,work.friendId,category,text,life,dateExpression=expression,eventDate=date,about=about,dueExpression=dueExpression,dueDate=dueDate,expiresAt=old?.expiresAt,dateType=dateType,annualMonthDay=annual)
@@ -318,8 +336,13 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
     private fun failureKey(friendId:String)="memory-batch-failure:$friendId"
     /** Visible record of the batch that failed after all attempts; its rounds stay in the recent window. */
     suspend fun recordFailure(work:MemoryWork,code:String,detail:String,attempts:Int)=repo.tx{db->
-        val all=repo.sources(db,work.friendId).map{it.source.turnId}
-        val first=all.indexOf(work.targets.first().source.turnId)+1;val last=all.indexOf(work.targets.last().source.turnId)+1
+        val firstId=work.targets.first().source.turnId;val lastId=work.targets.last().source.turnId
+        var first=0;var last=0
+        db.rawQuery("""SELECT t.user_message_id FROM chat_turns t JOIN messages u ON u.id=t.user_message_id
+            ${ProcessingRepository.SOURCE_JOINS} WHERE ${ProcessingRepository.VALID_SOURCE} AND t.user_message_id>0
+            AND t.user_message_id<=? ORDER BY t.user_message_id""",arrayOf(work.friendId,maxOf(firstId,lastId).toString())).use{c->
+            while(c.moveToNext()){val id=c.getLong(0);if(id==firstId)first=c.position+1;if(id==lastId)last=c.position+1}
+        }
         db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",failureKey(work.friendId));put("value",JSONObject().put("batch",work.id).put("code",code).put("detail",detail.take(2000)).put("attempts",attempts).put("first",first).put("last",last).put("at",System.currentTimeMillis()).toString())},SQLiteDatabase.CONFLICT_REPLACE)
     }
     suspend fun clearFailure(friendId:String)=repo.tx{db->db.delete("preferences","key=?",arrayOf(failureKey(friendId)))}

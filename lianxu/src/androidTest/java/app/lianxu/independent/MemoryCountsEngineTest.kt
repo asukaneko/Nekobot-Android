@@ -84,4 +84,11 @@ class MemoryCountsEngineTest{
         assertEquals(quote,ledger.context(turn.id).quote)
     }
 
+    @Test fun fortyNoRequestFortyOneRetiresExactlyEarliestThirty()=runBlocking{
+        turns(40);turns(1,id="b");val targets=mutableListOf<List<Long>>()
+        val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{val a=JSONObject(request.messages.last().content).getJSONArray("target_dialogue");targets+=(0 until a.length()).map{a.getJSONObject(it).getLong("turn")};return receipt(request)}}
+        val e=MemoryEngine(scope,repo,ModelAccess(vault),client,{})
+        assertTrue(e.ensureRoom("a","x".repeat(12000)).success);assertTrue(targets.isEmpty());turns(1);val originals=repo.sources("a");assertTrue(e.ensureRoom("a").success)
+        assertEquals(listOf(originals.take(30).map{it.source.turnId}),targets);assertEquals(11,repo.recentSources("a").size);assertEquals(82,store.messages().count{it.friendId=="a"});assertEquals(1,repo.recentSources("b").size)
+    }
 }

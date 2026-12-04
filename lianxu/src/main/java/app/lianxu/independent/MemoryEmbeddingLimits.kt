@@ -2,11 +2,14 @@ package app.lianxu.independent
 
 /** Verified endpoint/model limits, not capabilities inferred from a model's name. */
 internal data class MemoryEmbeddingLimits(val items:Int,val inputTokens:Int,val totalTokens:Int,val inputChars:Int=Int.MAX_VALUE) {
+    fun accepts(config:ModelConfig,text:String):Boolean = text.isNotBlank() && text.length<=inputChars &&
+        ConservativeTokens.tokens(text)<=minOf(inputTokens,config.contextTokens,totalTokens) && text.toByteArray().size+16<=240*1024
+
     fun batches(config:ModelConfig,texts:List<String>):List<List<String>> {
         val result=mutableListOf<List<String>>();var batch=mutableListOf<String>();var tokens=0;var bytes=0
         for(text in texts){
             val cost=ConservativeTokens.tokens(text);val size=text.toByteArray().size+16
-            require(text.isNotBlank()&&text.length<=inputChars&&cost<=minOf(inputTokens,config.contextTokens)&&size<=240*1024)
+            require(accepts(config,text))
             if(batch.isNotEmpty()&&(batch.size==items||tokens+cost>totalTokens||bytes+size>240*1024)){result+=batch;batch=mutableListOf();tokens=0;bytes=0}
             batch+=text;tokens+=cost;bytes+=size
         }

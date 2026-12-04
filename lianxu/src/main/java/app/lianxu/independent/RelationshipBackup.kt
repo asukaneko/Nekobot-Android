@@ -4,8 +4,29 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
-internal data class RelationRestoreReport(val skipped:Int){val message:String? get()=if(skipped==0)null else "有 $skipped 条关系记录对不上，已跳过"}
+internal fun JsonObject.shallowCopy()=JsonObject().also{out->entrySet().forEach{(k,v)->out.add(k,v)}}
+
+internal data class RelationRestoreReport(val skipped:Int){
+    val message:String? get()=if(skipped==0)null else "有 $skipped 条来源对不上的关系记录已跳过。"
+    val previewMessage:String? get()=if(skipped==0)null else "有 $skipped 条来源对不上的关系记录会被跳过。"
+}
 internal object RelationshipBackup {
+    fun previewRoot(root:JsonObject)=root.shallowCopy().apply{
+        val roles=com.google.gson.JsonArray()
+        for(item in root["roles"].asJsonArray){
+            val original=item.asJsonObject
+            roles.add(original.shallowCopy().apply{
+                add("character",original["character"].asJsonObject.shallowCopy())
+                add("preferences",original["preferences"].asJsonObject.shallowCopy())
+                add("tables",original["tables"].asJsonObject.shallowCopy().apply{
+                    get("companion_sources")?.asJsonArray?.let{rows->
+                        add("companion_sources",com.google.gson.JsonArray().also{clean->clean.addAll(rows)})
+                    }
+                })
+            })
+        }
+        add("roles",roles)
+    }
     /** Mutates only relation fields of a private preview copy; unrelated archive validation stays strict. */
     fun sanitize(root:JsonObject):RelationRestoreReport {
         var skipped=0
@@ -16,7 +37,8 @@ internal object RelationshipBackup {
             val deleted=tables["message_state"].asJsonArray.map{it.asJsonObject}.filter{it["deleted"].asInt==1}.map{it["message_id"].asLong}.toSet()
             val blocked=tables["companion_blocks"]?.asJsonArray?.map{it.asJsonObject["source_id"].asLong}?.toSet().orEmpty()
             fun current(ref:SourceRef)=ref.characterId==id&&ref.turnId in messages&&ref.turnId !in deleted&&ref.turnId !in blocked&&revisions[ref.turnId]==ref.version
-            for(raw in tables["companion_sources"]?.asJsonArray?:continue){
+            val sources=tables["companion_sources"]?.asJsonArray?:continue
+            for((index,raw) in sources.withIndex()){
                 val row=raw.asJsonObject;val proposal=JsonParser.parseString(row["proposal"].asString).asJsonObject
                 val relation=proposal["relationInput"]?.takeUnless{it.isJsonNull}?:continue
                 val valid=runCatching{
@@ -29,9 +51,9 @@ internal object RelationshipBackup {
                     val body=messages.getValue(input.source.turnId)["body"].asString
                     if(input.sourceHash!=null)require(input.sourceHash==RelationshipBackup.hash(body))
                     else proposal["quote"]?.takeIf{it.isJsonPrimitive}?.asString?.let{require(it.isEmpty()||it in body)}
-                    if(input!=original){proposal.add("relationInput",Gson().toJsonTree(input));row.addProperty("proposal",proposal.toString())}
+                    if(input!=original){proposal.add("relationInput",Gson().toJsonTree(input));sources.set(index,row.shallowCopy().apply{addProperty("proposal",proposal.toString())})}
                 }.isSuccess
-                if(!valid){proposal.remove("relationInput");row.addProperty("proposal",proposal.toString());skipped++}
+                if(!valid){proposal.remove("relationInput");sources.set(index,row.shallowCopy().apply{addProperty("proposal",proposal.toString())});skipped++}
             }
             val preferences=role["preferences"].asJsonObject
             preferences.keySet().filter{it.startsWith("relationship-cache:")}.forEach{preferences.remove(it)}

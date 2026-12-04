@@ -12,6 +12,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal object MessageNotifications {
+    const val TEST_TAG = "lianxu-banner-test"
+    const val TEST_ID = 10086
+    const val TEST_TITLE = "恋叙 · 横幅测试"
+    const val TEST_BODY = "看到顶部弹出这条消息，就说明悬浮横幅已经生效啦。"
+
+    fun postTestBanner(context: android.content.Context): Boolean {
+        if (!BannerNotificationStatus.read(context).canTest) return false
+        val manager=context.getSystemService(NotificationManager::class.java)
+        val open=android.content.Intent(context,LianxuActivity::class.java).apply {
+            flags=android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending=PendingIntent.getActivity(context,TEST_ID,open,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notice=Notification.Builder(context,CompanionNotifications.CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_email).setLargeIcon(avatar(null))
+            .setContentTitle(TEST_TITLE).setContentText(TEST_BODY).setStyle(Notification.BigTextStyle().bigText(TEST_BODY))
+            .setAutoCancel(true).setOnlyAlertOnce(false).setContentIntent(pending)
+            .setCategory(Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE).build()
+        return try { manager.notify(TEST_TAG,TEST_ID,notice); true } catch (_:SecurityException) { false }
+    }
+
     fun ensureChannel(manager: NotificationManager) {
         manager.createNotificationChannel(NotificationChannel(CompanionNotifications.CHANNEL, "角色新消息",
             NotificationManager.IMPORTANCE_HIGH).apply {

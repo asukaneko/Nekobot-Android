@@ -16,6 +16,13 @@ class ReplyAccountingTest {
         ReplyAccountingQueue.Item(ChatTurn("t$i","a",id,id+1,TurnState.COMPLETED,1,"fake",null),SourceRef("a",id,1),"用户原话$i","确实显示的正文$i",1000L+i,"COMPLETED")
     }
     private fun emptyBatch(rows:List<ReplyAccountingQueue.Item>)="""{"records":[${rows.joinToString{ """{"source":${it.source.turnId},"record":null}""" }}]}"""
+    @Test fun defaultIsFiveAndExistingSettingsUpgradeWithoutChangingSummary(){
+        val original=MemoryRules(summaryRounds=20).json().also{it.remove("reviewRounds")}
+        val value=MemoryRules.from(original)
+        assertEquals(5,value.reviewRounds);assertEquals(20,value.summaryRounds)
+        assertEquals(2,MemoryRules.from(value.copy(reviewRounds=2).json()).reviewRounds)
+        assertFalse(value.copy(reviewRounds=0).valid())
+    }
     @Test fun fiveTurnsUseOnePrivateModelRequest():Unit=runBlocking{
         val rows=items();val requests=mutableListOf<TextChatRequest>()
         val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{

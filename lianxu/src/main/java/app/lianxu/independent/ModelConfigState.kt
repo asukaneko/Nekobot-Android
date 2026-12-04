@@ -136,21 +136,21 @@ class ModelConfigState @JvmOverloads constructor(
         var attempted=false;var configurationConfirmed=false;var selectionConfirmed=false
         try {
             var old:ModelConfig?=null;var oldKey="";var resolved="";var keep=false;var committedRevision=""
-            val invalid=LocalStep.MODEL_CONFIG.observe(result = { result: String? -> if (result == null) LocalResult.COMPLETED else LocalResult.INVALID_INPUT }) { withContext(Dispatchers.IO){AppMutationGate.write<String?>{
+            val invalid=LocalStep.MODEL_CONFIG.observe(result = { result: String? -> if (result == null) LocalResult.COMPLETED else LocalResult.INVALID_INPUT }) { withContext(Dispatchers.IO){AppMutationGate.read<String?>{
                 if(protectOthers&&ModelPurpose.entries.any{it!=ModelPurpose.CHAT&&vault.purposeId(it)==config.id})throw SharedCreationModel()
                 old=vault.list().find{it.id==config.id}
                 if(old!=original)throw StaleModelEditor()
                 if(old!=null&&key.isNotEmpty()&&(originalRevision==null||vault.recordStamp(config.id)!=originalRevision))throw StaleModelEditor()
                 oldKey=if(old!=null)vault.secret(config.id)else""
                 resolved=ModelKeyDraft.resolve(old,config,key){oldKey}
-                ConfigRules.validate(config,resolved)?.let{return@write it}
+                ConfigRules.validate(config,resolved)?.let{return@read it}
                 val changedTarget=old?.probeTarget()!=config.probeTarget() || oldKey!=resolved
                 // A failed status invalidation must leave the old key in force, never attach its test to a new key.
                 if(changedTarget){statusStore.clearTestNow(config.id);tests=tests-config.id;connections=connections-config.id}
                 attempted=true
                 if(ModelKeyDraft.needsWrite(old,config,oldKey,resolved))vault.save(config,resolved)
                 configurationConfirmed=true
-                if(purpose!=null){HostModelSync.select(storage,vault,purpose,config.id);selectionConfirmed=true}
+                if(purpose!=null && vault.purposeId(purpose)!=config.id){HostModelSync.select(storage,vault,purpose,config.id);selectionConfirmed=true}
                 keep=probeStamp==stamp(config,resolved)&&probe.phase in setOf(ProbePhase.REACHABLE,ProbePhase.FAILED)
                 val pending=pendingTest
                 // Configuration and its status commit together: neither an old save nor an old clear can run after a newer key.

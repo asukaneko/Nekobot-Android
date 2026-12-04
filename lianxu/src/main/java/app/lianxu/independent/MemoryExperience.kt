@@ -41,7 +41,7 @@ import kotlinx.coroutines.launch
     var mode by rememberSaveable(friend.id){mutableStateOf(if(directMaintenance) "maintenance" else "browse")}
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editing by remember(friend.id){mutableStateOf(false)};var busy by remember(friend.id){mutableStateOf(false)};var error by remember(friend.id){mutableStateOf("")}
-    var versions by remember(friend.id){mutableStateOf<List<StoredMemory>?>(null)};var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
+    var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var sourceRows by remember(friend.id){mutableStateOf<List<SourceDialogue>?>(null)};var sourceEdit by remember(friend.id){mutableStateOf<SourceDialogue?>(null)};var demote by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var coreGoal by rememberSaveable(friend.id){mutableStateOf("")}
     var failure by remember(friend.id){mutableStateOf<MemoryBatchRepository.Failure?>(null)}
@@ -61,7 +61,6 @@ import kotlinx.coroutines.launch
             DropdownMenu(detailMenu,{detailMenu=false}){
                 DropdownMenuItem({Text(if(detail.core)"改为普通记忆" else "设为核心")},{detailMenu=false;if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},enabled=!summarizing)
                 DropdownMenuItem({Text(if(detail.locked)"解锁" else "锁定")},{detailMenu=false;action{repo.setLock(friend.id,detail.id,!detail.locked)}},enabled=!summarizing,modifier=Modifier.testTag("memory-lock-toggle"))
-                DropdownMenuItem({Text("版本历史")},{detailMenu=false;action{versions=repo.history(friend.id,detail.id)}})
                 DropdownMenuItem({Text("查看来源快照")},{detailMenu=false;evidence=detail})
             }
         } else if(mode=="browse"&&detail==null)Box{TextButton({listMenu=true}){Text(if(reviews.any{!it.acknowledged}||budget?.overGoal==true)"更多 •" else "更多")};DropdownMenu(listMenu,{listMenu=false}){DropdownMenuItem({Text("总结记忆与维护")},{listMenu=false;mode="maintenance"},modifier=Modifier.testTag("memory-maintenance"));if(candidates.isNotEmpty())DropdownMenuItem({Text("待核对 ${candidates.size} 条")},{listMenu=false;mode="candidates"},modifier=Modifier.testTag("memory-candidates"))}}})
@@ -162,12 +161,41 @@ import kotlinx.coroutines.launch
         }
     }
 
-    deleting?.let{m->AlertDialog({deleting=null},title={Text("删除这条记忆？")},text={Text("删除后她不会再想起这件事。")},confirmButton={TextButton({action{repo.deleteMemory(friend.id,m.id);deleting=null;detailId=null}},enabled=!summarizing&&!busy,modifier=Modifier.testTag("memory-delete-confirm")){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({deleting=null}){Text("取消")}})}
+    deleting?.let{m->AlertDialog({deleting=null},title={Text("删除这条记忆？")},text={Text("删除后，她的记忆里就不会再有这条记录（聊天原话仍会保留）。")},confirmButton={TextButton({action{repo.deleteMemory(friend.id,m.id);deleting=null;detailId=null}},enabled=!summarizing&&!busy,modifier=Modifier.testTag("memory-delete-confirm")){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({deleting=null}){Text("取消")}})}
     if(editing)MemoryV2Editor(detail,{editing=false},!summarizing){text,c,a,t,d,l,core,lock,birthday->action{repo.manualSave(friend.id,detail?.id,text,c,core,lock,a,t,d,l,birthday);editing=false}}
-    demote?.let{m->AlertDialog({demote=null},title={Text("改为普通记忆？")},text={Text("只取消核心标记，正文、来源、锁定和历史保留。")},confirmButton={TextButton({action{repo.chooseCore(friend.id,m.id,m.version,false);demote=null}},enabled=!summarizing,modifier=Modifier.testTag("core-demote-confirm")){Text("确认改为普通")}},dismissButton={TextButton({demote=null}){Text("取消")}})}
-    evidence?.let{m->AlertDialog({evidence=null},title={Text("来源快照")},text={Column(Modifier.verticalScroll(rememberScrollState())){if(!m.category.modern)Text("原分类：${m.category.label}，原文与历史保留。 ");if(m.evidence.isEmpty())Text("人工记录，没有模型原话证据。");m.evidence.forEach{e->Text("${e.source.turnId}@${e.source.version} · ${if(e.side=="image")"模型图片或视频观察，非用户原话；原附件消息 ${e.image?.imageSource?.turnId}"else e.side}\n${e.snapshot}\n")};Text("已编辑或撤回的来源仅作历史快照。")}},confirmButton={TextButton({evidence=null}){Text("关闭")}})}
-    versions?.let{rows->AlertDialog({versions=null},title={Text("版本历史")},text={Column(Modifier.verticalScroll(rememberScrollState())){rows.forEach{m->Text("v${m.version} · ${m.text}");TextButton({action{repo.restore(friend.id,m.id,m.version);versions=null}},enabled=!summarizing){Text("恢复为新版本")}}}},confirmButton={TextButton({versions=null}){Text("关闭")}})}
-    sourceRows?.let{rows->AlertDialog({sourceRows=null},title={Text("聊天原话")},text={Column(Modifier.verticalScroll(rememberScrollState())){rows.forEach{s->Text("${s.source.turnId}@${s.source.version}\n我：${s.user.text}\n${if(s.assistant==null)"" else friend.name+"："+s.assistant.text}");TextButton({sourceRows=null;sourceEdit=s}){Text("编辑 / 撤回 / 历史")}}}},confirmButton={TextButton({sourceRows=null}){Text("关闭")}})}
+    demote?.let{m->AlertDialog({demote=null},title={Text("改为普通记忆？")},text={Text("只取消核心标记，保留正文、来源和锁定状态。")},confirmButton={TextButton({action{repo.chooseCore(friend.id,m.id,m.version,false);demote=null}},enabled=!summarizing,modifier=Modifier.testTag("core-demote-confirm")){Text("确认改为普通")}},dismissButton={TextButton({demote=null}){Text("取消")}})}
+    evidence?.let { memory ->
+        val close={evidence=null}
+        BackupSheet("来源快照","已编辑或撤回的来源仅作快照。",close,footer={BackupCancel(close,label="关闭")}) {
+            if(!memory.category.modern)Text("原分类：${memory.category.label}",color=Muted)
+            if(memory.evidence.isEmpty())Text("人工记录，没有模型原话证据。",color=Muted)
+            memory.evidence.forEach { entry ->
+                SheetPanel {
+                    Text(when(entry.side){"image"->"图片或视频观察（非用户原话）";"user"->"用户原话";else->"角色原话"},style=MaterialTheme.typography.titleSmall,color=Ink)
+                    Text(entry.snapshot,color=Ink)
+                    Text("来源 ${entry.source.turnId} · 修订 ${entry.source.version}",style=MaterialTheme.typography.labelSmall,color=Muted)
+                }
+            }
+        }
+    }
+    sourceRows?.let { rows ->
+        val close={sourceRows=null}
+        BackupSheet("聊天原话","",close,footer={BackupCancel(close,label="关闭")}) {
+            if(rows.isEmpty())Text("还没有聊天原话。",color=Muted)
+            rows.forEach { dialogue ->
+                SheetPanel {
+                    Text("我",style=MaterialTheme.typography.labelLarge,color=GreenText)
+                    Text(dialogue.user.text,color=Ink)
+                    dialogue.assistant?.let {
+                        HorizontalDivider(color=Line,thickness=.5.dp)
+                        Text(friend.name,style=MaterialTheme.typography.labelLarge,color=GreenText)
+                        Text(it.text,color=Ink)
+                    }
+                    OutlinedButton({sourceRows=null;sourceEdit=dialogue},Modifier.align(Alignment.End),border=BorderStroke(1.dp,Line)) {Text("编辑 / 撤回原话",color=Ink)}
+                }
+            }
+        }
+    }
     sourceEdit?.let{s->SourceEditor(repo,s,{sourceEdit=null}){impact->action{SourceChanges(repo).confirm(impact);sourceEdit=null}}}
 }
 
@@ -177,19 +205,49 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
     var tags by rememberSaveable{mutableStateOf(old?.tags?.joinToString("，").orEmpty())};var due by rememberSaveable{mutableStateOf(old?.dueDate.orEmpty())};var life by rememberSaveable{mutableStateOf(old?.life?:MemoryLife.ACTIVE)}
     var birthday by rememberSaveable{mutableStateOf(old?.annualMonthDay.orEmpty())}
     var core by rememberSaveable{mutableStateOf(old?.core?:false)};var lock by rememberSaveable{mutableStateOf(old?.locked?:true)};var menu by remember{mutableStateOf(false)};var lifeMenu by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
-    AlertDialog(dismiss,title={Text(if(old==null)"记下一件小事" else "编辑记忆")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+    BackupSheet(if(old==null)"记下一件小事" else "编辑记忆","",dismiss,footer={
+        BackupActions(dismiss,"保存","memory-save",enabled=editable&&text.isNotBlank()){
+            try {
+                val parsed=MemoryFacets.parseTags(tags)
+                MemoryFacets.dueDate(due)
+                if(birthday.isNotBlank())MemoryDates.monthDay(birthday)
+                save(text,category,about,parsed,due,life,core,lock,birthday.takeUnless{it==old?.annualMonthDay.orEmpty()})
+            } catch(_:Exception){error="请检查标签数量、长度和日期格式。"}
+        }
+    }) {
         AppField(text,{text=it.take(8000)},"记忆内容","memory-text",minLines=3)
-        Box{TextButton({menu=true},modifier=Modifier.testTag("memory-category-picker")){Text(category.label)};DropdownMenu(menu,{menu=false}){MemoryCategory.entries.filter{it.modern}.forEach{c->DropdownMenuItem({Text(c.label)},{category=c;menu=false},modifier=Modifier.testTag("category-option-${c.name}"))}}}
+        Column(Modifier.fillMaxWidth().background(Chrome,backupPanel)) {
+            Box {
+                SheetSettingRow("分类："+category.label,Modifier.testTag("memory-category-picker")){menu=true}
+                DropdownMenu(menu,{menu=false}) { MemoryCategory.entries.filter{it.modern}.forEach { c ->
+                    DropdownMenuItem({Text(c.label)},{category=c;menu=false},modifier=Modifier.testTag("category-option-${c.name}"))
+                } }
+            }
+            HorizontalDivider(color=Line,thickness=.5.dp)
+            Box {
+                SheetSettingRow("状态："+lifeLabel(life)){lifeMenu=true}
+                DropdownMenu(lifeMenu,{lifeMenu=false}) { MemoryLife.entries.forEach { l ->
+                    DropdownMenuItem({Text(lifeLabel(l))},{life=l;lifeMenu=false},modifier=Modifier.testTag("life-${l.name}"))
+                } }
+            }
+        }
         Text("关于谁",style=MaterialTheme.typography.labelLarge);Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){MemoryAbout.entries.forEach{a->MemoryChoice(about==a,{about=a},{Text(a.label)},modifier=Modifier.testTag("about-${a.name}").heightIn(min=48.dp))}}
         AppField(tags,{tags=it.take(400)},"主题标签（逗号分隔）","memory-tags",true)
         AppField(birthday,{birthday=it.take(5)},"年度生日 MM-DD（可空，不猜年份）","memory-birthday",true)
         AppField(due,{due=it.take(10)},"到期提醒 YYYY-MM-DD（可空）","memory-due",true)
         Text("到期只提醒，不会自动完成。双方也只属于当前AI。",style=MaterialTheme.typography.bodySmall,color=Muted)
-        Box{TextButton({lifeMenu=true}){Text("状态："+lifeLabel(life))};DropdownMenu(lifeMenu,{lifeMenu=false}){MemoryLife.entries.forEach{l->DropdownMenuItem({Text(lifeLabel(l))},{life=l;lifeMenu=false},modifier=Modifier.testTag("life-${l.name}"))}}}
-        Row(verticalAlignment=Alignment.CenterVertically){Text("核心",Modifier.weight(1f));Switch(core,{core=it},Modifier.testTag("memory-core"));Spacer(Modifier.width(12.dp));Text("锁定");Switch(lock,{lock=it},Modifier.testTag("memory-lock"))}
+        SheetPanel {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("核心记忆",Modifier.weight(1f));Switch(core,{core=it},Modifier.testTag("memory-core"))
+            }
+            HorizontalDivider(color=Line,thickness=.5.dp)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("锁定",Modifier.weight(1f));Switch(lock,{lock=it},Modifier.testTag("memory-lock"))
+            }
+        }
         if(!editable)Text("正在总结记忆，结束或停止后可保存；草稿保留。",style=MaterialTheme.typography.bodySmall,color=Muted)
         if(error.isNotEmpty())Text(error,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-    }},modifier=Modifier.imePadding(),confirmButton={TextButton({try{val parsed=MemoryFacets.parseTags(tags);MemoryFacets.dueDate(due);if(birthday.isNotBlank())MemoryDates.monthDay(birthday);save(text,category,about,parsed,due,life,core,lock,birthday.takeUnless{it==old?.annualMonthDay.orEmpty()})}catch(_:Exception){error="请检查标签数量、长度和日期格式。"}},enabled=editable&&text.isNotBlank(),modifier=Modifier.testTag("memory-save")){Text("保存")}},dismissButton={TextButton(dismiss){Text("取消")}})
+    }
 }
 
 @Composable private fun MemoryChoice(selected:Boolean,onClick:()->Unit,label:@Composable ()->Unit,modifier:Modifier=Modifier){

@@ -41,6 +41,26 @@ internal object ChatVideos {
         val rotation=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?.takeIf{it in setOf(0,90,180,270)}?:0
         Info(mime,width,height,duration,rotation)
     }
+    private val thumbnails=object:android.util.LruCache<Pair<String,ChatImageRef>,Bitmap>(8*1024*1024){
+        override fun sizeOf(key:Pair<String,ChatImageRef>,value:Bitmap)=value.allocationByteCount
+    }
+    fun cachedThumbnail(database:String,ref:ChatImageRef,load:()->Bitmap):Bitmap=synchronized(ImagePixels.thumbnailGate){
+        val key=database to ref
+        thumbnails.get(key)?.let{return@synchronized it}
+        // The frame stays cheap to reopen after a long scroll evicts it from RAM.
+        val file=File(ImageDisk.root(),"video-"+stableDigest(database+":"+ref.hash)+".thumb.jpg")
+        val bitmap=android.graphics.BitmapFactory.decodeFile(file.path) ?: load().also { frame ->
+            val atomic=android.util.AtomicFile(file)
+            runCatching {
+                val stream=atomic.startWrite()
+                try{check(frame.compress(Bitmap.CompressFormat.JPEG,85,stream));atomic.finishWrite(stream)}
+                catch(e:Exception){atomic.failWrite(stream);throw e}
+            }
+        }
+        thumbnails.put(key,bitmap)
+        bitmap
+    }
+    fun clearThumbnails()=thumbnails.evictAll()
     fun thumbnail(source:ImageSource,edge:Int=512):Bitmap=withRetriever(requireNotNull(source.file)){retriever->
         val info=inspect(requireNotNull(source.file))
         val scale=minOf(1.0,edge.toDouble()/maxOf(info.displayWidth,info.displayHeight))

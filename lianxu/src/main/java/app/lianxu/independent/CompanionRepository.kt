@@ -19,7 +19,7 @@ private class ReviewAttributionUnavailable:IllegalStateException()
 internal class CompanionRepository(internal val store:Store,private val now:()->Long=System::currentTimeMillis) {
     internal fun clock()=now()
     private val repo=ProcessingRepository(store)
-    private val gson=Gson()
+    internal val gson=Gson()
     companion object {
         fun create(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS companion_vectors(role TEXT NOT NULL,source_id INTEGER NOT NULL,revision INTEGER NOT NULL,config_stamp TEXT NOT NULL,fingerprint TEXT NOT NULL,dimension INTEGER NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(role,source_id),FOREIGN KEY(role,source_id) REFERENCES messages(friend_id,id) ON DELETE CASCADE)")
@@ -35,18 +35,17 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         }
         /** Deny old raw dialogue and derivatives immediately, including legacy extraction. */
         fun aiAllowed(db:SQLiteDatabase,role:String,id:Long):Boolean {
-            if(db.rawQuery("SELECT 1 FROM companion_blocks WHERE role=? AND source_id=?",arrayOf(role,id.toString())).use{it.moveToFirst()})return false
-            return !db.rawQuery("SELECT 1 FROM companion_uses u LEFT JOIN chat_turns t ON t.friend_id=u.role AND t.user_message_id=u.source_id LEFT JOIN companion_blocks b ON b.role=u.role AND b.source_id=u.source_id LEFT JOIN message_state ms ON ms.message_id=u.source_id WHERE u.role=? AND u.turn_source=? AND (b.source_id IS NOT NULL OR t.id IS NULL OR t.source_revision<>u.revision OR COALESCE(ms.deleted,0)=1) LIMIT 1",arrayOf(role,id.toString())).use{it.moveToFirst()}
+            return !db.rawQuery("SELECT 1 FROM companion_blocks WHERE role=? AND source_id=?",arrayOf(role,id.toString())).use{it.moveToFirst()}
         }
-        fun bump(db:SQLiteDatabase,role:String,keepAppointments:Boolean=false){
+        fun bump(db:SQLiteDatabase,role:String,keepAppointments:Boolean=false,sourceOnly:Boolean=false){
             db.execSQL("INSERT OR IGNORE INTO companion_state(role,owner) VALUES(?,?)",arrayOf<Any>(role,CompanionRuntime.owner))
             db.execSQL("UPDATE companion_state SET epoch=epoch+1 WHERE role=?",arrayOf<Any>(role))
             db.execSQL("UPDATE companion_opportunities SET state='queued',owner='',attempt=attempt+1 WHERE role=? AND state='running'",arrayOf<Any>(role))
             if(!keepAppointments){
                 // Automatic thoughts can depend on the changed material. Promises have their own original source and revision.
-                db.execSQL("""UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND state='queued' AND (id LIKE 'daily:%' OR NOT EXISTS(
+                db.execSQL("""UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND id NOT LIKE 'daily:manual:%' AND ((state IN ('queued','failed') AND ?=0 AND id LIKE 'daily:%') OR (state='queued' AND source_id IS NOT NULL AND NOT EXISTS(
                     SELECT 1 FROM chat_turns t LEFT JOIN message_state m ON m.message_id=t.user_message_id LEFT JOIN companion_blocks b ON b.role=t.friend_id AND b.source_id=t.user_message_id
-                    WHERE t.friend_id=companion_opportunities.role AND t.user_message_id=companion_opportunities.source_id AND t.source_revision=companion_opportunities.revision AND COALESCE(m.deleted,0)=0 AND b.source_id IS NULL))""",arrayOf<Any>(role))
+                    WHERE t.friend_id=companion_opportunities.role AND t.user_message_id=companion_opportunities.source_id AND t.source_revision=companion_opportunities.revision AND COALESCE(m.deleted,0)=0 AND b.source_id IS NULL)))""",arrayOf<Any>(role,if(sourceOnly)1 else 0))
             }
         }
     }
@@ -55,7 +54,39 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         return db.rawQuery("SELECT epoch,policy_version,policy FROM companion_state WHERE role=?",arrayOf(role)).use{it.moveToFirst();Triple(it.getLong(0),it.getLong(1),it.getString(2))}
     }
     internal fun refCurrent(db:SQLiteDatabase,r:SourceRef)=!db.rawQuery("SELECT 1 FROM companion_blocks WHERE role=? AND source_id=?",arrayOf(r.characterId,r.turnId.toString())).use{it.moveToFirst()}&&db.rawQuery("SELECT 1 FROM chat_turns t LEFT JOIN message_state ms ON ms.message_id=t.user_message_id WHERE t.friend_id=? AND t.user_message_id=? AND t.source_revision=? AND COALESCE(ms.deleted,0)=0",arrayOf(r.characterId,r.turnId.toString(),r.version.toString())).use{it.moveToFirst()}
-    private fun sourceRefs(db:SQLiteDatabase,role:String)=db.rawQuery("SELECT t.user_message_id,t.source_revision FROM chat_turns t WHERE t.friend_id=? AND (t.state='COMPLETED' OR EXISTS(SELECT 1 FROM companion_sources s WHERE s.role=t.friend_id AND s.source_id=t.user_message_id AND s.revision=t.source_revision)) ORDER BY t.user_message_id",arrayOf(role)).use{c->buildList{while(c.moveToNext()){val r=SourceRef(role,c.getLong(0),c.getLong(1));if(refCurrent(db,r))add(r)}}}
+    private fun sourceRefs(db:SQLiteDatabase,role:String):List<SourceRef> =
+        db.rawQuery("""SELECT t.user_message_id,t.source_revision FROM chat_turns t
+            LEFT JOIN message_state m ON m.message_id=t.user_message_id
+            LEFT JOIN companion_blocks b ON b.role=t.friend_id AND b.source_id=t.user_message_id
+            WHERE t.friend_id=? AND COALESCE(m.deleted,0)=0 AND b.source_id IS NULL AND
+            (t.state='COMPLETED' OR EXISTS(SELECT 1 FROM companion_sources s
+                WHERE s.role=t.friend_id AND s.source_id=t.user_message_id AND s.revision=t.source_revision))
+            ORDER BY t.user_message_id""",arrayOf(role)).use{c->buildList{while(c.moveToNext())add(SourceRef(role,c.getLong(0),c.getLong(1)))}}
+    private fun sourcesCurrent(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
+        // Both freshly built and persisted snapshots retain user-message order; an accounting
+        // batch may hold only a prefix. New sources outside that set do not invalidate it.
+        val refs=s.sources
+        if(refs.isEmpty())return true
+        val expected=if((1 until refs.size).any{refs[it].turnId<refs[it-1].turnId})refs.sortedBy{it.turnId} else refs
+        return db.rawQuery("""SELECT t.user_message_id,t.source_revision FROM chat_turns t
+            LEFT JOIN message_state m ON m.message_id=t.user_message_id
+            LEFT JOIN companion_blocks b ON b.role=t.friend_id AND b.source_id=t.user_message_id
+            WHERE t.friend_id=? AND COALESCE(m.deleted,0)=0 AND b.source_id IS NULL
+            ORDER BY t.user_message_id""",arrayOf(s.role)).use{c->
+            var i=0
+            while(i<expected.size && c.moveToNext()){
+                val next=expected[i];val id=c.getLong(0)
+                if(id<next.turnId)continue
+                if(id!=next.turnId)return@use false
+                val version=c.getLong(1)
+                do{
+                    val ref=expected[i++]
+                    if(ref.characterId!=s.role || ref.version!=version)return@use false
+                }while(i<expected.size && expected[i].turnId==id)
+            }
+            i==expected.size
+        }
+    }
     suspend fun sourceFor(turn:ChatTurn):SourceRef=repo.read{db->db.rawQuery("SELECT source_revision FROM chat_turns WHERE id=? AND friend_id=? AND user_message_id=? AND state='PENDING' AND attempt=?",arrayOf(turn.id,turn.friendId,turn.userMessageId.toString(),turn.attempt.toString())).use{check(it.moveToFirst());SourceRef(turn.friendId,turn.userMessageId,it.getLong(0))}}
     suspend fun beginInput(role:String)=repo.tx{db->
         state(db,role)
@@ -87,16 +118,23 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     }
     suspend fun cached(turn:ChatTurn):ExperienceProposal?=repo.read{db->db.rawQuery("SELECT s.proposal FROM companion_sources s JOIN chat_turns t ON t.friend_id=s.role AND t.user_message_id=s.source_id AND t.source_revision=s.revision WHERE t.id=?",arrayOf(turn.id)).use{if(it.moveToFirst())gson.fromJson(it.getString(0),ExperienceProposal::class.java)else null}}
     suspend fun experiences(role:String)=repo.read{experiences(it,role)}
-    internal fun experiences(db:SQLiteDatabase,role:String):List<CompanionExperience> = db.rawQuery("SELECT source_id,revision,proposal FROM companion_sources WHERE role=?",arrayOf(role)).use{c->buildList{
+    internal fun experiences(db:SQLiteDatabase,role:String):List<CompanionExperience> = db.rawQuery("""SELECT s.source_id,s.revision,s.proposal
+        FROM companion_sources s JOIN chat_turns t ON t.friend_id=s.role AND t.user_message_id=s.source_id AND t.source_revision=s.revision
+        LEFT JOIN message_state ms ON ms.message_id=t.user_message_id LEFT JOIN companion_blocks b ON b.role=s.role AND b.source_id=s.source_id
+        WHERE s.role=? AND COALESCE(ms.deleted,0)=0 AND b.source_id IS NULL ORDER BY s.source_id,s.revision""",arrayOf(role)).use{c->buildList{
         while(c.moveToNext()){val source=SourceRef(role,c.getLong(0),c.getLong(1));val p=gson.fromJson(c.getString(2),ExperienceProposal::class.java)
-            if(refCurrent(db,source)&&p.memory.isNotBlank())add(CompanionExperience(source,p.memory,p.quote))}
+            if(p.memory.isNotBlank())add(CompanionExperience(source,p.memory,p.quote))}
     }}
-    suspend fun snapshot(role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE):CompanionSnapshot=repo.tx{db->snapshot(db,role,query,semantic,tokenBudget)}
-    private fun snapshot(db:SQLiteDatabase,role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE):CompanionSnapshot {
-        val s=state(db,role);val refs=sourceRefs(db,role)
+    suspend fun snapshot(role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null):CompanionSnapshot=repo.tx{db->snapshot(db,role,query,semantic,tokenBudget,cache)}
+    private fun snapshot(db:SQLiteDatabase,role:String,query:String="",semantic:Map<SourceRef,Double> = emptyMap(),tokenBudget:Int=Int.MAX_VALUE,cache:RoleReplayCache?=null):CompanionSnapshot {
+        val s=state(db,role);val refs=sourceRefs(db,role);val currentRefs=refs.toHashSet()
         val rows=db.rawQuery("SELECT source_id,revision,created,proposal,committed FROM companion_sources WHERE role=? ORDER BY created",arrayOf(role)).use{c->buildList{while(c.moveToNext()){
             val ref=SourceRef(role,c.getLong(0),c.getLong(1))
-            if(refCurrent(db,ref))add(Triple(ref,c.getLong(2),gson.fromJson(c.getString(3),ExperienceProposal::class.java) to (c.getInt(4)==1)))
+            if(ref in currentRefs){
+                val raw=c.getString(3)
+                val proposal=cache?.proposal(gson,ref,raw)?:gson.fromJson(raw,ExperienceProposal::class.java)
+                add(Triple(ref,c.getLong(2),proposal to (c.getInt(4)==1)))
+            }
         }}}
         val latest=rows.lastOrNull{it.third.first.emotion!="unknown"}
         val support=rows.filter{it.third.second&&it.third.first.relationship=="appreciation"}
@@ -107,8 +145,8 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val materialNow=now()
         var remaining=tokenBudget.coerceAtLeast(0)
         val selected=ranked.take(repo.memoryRules(db).first.relatedCount).filter{r->val cost=ConservativeTokens.tokens(ExperiencePresentation.experience(r.first,r.second,r.third.first.memory,materialNow)+"\n");if(cost<=remaining){remaining-=cost;true}else false}
-        val roleState=roleContext(db,role)
         val relation=relationship(db,role)
+        val roleState=roleContext(db,role,cache=cache,relationView=relation)
         // The reply round uses this body without the tone line; the control lookup keeps the full body.
         // Reply and proactive contact share the same state/evidence, without a prescribed tone.
         val contactFacts=contactFacts(db,role,materialNow)
@@ -153,7 +191,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     }
     internal fun current(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val st=state(db,s.role)
-        return st.first==s.epoch&&st.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&s.sources.all{refCurrent(db,it)}
+        return st.first==s.epoch&&st.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)
     }
     suspend fun current(s:CompanionSnapshot)=repo.tx{current(it,s)}
     /** C1 is keyed by the real source revision, independent of chat retries. */
@@ -237,7 +275,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     /** New inputs do not invalidate background work. Withdrawals, profile and permissions still do. */
     internal fun accountingCurrent(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val current=state(db,s.role)
-        return current.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&s.sources.all{refCurrent(db,it)}&&s.accountingRevision==stableDigest(gson.toJson(RelationStorage.read(db,s.role)))
+        return current.second==s.policyVersion&&repo.characterStamp(db,s.role)==s.characterStamp&&store.persona(db)==s.persona&&sourcesCurrent(db,s)&&s.accountingRevision==stableDigest(gson.toJson(RelationStorage.read(db,s.role)))
     }
     internal suspend fun finishReviewBatch(batch:ReplyAccountingQueue.Batch,items:List<ReplyAccountingQueue.Item>,records:Map<Long,com.google.gson.JsonObject?>,s:CompanionSnapshot,reviewAt:Long,active:()->Boolean):Boolean=try{repo.tx{db->
         if(ReplyAccountingQueue.batch(db,s.role)!=batch||!active()||!accountingCurrent(db,s))return@tx false
@@ -271,7 +309,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
                 check(p.control=="none"||cached?.let{it.controlChecked&&it.control==p.control&&it.targets==p.targets}==true)
                 check(saveProposal(db,item.turn,item.source.version,p,s,true))
                 // Immediate actions have already been applied. This transaction only publishes review state.
-                commitAccounting(db,item.turn,item.source.version,s.copy(sources=s.sources.filter{it.turnId<item.source.turnId}),schedule=false)
+                commitAccounting(db,item.turn,item.source.version,s,schedule=false)
                 item.turn.assistantMessageId?.let{id->db.insertWithOnConflict("companion_receipts",null,ContentValues().apply{put("message_id",id);put("role",s.role);put("delivery","chat")},SQLiteDatabase.CONFLICT_IGNORE)}
             }
             ReplyAccountingQueue.done(db,item)
@@ -293,8 +331,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         // Locks protect ordinary editing, not a user's withdrawal of AI-use permission.
         val affected=mutableSetOf<String>()
         repo.memories(db,role).forEach{m->
-            val historical=db.rawQuery("SELECT json FROM memory_history WHERE memory_id=?",arrayOf(m.id)).use{c->buildList{while(c.moveToNext())add(StoredMemory.from(org.json.JSONObject(c.getString(0))))}}
-            if((historical+m).any{it.evidence.any{e->(e.source.characterId==role&&e.source.turnId==id)||(e.image?.imageSource?.characterId==role&&e.image?.imageSource?.turnId==id)}}){
+            if(m.evidence.any{e->(e.source.characterId==role&&e.source.turnId==id)||(e.image?.imageSource?.characterId==role&&e.image?.imageSource?.turnId==id)}){
                 affected.add(m.id)
                 if(m.valid)repo.saveMemory(db,m.copy(version=m.version+1,valid=false))
             }
@@ -332,7 +369,6 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     fun finishReply(db:SQLiteDatabase,turn:ChatTurn,s:CompanionSnapshot){
         check(current(db,s))
         val id=db.rawQuery("SELECT assistant_message_id FROM chat_turns WHERE id=? AND state='COMPLETED'",arrayOf(turn.id)).use{check(it.moveToFirst());it.getLong(0)}
-        s.sources.filter{it.turnId!=turn.userMessageId}.forEach{r->db.execSQL("INSERT OR IGNORE INTO companion_uses(role,turn_source,source_id,revision) VALUES(?,?,?,?)",arrayOf<Any>(turn.friendId,turn.userMessageId,r.turnId,r.version))}
         db.insertWithOnConflict("companion_receipts",null,ContentValues().apply{put("message_id",id);put("role",turn.friendId);put("delivery","chat")},SQLiteDatabase.CONFLICT_IGNORE)
     }
     /** Kept for existing import/repository callers; the live reply uses finishReply. */
@@ -346,7 +382,6 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     private fun commitAccounting(db:SQLiteDatabase,turn:ChatTurn,revision:Long,s:CompanionSnapshot,fallback:ExperienceProposal=ExperienceProposal(),schedule:Boolean=true){
         val p=db.rawQuery("SELECT proposal FROM companion_sources WHERE role=? AND source_id=? AND revision=?",arrayOf(turn.friendId,turn.userMessageId.toString(),revision.toString())).use{if(it.moveToFirst())gson.fromJson(it.getString(0),ExperienceProposal::class.java)else fallback}
         db.execSQL("UPDATE companion_sources SET committed=1 WHERE role=? AND source_id=? AND revision=?",arrayOf<Any>(turn.friendId,turn.userMessageId,revision))
-        s.sources.filter{it.turnId!=turn.userMessageId}.forEach{r->db.execSQL("INSERT OR IGNORE INTO companion_uses(role,turn_source,source_id,revision) VALUES(?,?,?,?)",arrayOf<Any>(turn.friendId,turn.userMessageId,r.turnId,r.version))}
         relationship(db,turn.friendId)
         val reason=p.understanding?.future?.timing?:p.reconsider
         if(schedule&&reason!=null&&p.control=="none"&&!p.controlChecked&&s.policy=="enabled"){
@@ -356,6 +391,27 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         }
     }
     private fun opportunities(db:SQLiteDatabase,where:String,args:Array<String>)=db.rawQuery("SELECT id,role,source_id,revision,epoch,policy_version,not_before,expires_at,reason,state,attempt FROM companion_opportunities WHERE $where",args).use{c->buildList{while(c.moveToNext())add(CompanionOpportunity(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6),c.getLong(7),c.getString(8),c.getString(9),c.getInt(10)))}}
+    suspend fun queuedForRole(role:String)=repo.read{db-> opportunities(db,
+        "role=? AND state='queued' AND policy_version=(SELECT policy_version FROM companion_state WHERE role=? AND policy='enabled') ORDER BY not_before,id",arrayOf(role,role))}
+    suspend fun planStatus(role:String)=repo.read{db->
+        val at=now()
+        val pace=ContactPace.read(db,role,at)
+        val zone=java.time.ZoneId.systemDefault()
+        val quiet=QuietHours.read(db)
+        db.rawQuery("SELECT plan_ran_at,plan_due,plan_error FROM companion_state WHERE role=?",arrayOf(role)).use{
+            val present=it.moveToFirst()
+            CompanionPlanStatus(if(present)it.getLong(0) else 0,(if(present)it.getLong(1) else 0L).takeIf{due->due>0} ?: DailyPlanSettings.read(db).nextPlanAt(at,quiet,zone),pace.streak,pace.streak>=3,if(present)it.getString(2) else "")
+        }
+    }
+    suspend fun addManualOpportunity(role:String,targetAt:Long)=repo.tx{db->
+        val (epoch,version,policy)=state(db,role)
+        require(policy=="enabled" && targetAt>now()){"请选择未来的联系时间，并确认已允许主动联系"}
+        db.execSQL("INSERT INTO companion_opportunities(id,role,source_id,revision,epoch,policy_version,not_before,expires_at,reason,state) VALUES(?,?,NULL,0,?,?,?,0,'用户留下的联系时间','queued')",
+            arrayOf<Any>("daily:manual:"+java.util.UUID.randomUUID(),role,epoch,version,targetAt))
+    }
+    suspend fun cancelOpportunity(role:String,id:String)=repo.tx{db->
+        db.update("companion_opportunities",ContentValues().apply{put("state","cancelled")},"role=? AND id=? AND state='queued'",arrayOf(role,id))==1
+    }
     suspend fun queued()=repo.read{opportunities(it,"state='queued'",emptyArray())}
     /** Source validity is checked before model IO and again before sending; no contact quota. */
     private fun contactAllowed(db:SQLiteDatabase,o:CompanionOpportunity):ContactPermission {
@@ -376,6 +432,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         db.execSQL("UPDATE companion_opportunities SET state='cancelled',attempt=attempt+1,owner='' WHERE id=?",arrayOf<Any>(o.id))
         return false
     }
+    internal fun inputPendingIn(db:SQLiteDatabase,role:String)=pending(db,role)
     private fun pending(db:SQLiteDatabase,role:String)=db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",arrayOf(role)).use{it.moveToFirst()}
     suspend fun inputPending(role:String)=repo.read{pending(it,role)}
     private fun eligible(db:SQLiteDatabase,o:CompanionOpportunity)=permitted(db,o)&&!pending(db,o.role)
@@ -388,7 +445,8 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     }
     private fun skipDaily(db:SQLiteDatabase,o:CompanionOpportunity):Boolean {
         val at=now()
-        return o.id.startsWith("daily:") && (ContactPace.read(db,o.role,at).skip(at) || QuietHours.read(db).contains(at,java.time.ZoneId.systemDefault()) || o.expiresAt>0 && at>=o.expiresAt)
+        if (o.id.startsWith("daily:manual:")) return o.expiresAt > 0 && at >= o.expiresAt
+        return o.id.startsWith("daily:") && (ContactPace.read(db,o.role,at).skip(at,DailyPlanSettings.read(db).maxPerDay) || QuietHours.read(db).contains(at,java.time.ZoneId.systemDefault()) || o.expiresAt>0 && at>=o.expiresAt)
     }
     suspend fun claim(id:String,owner:String):CompanionOpportunity?=repo.tx{db->
         val o=opportunities(db,"id=?",arrayOf(id)).firstOrNull()?:return@tx null
@@ -423,7 +481,6 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         db.execSQL("UPDATE companion_opportunities SET state=?,reason=? WHERE id=?",arrayOf<Any>(d.action,d.reason,o.id))
         if(d.action!="send")return@tx null
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",o.role);put("body",d.text);put("mine",0);put("created",now())})
-        s.sources.forEach{r->db.execSQL("INSERT OR IGNORE INTO companion_uses(role,turn_source,source_id,revision) VALUES(?,?,?,?)",arrayOf<Any>(o.role,message,r.turnId,r.version))}
         db.insertOrThrow("companion_receipts",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("opportunity_id",o.id);put("delivery","ready")})
         db.insertOrThrow("companion_action_learning",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("considered",ProactiveLearningUse.encode(d.consideredLearningIds));put("used",ProactiveLearningUse.encode(d.usedLearningIds));put("judgment",d.judgmentKind)})
         // A new model-chosen opportunity, not a retry of this already-sent message.

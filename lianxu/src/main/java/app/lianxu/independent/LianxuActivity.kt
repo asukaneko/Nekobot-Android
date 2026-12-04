@@ -124,9 +124,9 @@ class LianxuActivity : FragmentActivity() {
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val chatState=rememberSaveableStateHolder()
     var rememberedChatIds by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}
-    LaunchedEffect(vm.ready,vm.friends,vm.page,vm.activeId){if(vm.ready){
-        val live=vm.friends.map{it.id}.toSet()
-        val known=rememberedChatIds.toSet()+(if(vm.page=="chat")setOf(vm.activeId)else emptySet())
+    LaunchedEffect(vm.ready,vm.friends.map{vm.chatSlot(it.id)},vm.page,vm.activeId){if(vm.ready){
+        val live=vm.friends.map{vm.chatSlot(it.id)}.toSet()
+        val known=rememberedChatIds.toSet()+(if(vm.page=="chat")setOf(vm.chatSlot(vm.activeId))else emptySet())
         (known-live).forEach{chatState.removeState("chat-$it")}
         rememberedChatIds=known.intersect(live).toList()
     }}
@@ -150,12 +150,15 @@ class LianxuActivity : FragmentActivity() {
     }
     BackHandler(enabled = vm.page == "home", onBack = onReturnToHost)
     BackHandler(vm.page!="home"&&!guidedCreate){vm.back()}
-    val notice: @Composable () -> Unit = {
-        if(vm.error.isNotEmpty())Text(vm.error,Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(12.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
+    val notice:@Composable ()->Unit={
+        if(vm.startupFailed)Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(vm.error,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
+            TextButton(onClick=vm::retryStartup){Text("重试")}
+        }else if(vm.error.isNotEmpty())Text(vm.error,Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(12.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
     }
     CompositionLocalProvider(LocalRoleAvatars provides vm.roleAvatars){Surface(Modifier.fillMaxSize(),color=if(warmPage)FirstEncounterPaper else Chrome){Column(if(warmPage) Modifier else Modifier.safeDrawingPadding().imePadding()){
-        if (!warmPage) notice()
-        if(!vm.ready)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
+        if(!warmPage)notice()
+        if(!vm.ready){if(!vm.startupFailed)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}}
         else if(encounterHome)FirstEncounterDoor(encounter,{encounter=it},notice=notice,onReturnToHost=onReturnToHost,onChoose={target->
             val choice=encounter.choose(target);encounter=choice.state
             choice.navigateTo?.let{vm.open(it.page)}
@@ -164,7 +167,7 @@ class LianxuActivity : FragmentActivity() {
             if(route.second!=vm.activeId && route.first!="home")return@SoftPage
             when(route.first){
             "home"->Home(vm, onReturnToHost)
-            "chat"->chatState.SaveableStateProvider("chat-${vm.activeId}"){Chat(vm)}
+            "chat"->chatState.SaveableStateProvider("chat-${vm.chatSlot(vm.activeId)}"){Chat(vm)}
             "detail"->Detail(vm)
             "role-prompts"->RolePromptsScreen(vm)
             "role-learning","role-relationship","processing-role"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}

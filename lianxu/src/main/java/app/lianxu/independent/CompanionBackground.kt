@@ -25,8 +25,7 @@ internal object CompanionScheduler {
         fun alarmAt(t:Long){ if(t>now)next=minOf(next?:t,t) }
         val planWakes=DailyPlanner(repo).wakes()
         if(planWakes.isNotEmpty()){
-            val quiet=ProcessingRepository(repo.store).read{QuietHours.read(it)}
-            alarmAt(quiet.nextMorning(now,java.time.ZoneId.systemDefault()))
+            alarmAt(ProcessingRepository(repo.store).read{DailyPlanSettings.read(it).nextPlanAt(now,QuietHours.read(it),java.time.ZoneId.systemDefault())})
         }
         planWakes.forEach{w->
             val delay=(w.due-now).coerceAtLeast(0)

@@ -23,7 +23,16 @@ internal class ChatDraftState(text:String="",version:Long=0){
 }
 
 class AppState @JvmOverloads constructor(application: Application, client:TextChatClient=AppServices.createTextClient(),vaultNamespace:String=AppServices.vaultNamespace) : AndroidViewModel(application) {
+    private var draftGenerations by mutableStateOf(emptyMap<String,String>())
+    internal fun chatSlot(role:String)=draftGenerations[role]?.let{"$role:$it"}?:role
     internal val chatDrafts=mutableMapOf<String,ChatDraftState>()
+    private fun clearChatDraft(role:String){
+        if(imagePickerRole==role)imagePickerRole=null
+        chatDrafts.remove(role)?.apply{
+            text.value="";quote.value=null;image.value?.close();image.value=null
+            importing.value=false;version.longValue++
+        }
+    }
     override fun onCleared(){chatBinding.detach(this);chatDrafts.values.forEach{it.image.value?.close()};super.onCleared()}
     internal var imagePickerRole:String?=null
     private val store = LianxuModule.roles.store
@@ -42,14 +51,32 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal var companionReceipts by mutableStateOf(emptyList<CompanionReceipt>());private set
     internal var companionPolicy by mutableStateOf("disabled")
     var notificationTarget by mutableStateOf<Long?>(null);private set
+    internal suspend fun dailyPlanSettings()=processing.read{DailyPlanSettings.read(it)}
+    internal suspend fun saveDailyPlanSettings(value:DailyPlanSettings){
+        processing.tx{db->
+            db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(DailyPlanSettings.KEY,value.encode()))
+            refreshPlanDue(db,value,QuietHours.read(db))
+        }
+        settleCompanion()
+    }
+    private fun refreshPlanDue(db:android.database.sqlite.SQLiteDatabase,plan:DailyPlanSettings,quiet:QuietHours){
+        val due=plan.nextPlanAt(AppServices.companionClock(),quiet,java.time.ZoneId.systemDefault())
+        db.execSQL("UPDATE companion_state SET plan_due=? WHERE policy='enabled' AND plan_retry=0 AND plan_due>0",arrayOf<Any>(due))
+    }
+    internal suspend fun queuedContacts(role:String)=companion.queuedForRole(role)
+    internal suspend fun contactPlanStatus(role:String)=companion.planStatus(role)
+    internal suspend fun addManualContactTime(role:String,targetAt:Long){companion.addManualOpportunity(role,targetAt);settleCompanion()}
+    internal suspend fun cancelQueuedContact(role:String,id:String)=companion.cancelOpportunity(role,id).also{settleCompanion()}
+    internal suspend fun replanDailyContacts(role:String):Int {
+        val count=withContext(Dispatchers.IO) { CompanionRuntime.mutex(role).withLock { DailyPlanner(companion).run(role,modelAccess,diagnosticClient,forceNow=true) } }
+        settleCompanion()
+        return count
+    }
     internal suspend fun quietHours()=QuietHours.decode(store.preference(QuietHours.KEY,QuietHours().encode()))
     internal suspend fun saveQuietHours(value:QuietHours){
         processing.tx{db->
-            val now=AppServices.companionClock()
-            val old=QuietHours.read(db)
             db.execSQL("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)",arrayOf(QuietHours.KEY,value.encode()))
-            val zone=java.time.ZoneId.systemDefault()
-            db.execSQL("UPDATE companion_state SET plan_due=? WHERE policy='enabled' AND plan_retry=0 AND plan_due=?",arrayOf<Any>(value.nextMorning(now,zone),old.nextMorning(now,zone)))
+            refreshPlanDue(db,DailyPlanSettings.read(db),value)
         }
         settleCompanion()
     }
@@ -107,7 +134,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal fun notificationShown(){notificationTarget=null}
     internal val roleArchive=RoleArchiveRepository(store)
     internal suspend fun importRoleArchive(preview:RoleArchiveRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease=ChatAttemptLease()):String {
-        return withContext(NonCancellable){val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};LianxuModule.roles.sync();avatarCache.reset();messagePrints=emptyMap();reload();id}
+        return withContext(NonCancellable){val id=Diagnostics.span("backup.legacy.import"){roleArchive.commit(preview,confirmed,lease)};LianxuModule.roles.sync();preview.target?.let(::clearChatDraft);avatarCache.reset();messagePrints=emptyMap();reload();id}
     }
     internal suspend fun exportBackup(id:String?,includeKeys:Boolean,password:CharArray?=null)=Diagnostics.span("backup.export",mapOf("scope" to if(id==null)"all" else "role","include_keys" to includeKeys)) {backup.export(id,includeKeys,password)}
     internal suspend fun importBackup(plan:BackupRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease,password:CharArray?=null):List<String> = withContext(NonCancellable){Diagnostics.span("backup.import",mapOf("mode" to plan.mode,"scope" to if(plan.pack.all)"all" else "role")) {
@@ -119,7 +146,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         }else backup.commit(plan,confirmed,lease,password=password) }
         if(plan.mode=="REPLACE"){
             val replaced=if(plan.pack.all)friends.map{it.id}else listOf(requireNotNull(plan.target))
-            replaced.forEach{runner.cancel(it,"backup_replacement");memory.cancel(it)}
+            replaced.forEach{clearChatDraft(it);runner.cancel(it,"backup_replacement");memory.cancel(it)}
         }
         LianxuModule.roles.sync();avatarCache.reset();messagePrints=emptyMap();reload();markFailureGuidesSeen(turns);persona=store.persona();refreshUserAvatar();ids
     }}
@@ -230,13 +257,19 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             if(written==null){Diagnostics.event("diagnostic.preference.failed");selectDetailedExport(savedDiagnosticDetailed)}
         }
     }
-    init { viewModelScope.launch { runCatching { val savedDetailed=withContext(Dispatchers.IO){
-        Diagnostics.startLocalRecording(application, vaultNamespace)
+    private var startupJob: Job? = null
+    var startupFailed by mutableStateOf(false); private set
+    init { retryStartup() }
+    fun retryStartup() {
+        if(ready || startupJob?.isActive==true)return
+        startupFailed=false;error=""
+        startupJob=viewModelScope.launch { runCatching { val savedDetailed=withContext(Dispatchers.IO){
+        Diagnostics.startLocalRecording(getApplication(), modelVault.statusNamespace)
         LianxuModule.roles.sync()
         HostModelSync.refresh(store,modelVault)
         modelVault.list() // Register persisted model credentials before accepting user input.
         store.preference(EXPORT_DETAIL_PREF,"1")=="1"
-    };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload(syncModels=false);markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { error="本地数据读取失败，请重试。" } } }
+    };selectDetailedExport(savedDetailed);savedDiagnosticDetailed=savedDetailed;ledger.recoverInterrupted();companion.checkContinuity(CompanionRuntime.owner);runner.restoreReceived();reload(syncModels=false);markFailureGuidesSeen(turns);  persona=store.persona();refreshUserAvatar(); ready=true;settleCompanion();recoverProcessing() }.onFailure { if(it is CancellationException)throw it;startupFailed=!ready;error="本地数据读取失败，请重试。" } } }
     internal var unreadCounts by mutableStateOf(emptyMap<String, Int>())
         private set
     internal val totalUnreadCount get() = unreadCounts.values.sum()
@@ -265,7 +298,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private val avatarCache=RoleAvatarCache()
     private var messagePrints=emptyMap<String,MessageFingerprint>()
     init {viewModelScope.launch{CompanionRuntime.revision.collect{if(ready)reload()}}}
-    private suspend fun reload(syncModels:Boolean=true) {val id=++reloadSerial;if(syncModels)HostModelSync.refresh(store,modelVault);val f=store.friends();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};val avatars=loadAvatars(f)
+    private suspend fun reload(syncModels:Boolean=true) {val id=++reloadSerial;if(syncModels)HostModelSync.refresh(store,modelVault);val f=store.friends();val generations=store.draftGenerations();val (m,prints)=loadMessages();val t=ledger.all();val receipts=companion.receipts();val pills=withContext(Dispatchers.IO){ChatMemoryPills.read(store.readableDatabase)};val avatars=loadAvatars(f)
         val rules = processing.memoryRules().first
         val batches = MemoryBatchRepository(processing)
         val turnCounts = t.groupingBy { it.friendId }.eachCount()
@@ -279,7 +312,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
                 val couldOverflow = !rules.adaptiveContext && turnCounts.getOrDefault(role, 0) >
                     rules.recentRounds.toLong() + rules.summaryRounds
                 if (couldOverflow || failure != null || review || role in manualMemoryJobs || role in store.memorySummary.roles.value || memory.catchUpRoles.value[role] == true) {
-                    put(role, SummarySnapshot(rules, processing.recentSources(role).size, failure, review))
+                    put(role, SummarySnapshot(rules, processing.recentSourceCount(role), failure, review))
                 }
             }
         }
@@ -305,15 +338,15 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             watermarks = saved.mapValues { (role, value) -> maxOf(value,readingAdvances[role] ?: 0L) }
             unreadCounts = watermarks.mapValues { (role, value) -> ChatUnread.count(settled[role].orEmpty(), value) }
             if (isReadingChat(activeId)) markChatRead(activeId)
-            summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
+            draftGenerations=generations;summarySnapshots=summaries;friends=f;messages=m;messagePrints=prints;turns=t;companionReceipts=receipts;memoryPills=pills;roleAvatars=avatars;processingRevision++}}
     private suspend fun loadMessages():Pair<List<Message>,Map<String,MessageFingerprint>>{
         // A discarded reload must not publish fingerprints for rows the UI never received.
         // Capture the accepted pair before suspension; publish the new pair together in reload.
         val currentMessages=messages;val previousPrints=messagePrints
         val prints=store.messageFingerprints()
-        if(currentMessages.isEmpty())return store.messages() to prints
+        if(currentMessages.isEmpty())return store.messages(includeReasoning=false) to prints
         val stale=MessageReload.friendsToReload(previousPrints,prints)
-        val reloaded=stale.associateWith{store.messagesFor(it)}
+        val reloaded=stale.associateWith{store.messagesFor(it,includeReasoning=false)}
         return MessageReload.merge(currentMessages,reloaded,prints) to prints
     }
     private suspend fun loadAvatars(f:List<Friend>):Map<String,ByteArray> = withContext(Dispatchers.IO){
@@ -414,7 +447,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val latest=turns.lastOrNull{it.friendId==activeId}
         return when(message.resendAction(latest)){
             MessageResend.RETRY -> runner.retry(requireNotNull(latest),allowEmptySuperseded=true)
-            MessageResend.SEND_TEXT -> send(message.text)
+            MessageResend.SEND_TEXT -> if(message.text.length>2000){error="这条原话超过 2,000 字，请缩短后再重发。";false}else send(message.text)
             null -> false
         }
     }
@@ -434,6 +467,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             val id=plan.friendId
             store.memorySummary.requireEditable(id)
             LianxuModule.roles.deleteFriend(plan)
+            clearChatDraft(id)
+            runner.cancel(id,"role_deleted");memory.cancel(id);manualMemoryJobs[id]?.cancel()
             if(activeId==id){activeId="";page="home"}
             reload()
         }
@@ -452,7 +487,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if(savedCreationId==id){save{openSavedCompanion(id)};return}
         if(name.isBlank()||definition.isBlank()){error="请填写名字和角色设定。";return}
         if(name.trim().length>30||initialRelationship.length>4000||listOf(definition,expression,opening,extra).any{it.length>8000}){error="请检查角色资料长度。";return}
-        val body=definition.trim();val summary=body.take(500).let{if(it.lastOrNull()?.isHighSurrogate()==true)it.dropLast(1)else it}
+        val body=definition.trim();val summary=characterSummary(body)
         val f=Friend(id,name.trim(),summary,"")
         save{
             if(store.friends().none{it.id==f.id})store.addConfigured(f,RolePrompts(expression=expression,extra=extra,characterDefinition=body,opening=opening,initialRelationship=initialRelationship.trim()))
@@ -486,7 +521,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         save{
             val raw=withContext(Dispatchers.IO){
                 val resolver=getApplication<Application>().contentResolver
-                requireNotNull(resolver.openInputStream(uri)).use{UserAvatarData.prepare(BackupArchive.bounded(it,BackupArchive.MAX_FILE))}
+                requireNotNull(resolver.openInputStream(uri)).use{UserAvatarData.prepare(BackupArchive.bounded(it,AVATAR_INPUT_LIMIT))}
             }
             LocalStep.AVATAR.observe(result = LocalResult::insert) { store.savePreference(UserAvatarData.KEY,raw) }
             refreshUserAvatar()

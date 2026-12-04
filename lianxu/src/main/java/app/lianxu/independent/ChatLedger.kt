@@ -79,7 +79,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
             if(key.startsWith(ERROR_META_PREFIX))ChatFailureMeta.decode(value)?.let{metas[key.removePrefix(ERROR_META_PREFIX)]=it}
             else details[key.removePrefix(ERROR_PREFIX)]=value
         }}
-        return store.readableDatabase.rawQuery("SELECT id,friend_id,user_message_id,assistant_message_id,state,attempt,config_id,error_code,p.value AS reply_layout,q.value AS reply_quote FROM chat_turns LEFT JOIN preferences p ON p.key='${OrderedChatReply.PREFIX}'||chat_turns.id LEFT JOIN preferences q ON q.key='${ChatReplyQuote.PREFIX}'||chat_turns.id ORDER BY user_message_id",null).use{c->buildList{while(c.moveToNext()){val t=read(c);add(t.copy(replyQuote=ChatReplyQuote.decode(c.getString(9)),replyLayout=c.getString(c.getColumnIndexOrThrow("reply_layout")),toolActivities=ChatToolJournal.read(store.readableDatabase,t.id).map{if(t.state!=TurnState.PENDING&&it.state=="running")it.copy(state="unknown")else it},failureDetail=if(t.state==TurnState.FAILED)details[t.id].orEmpty() else "",failureMeta=if(t.state==TurnState.FAILED)metas[t.id] else null))}}}
+        return store.readableDatabase.rawQuery("SELECT id,friend_id,user_message_id,assistant_message_id,state,attempt,config_id,error_code,p.value AS reply_layout,q.value AS reply_quote,CASE WHEN length(CAST(j.value AS BLOB))<262144 THEN j.value END AS tool_journal,j.key FROM chat_turns LEFT JOIN preferences p ON p.key='${OrderedChatReply.PREFIX}'||chat_turns.id LEFT JOIN preferences q ON q.key='${ChatReplyQuote.PREFIX}'||chat_turns.id LEFT JOIN preferences j ON j.key='${ChatToolJournal.PREFIX}'||chat_turns.id ORDER BY user_message_id",null).use{c->buildList{while(c.moveToNext()){val t=read(c);add(t.copy(replyQuote=ChatReplyQuote.decode(c.getString(9)),replyLayout=c.getString(c.getColumnIndexOrThrow("reply_layout")),toolActivities=(c.getString(10)?:c.getString(11)?.let{preferenceText(store.readableDatabase,it)})?.let(ChatToolJournal::rows).orEmpty().map{if(t.state!=TurnState.PENDING&&it.state=="running")it.copy(state="unknown")else it},failureDetail=if(t.state==TurnState.FAILED)details[t.id].orEmpty() else "",failureMeta=if(t.state==TurnState.FAILED)metas[t.id] else null))}}}
     }
     internal suspend fun activities(id:String)=withContext(Dispatchers.IO){ChatToolJournal.read(store.readableDatabase,id)}
     internal suspend fun recordActivity(id:String,attempt:Int,item:ChatToolActivity)=withContext(Dispatchers.IO){atomic{db->
@@ -276,12 +276,19 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         val image=ChatImages.ref(db,t.userMessageId)
         val visible = recent.mapTo(hashSetOf()) { it.id }
         // A user can explicitly reply to a message that has already been summarized out of recent history.
-        fun canQuote(quote:ChatReplyQuote)=quote.messageId in visible ||
-            CompanionRepository(store).contactHistory(db,t.friendId,quote.messageId).isNotEmpty()
-        val quote = readQuote(db,id)?.takeIf(::canQuote)
+        val blocked=db.rawQuery("SELECT source_id FROM companion_blocks WHERE role=?",arrayOf(t.friendId)).use{c->buildSet{while(c.moveToNext())add(c.getLong(0))}}
+        val edits=db.rawQuery("SELECT m.id,m.body FROM messages m JOIN message_state s ON s.message_id=m.id WHERE m.friend_id=? AND s.revision>1 AND s.deleted=0",arrayOf(t.friendId)).use{c->
+            buildMap{while(c.moveToNext())put(c.getLong(0),c.getString(1))}
+        }
+        fun forModel(quote:ChatReplyQuote):ChatReplyQuote? {
+            if(quote.messageId in blocked)return null
+            if(quote.messageId !in visible && CompanionRepository(store).contactHistory(db,t.friendId,quote.messageId).isEmpty())return null
+            return edits[quote.messageId]?.let{quote.copy(snippet=ChatReplyQuote.shorten(it))}?:quote
+        }
+        val quote = readQuote(db,id)?.let(::forModel)
         val recentQuotes = db.rawQuery("SELECT t.user_message_id,p.value FROM chat_turns t JOIN preferences p ON p.key=?||t.id WHERE t.friend_id=? ORDER BY t.user_message_id",
             arrayOf(ChatReplyQuote.PREFIX,t.friendId)).use { c -> buildMap {
-                while(c.moveToNext()) if(c.getLong(0) in visible) ChatReplyQuote.decode(c.getString(1))?.takeIf(::canQuote)?.let { put(c.getLong(0),it) }
+                while(c.moveToNext()) if(c.getLong(0) in visible) ChatReplyQuote.decode(c.getString(1))?.let(::forModel)?.let { put(c.getLong(0),it) }
             } }
         val raw=listOf(friend.toString(),recent.joinToString("\u0000"),t.userMessageId.toString(),input,prompts,persona.encode(),openingEligible.toString(),image.toString(),if(image!=null||recent.any{it.image!=null})ChatImages.routeStamp(db)else "").joinToString("\u0001")
         val withQuotes=if(quote==null && recentQuotes.isEmpty()) raw else raw+"\u0001"+quote?.encode()+"\u0001"+recentQuotes.entries.joinToString { (message, quoted) -> "$message:${quoted.encode()}" }
