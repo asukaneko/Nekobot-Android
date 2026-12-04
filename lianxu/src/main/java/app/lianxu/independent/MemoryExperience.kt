@@ -37,7 +37,9 @@ import kotlinx.coroutines.launch
     }
     val memoryLists=key(friend.id){listOf(rememberLazyListState(),rememberLazyListState())}
 
-    var detailId by rememberSaveable(friend.id){mutableStateOf<String?>(null)};var mode by rememberSaveable(friend.id){mutableStateOf("browse")}
+    var detailId by rememberSaveable(friend.id){mutableStateOf<String?>(null)};val directMaintenance = rememberSaveable(friend.id) { vm.maintenanceTarget == friend.id }
+    var mode by rememberSaveable(friend.id){mutableStateOf(if(directMaintenance) "maintenance" else "browse")}
+    LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editing by remember(friend.id){mutableStateOf(false)};var busy by remember(friend.id){mutableStateOf(false)};var error by remember(friend.id){mutableStateOf("")}
     var versions by remember(friend.id){mutableStateOf<List<StoredMemory>?>(null)};var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
     var sourceRows by remember(friend.id){mutableStateOf<List<SourceDialogue>?>(null)};var sourceEdit by remember(friend.id){mutableStateOf<SourceDialogue?>(null)};var demote by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
@@ -45,7 +47,7 @@ import kotlinx.coroutines.launch
     var failure by remember(friend.id){mutableStateOf<MemoryBatchRepository.Failure?>(null)}
     LaunchedEffect(friend.id,vm.processingRevision){memories=repo.memories(friend.id);candidates=repo.candidates(friend.id);reviews=MemoryBatchRepository(repo).reviews(friend.id);budget=repo.coreBudget(friend.id);task=repo.memoryStatus(friend.id);failure=MemoryBatchRepository(repo).failure(friend.id);policy=repo.policy(friend.id).first;if(coreGoal.isEmpty())coreGoal=policy.coreGoal.toString()}
     fun action(block:suspend()->Unit){if(busy)return;busy=true;error="";scope.launch{try{block();vm.refreshProcessing()}catch(e:CancellationException){throw e}catch(e:Exception){error=processingMessage((e as? ProcessingRejected)?.code?:"FORMAT")}finally{busy=false}}}
-    fun back(){if(detailId!=null)detailId=null else if(mode!="browse")mode="browse" else vm.back()}
+    fun back(){if(detailId!=null)detailId=null else if(mode=="maintenance"&&directMaintenance)vm.back() else if(mode!="browse")mode="browse" else vm.back()}
     LaunchedEffect(detailId,mode){onDetail(detailId!=null||mode!="browse")}
     BackHandler(detailId!=null||mode!="browse"){back()}
     val detail=memories.firstOrNull{it.id==detailId}

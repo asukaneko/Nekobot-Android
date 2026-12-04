@@ -76,7 +76,10 @@ internal class RoleArchiveRepository(private val store:Store) {
         putPreference(db,RolePromptStore.key(id),prompts.toString())
         // Retain imported example text, but never resume selection or activate historical dialogue.
         db.delete("preferences","key=?",arrayOf("role-examples:$id"))
-        if(archive.scope=="records")restore(db,root["records"].asJsonObject,id,checkpoint)
+        if(archive.scope=="records"){
+            restore(db,root["records"].asJsonObject,id,checkpoint)
+            ChatUnread.markRestored(db,id)
+        }
         // No import can activate paid evaluation or restore model selection.
         db.delete("processing_policies","friend_id=?",arrayOf(id))
         db.insertOrThrow("processing_policies",null,ContentValues().apply{put("friend_id",id);put("json",ProcessingPolicy().json().toString());put("version",1)})
@@ -89,6 +92,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         db.delete("memory_batches","friend_id=?",arrayOf(id))
     }
     private fun clearRecords(db:SQLiteDatabase,id:String){
+        db.delete("preferences","key=?",arrayOf(ChatUnread.KEY_PREFIX+id))
         val view=CompanionRepository(store).relationship(db,id)
         val turns=db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=?",arrayOf(id)).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}
         val transientKeys=db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext()){val key=c.getString(0)

@@ -118,7 +118,7 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
 }
 
 /** [visible]: how many reply bubbles have been let out so far; the rest wait their turn (she is still typing). */
-@Composable internal fun ChatReplyDraft(preview:ChatReplyPreview?,turn:ChatTurn,modifier:Modifier=Modifier,visible:Int=Int.MAX_VALUE,viewport:androidx.compose.ui.geometry.Rect=androidx.compose.ui.geometry.Rect.Zero,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,onShown:(Int)->Unit={}){
+@Composable internal fun ChatReplyDraft(preview:ChatReplyPreview?,turn:ChatTurn,modifier:Modifier=Modifier,visible:Int=Int.MAX_VALUE,viewport:androidx.compose.ui.geometry.Rect=androidx.compose.ui.geometry.Rect.Zero,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,entrance:ChatBubbleEntranceTracker?=null,onShown:(Int)->Unit={}){
     // Never display an old attempt after retry, cancellation, or a role/page switch.
     val current=preview?.takeIf{turn.state==TurnState.PENDING&&it.turnId==turn.id&&it.attempt==turn.attempt}
     val owner="${turn.id}-${turn.attempt}"
@@ -139,7 +139,7 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
                     Surface(modifier=Modifier.testTag("bubble-draft-$owner-$index").onGloballyPositioned{
                         val bounds=androidx.compose.ui.geometry.Rect(it.localToWindow(androidx.compose.ui.geometry.Offset.Zero),androidx.compose.ui.geometry.Size(it.size.width.toFloat(),it.size.height.toFloat()))
                         if(viewport!=androidx.compose.ui.geometry.Rect.Zero&&bounds.overlaps(viewport))onShown(index+1)
-                    },shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
+                    }.bubbleEntrance(owner,index,draft=true) { entrance?.draft(owner,index)==true },shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
                         Text(segment,Modifier.padding(UiSpace.bubble).clearAndSetSemantics{},style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
                     }
                 }

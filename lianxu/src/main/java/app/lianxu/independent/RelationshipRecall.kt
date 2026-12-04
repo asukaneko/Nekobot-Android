@@ -15,7 +15,7 @@ internal object RelationshipRecall {
     const val NEGATIVE_HOURS=48L
     const val PROMISE_DAYS=14L
     const val RECENT_LIMIT=10
-    val definition=mapOf("type" to "function","function" to mapOf("name" to NAME,"description" to "需要时回想仍记着的关系事件；换线索再查，想起来或放弃就停。",
+    val definition=mapOf("type" to "function","function" to mapOf("name" to NAME,"description" to "按线索回想仍记得的关系事件。",
         "parameters" to mapOf("type" to "object","properties" to mapOf("query" to mapOf("type" to "string"),"kind" to mapOf("type" to "string","enum" to listOf("负面","约定","行动","全部")),"days_ago_min" to mapOf("type" to "integer"),"days_ago_max" to mapOf("type" to "integer"),"limit" to mapOf("type" to "integer","minimum" to 1,"maximum" to 5)))))
     fun matches(row:RelationInput,state:RelationState,kind:String):Boolean {
         val negative=row.source in state.ledger||row.source in state.apologizable||row.source in state.repairable

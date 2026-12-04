@@ -105,6 +105,31 @@ class ChatMessageMenuUiTest {
         }
         screenshot.recycle()
     }
+    private fun resendEarlierMessage(dark:Boolean){
+        val replyId=open(dark)
+        val original=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
+        hold(replyId)
+        ui.onNodeWithTag("chat-menu-resend").assertDoesNotExist()
+        ui.onNodeWithTag("chat-menu-quote").performClick()
+        ui.onNodeWithTag("message-input").performTextInput("正在写的草稿")
+        ui.onNodeWithTag("bubble-${original.id}-0",true).performScrollTo().performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-copy").assertIsDisplayed()
+        ui.onNodeWithTag("chat-menu-quote").assertIsDisplayed()
+        val resend=ui.onNodeWithTag("chat-menu-resend").assertIsDisplayed()
+        val shot=ui.onRoot().captureToImage().asAndroidBitmap()
+        File(ui.activity.getExternalFilesDir(null),"resend-menu-${if(dark)"dark" else "light"}.png").outputStream().use{
+            assertTrue(shot.compress(Bitmap.CompressFormat.PNG,100,it))
+        }
+        shot.recycle()
+        resend.performClick()
+        ui.waitUntil(20000){!vm.chatSending && vm.messages.count{it.mine&&it.text==original.text}==2}
+        ui.onNodeWithTag("message-input").assertTextContains("正在写的草稿")
+        ui.onNodeWithTag("chat-composer-quote").assertExists()
+        assertNull(vm.turns.last{it.friendId==original.friendId}.replyQuote)
+    }
+    @Test fun lightMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(false)
+    @Test fun darkMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(true)
+
     @Test fun narrowDarkLargeTextKeepsQuoteAndDismissReachable() {
         val id=open(true)
         hold(id)

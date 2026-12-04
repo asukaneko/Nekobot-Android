@@ -18,11 +18,23 @@ internal object ImmediateMemoryEvidence {
         history.filter{it.side=="user"&&it.source.characterId==current.source.characterId&&it.source.turnId!=current.source.turnId&&visible(it,messages)}
             .distinctBy{it.source}.forEachIndexed{index,proof->put("S${index+2}",proof)}
     }
+    fun matchByQuote(quote:String,available:Map<String,MemoryEvidence>):MemoryEvidence? {
+        if(quote.isBlank())return null
+        available["S1"]?.takeIf{quote in it.snapshot}?.let{return it}
+        return available.asSequence().filter{(alias,proof)->alias!="S1" && quote in proof.snapshot}
+            .map{it.value}.maxByOrNull{it.source.turnId}
+    }
     fun select(args:JSONObject,available:Map<String,MemoryEvidence>):MemoryEvidence {
         val e=args.optJSONArray("evidence")
+        val quote=args.opt("quote") as? String
+        if(!args.has("evidence") || e?.length()==0)
+            return quote?.let{matchByQuote(it,available)} ?: available["S1"] ?: throw ProcessingRejected("EVIDENCE")
         rejectUnless(e?.length()==1,"EVIDENCE")
         val alias=e!!.opt(0) as? String?:throw ProcessingRejected("EVIDENCE")
-        return available[alias]?:throw ProcessingRejected("EVIDENCE")
+        val selected=available[alias]?:throw ProcessingRejected("EVIDENCE")
+        if(alias=="S1" && !quote.isNullOrBlank() && quote !in selected.snapshot)
+            return matchByQuote(quote,available) ?: selected
+        return selected
     }
     fun quote(proof:MemoryEvidence,args:JSONObject):MemoryEvidence {
         if(!args.has("quote"))return proof

@@ -18,7 +18,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 
 @Composable internal fun ChatTurnControls(vm:AppState,turn:ChatTurn){
-    if(turn.state in setOf(TurnState.COMPLETED,TurnState.PENDING,TurnState.SUPERSEDED))return
+    if(turn.state !in setOf(TurnState.FAILED,TurnState.INTERRUPTED))return
     val ambient = LocalContext.current
     val context = ambient.hostActivity() ?: ambient
     val reveal=remember(turn.id){BringIntoViewRequester()}
@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
     }
     Column(Modifier.widthIn(max=292.dp).bringIntoViewRequester(reveal).testTag("turn-state-${turn.id}")){
         if(turn.state==TurnState.FAILED)Text("没发出去，点这里看原因",Modifier.heightIn(min=32.dp).clickable{reason=true}.padding(vertical=6.dp).testTag("turn-failure-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
-        else Text(when(turn.state){TurnState.PENDING->"正在请求回复…";TurnState.CANCELLED->"已取消，没有自动重发。";TurnState.INTERRUPTED->ChatFailure.INTERRUPTED.display;else->"回复未完成。"},style=MaterialTheme.typography.bodySmall,color=Muted)
+        else Text(ChatFailure.INTERRUPTED.display,style=MaterialTheme.typography.bodySmall,color=Muted)
         if(reason){
             val background=remember(turn.id,turn.attempt,reason){DiagnosticEnvironment.backgroundState(context)}
             val guidance=remember(turn.failure,turn.failureDetail,turn.failureMeta,background){ChatFailureGuidance.build(turn.failure,turn.failureDetail,background,turn.failureMeta)}

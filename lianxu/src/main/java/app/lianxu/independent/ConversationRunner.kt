@@ -65,7 +65,11 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             }
         }
     }
-    fun retry(turn:ChatTurn){if(turn.friendId !in sending)launch(turn.friendId,null,turn.id,{})}
+    fun retry(turn:ChatTurn,allowEmptySuperseded:Boolean=false):Boolean {
+        if(turn.friendId in sending)return false
+        launch(turn.friendId,null,turn.id,{},allowEmptySuperseded=allowEmptySuperseded)
+        return true
+    }
     fun cancel(friendId:String,origin:String="caller"){
         val lease=leases.remove(friendId)?:return;lease.cancel()
         // A cancelled transport can return late. Its revoked lease cannot publish or run tools;
@@ -110,7 +114,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
     internal suspend fun restoreReceived(){
         ledger.claimReceived().forEach{(turn,result)->launch(turn.friendId,null,null,{},recovered=turn to result)}
     }
-    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null){
+    private fun launch(friendId:String,input:String?,retryId:String?,onPersisted:()->Unit,image:PendingChatImage?=null,recovered:Pair<ChatTurn,ReceivedChatReply>?=null,quote:ChatReplyQuote?=null,allowEmptySuperseded:Boolean=false){
         val imageHold=image?.retain()
         CompanionRuntime.foreground(friendId)
         val lease=ChatAttemptLease();leases[friendId]=lease;sending=sending+friendId
@@ -132,12 +136,12 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
             val selected=withContext(Dispatchers.IO){vault.purposeId(ModelPurpose.CHAT)}
             st.turn=recovered?.first?:run{
                 companion.beginInput(friendId)
-                if(retryId==null)ledger.begin(friendId,input!!,selected,UUID.randomUUID().toString(),st.epoch,image,quote) else ledger.retry(retryId,selected,st.epoch)
+                if(retryId==null)ledger.begin(friendId,input!!,selected,UUID.randomUUID().toString(),st.epoch,image,quote) else ledger.retry(retryId,selected,st.epoch,allowEmptySuperseded,resendArchivedText=allowEmptySuperseded)
             }
             st.turn?.let{t->
                 st.initialSpoken=ledger.spoken(t.id)
                 st.delivery.restore(st.initialSpoken)
-                Diagnostics.event("chat.persisted",mapOf("character" to friendId,"turn" to t.id,"attempt" to t.attempt,"input" to Diagnostics.raw(input),"retry" to (retryId!=null)))
+                Diagnostics.event("chat.persisted",mapOf("character" to friendId,"turn" to t.id,"attempt" to t.attempt,"input" to Diagnostics.raw(input),"retry" to (retryId==t.id)))
                 if(leases[friendId]===lease)activeTurns[friendId]=t
                 else if(st.keepSpoken)ledger.interrupt(t.id,t.attempt,st.delivery.spoken) else ledger.cancel(t.id,t.attempt)
                 runCatching{onPersisted()}
@@ -157,7 +161,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     if(withTimeoutOrNull(10_000){owner.started.await()}!=true)throw CompanionModelFailure(ChatFailure.FOREGROUND_UNAVAILABLE)
                     if (leases[friendId] === lease) foregroundRequests[friendId] = owner.id
                 }
-                if(recovered==null)runAttempt(friendId,retryId,lease,roleLock,st)
+                if(recovered==null)runAttempt(friendId,retryId?.takeIf{it==st.turn?.id},lease,roleLock,st)
                 else restoreDelivery(recovered.first,recovered.second,lease,roleLock,st)
             }catch(e:android.database.sqlite.SQLiteException){
                 st.turn?.let{shownOnce(st,friendId,it.id,it.attempt,if(lease.wasCommitted())"success" else "storage",mapOf("failure" to ChatFailure.STORAGE.name))}
@@ -239,7 +243,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
 
     private suspend fun notifySavedReply(turn: ChatTurn) {
         savedReplyNotification(turn, isReadingChat, { ledger.completedMessageId(turn) },
-            { id -> ChatReplyNotifications.post(store.applicationContext, turn, id) },
+            { id -> ChatReplyNotifications.post(store, turn, id, isReadingChat) },
             { error -> Diagnostics.failure("chat.reply.notification.failed", error) })
     }
 

@@ -33,5 +33,5 @@ internal data class ReceivedMemoryEffects(val recalls:Map<String,RecallSource>, 
 internal data class ReceivedObservation(val ref:ChatImageRef,val revision:Long,val model:String,val text:String)
 internal data class ReceivedImageEffects(
     val sensitive:Boolean,val route:String,val revisions:Map<Long,Long>,val used:List<ChatImageRef>,
-    val observations:List<ReceivedObservation>,val auxiliaryConfig:String?
+    val observations:List<ReceivedObservation>,val auxiliaryConfig:String?,val cachedQuestions:List<SourceRef>?=null
 )
