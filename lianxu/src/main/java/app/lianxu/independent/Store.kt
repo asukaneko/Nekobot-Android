@@ -99,6 +99,9 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         readableDatabase.rawQuery("SELECT id,name,bio,prompt,tone FROM friends ORDER BY rowid", null).use { c -> buildList { while (c.moveToNext()) add(Friend(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4))) } }
     }
     suspend fun messages(): List<Message> = withContext(Dispatchers.IO) { readMessages("ORDER BY m.id") }
+    suspend fun message(id: Long): Message? = withContext(Dispatchers.IO) {
+        readMessages("WHERE m.id=?", arrayOf(id.toString())).singleOrNull()
+    }
     suspend fun messagesFor(friendId:String):List<Message> = withContext(Dispatchers.IO) { readMessages("WHERE m.friend_id=? ORDER BY m.id",arrayOf(friendId)) }
     suspend fun messageFingerprints():Map<String,MessageFingerprint> = withContext(Dispatchers.IO) {
         readableDatabase.rawQuery("SELECT m.friend_id,count(*),max(m.id),sum(COALESCE(s.deleted,0)),sum(COALESCE(s.revision,0)),sum(CASE WHEN m.mine=0 AND COALESCE(s.deleted,0)=0 THEN length(COALESCE(r.display_reasoning,'')) ELSE 0 END),sum(length(m.body)) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id LEFT JOIN message_reasoning r ON r.message_id=m.id GROUP BY m.friend_id",null).use{c->buildMap{while(c.moveToNext())put(c.getString(0),MessageFingerprint(c.getString(0),c.getInt(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6)))}}

@@ -3,6 +3,8 @@ package app.lianxu.independent
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.fragment.app.FragmentActivity
@@ -91,7 +93,7 @@ class LianxuActivity : FragmentActivity() {
     override fun onDestroy(){DiagnosticEnvironment.detach(this);super.onDestroy()}
     override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);notificationIntent=consumeNotification(intent)}
 }
-@Composable private fun LianxuActivity.Lianxu(vm: AppState, onReturnToHost: () -> Unit) {
+@Composable internal fun LianxuActivity.Lianxu(vm: AppState, onReturnToHost: () -> Unit) {
     var encounter by rememberSaveable(stateSaver=FirstEncounterSaver){mutableStateOf(FirstEncounterState())}
     var creationDraft by rememberSaveable(stateSaver=RoleCreationDraftSaver){mutableStateOf(RoleCreationDraft())}
     var creationConfigOpen by rememberSaveable{mutableStateOf(false)}
@@ -179,7 +181,7 @@ class LianxuActivity : FragmentActivity() {
             "role-archive"->RoleArchiveScreen(vm)
             "search"->RoleSearch(vm)
             "search-detail"->GeneratedRoleDetail(vm)
-            "models"->ModelConfigScreen(
+            "models"->ModelConfigScreen(initialTab=if(vm.voiceGuideNotice!=null) 2 else 0,voiceGuideNotice=vm.voiceGuideNotice,
                 onBack={if(creationConfigOpen){creationConfigOpen=false;vm.open("create")}else vm.back()},
                 saveForPurpose=if(creationConfigOpen)ModelPurpose.CHAT else null,
                 initialEditConfigId=if(creationConfigOpen)null else vm.modelsTargetConfigId,
@@ -252,7 +254,7 @@ internal fun ReturnHomeButton(
             0->LazyColumn(Modifier.fillMaxSize().testTag("chat-list")){
                 item{SectionLabel("最近对话",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp))}
                 if(vm.friends.isEmpty())item{EmptyRoles("roles-empty-chat"){vm.open("create")}}
-                items(vm.friends,key={it.id}){friend->val message=vm.messages.lastOrNull{it.friendId==friend.id};FriendRow(friend,message?.text?:"开始聊天",message?.let{time.format(Date(it.created))}.orEmpty(),!removing,{askDelete(friend)},typing=vm.isReplying(friend.id)){vm.open("chat",friend.id)}}
+                items(vm.friends,key={it.id}){friend->val message=vm.messages.lastOrNull{it.friendId==friend.id};FriendRow(friend,message?.text?:"开始聊天",message?.let{time.format(Date(it.created))}.orEmpty(),!removing,{askDelete(friend)},unread=vm.unreadCounts[friend.id] ?: 0,typing=vm.isReplying(friend.id)){vm.open("chat",friend.id)}}
             }
             1->LazyColumn(Modifier.fillMaxSize().testTag("contacts-list")){
                 item{SectionLabel("全部角色 · ${vm.friends.size} 位",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp))}
@@ -264,10 +266,29 @@ internal fun ReturnHomeButton(
         }}}
         HorizontalDivider(color=Line,thickness=.5.dp)
         NavigationBar(containerColor=Chrome,tonalElevation=0.dp,windowInsets=WindowInsets(0,0,0,0)){labels.forEachIndexed{index,label->
-            NavigationBarItem(selected=index==vm.tab,onClick={vm.tab=index},icon={NavigationIcon(index,index==vm.tab)},label={Text(label,style=MaterialTheme.typography.labelMedium,maxLines=1)},modifier=Modifier.testTag("tab-$index"),colors=NavigationBarItemDefaults.colors(selectedIconColor=GreenText,selectedTextColor=GreenText,indicatorColor=SelectedBackground,unselectedIconColor=Muted,unselectedTextColor=Muted))
+            NavigationBarItem(selected=index==vm.tab,onClick={vm.tab=index},icon={
+                Box {
+                    NavigationIcon(index,index==vm.tab)
+                    if (index == 0) UnreadBadge(vm.totalUnreadCount,true,Modifier.align(Alignment.TopEnd).offset(8.dp,(-4).dp).testTag("tab-unread-0"))
+                }
+            },label={Text(label,style=MaterialTheme.typography.labelMedium,maxLines=1)},modifier=Modifier.testTag("tab-$index"),colors=NavigationBarItemDefaults.colors(selectedIconColor=GreenText,selectedTextColor=GreenText,indicatorColor=SelectedBackground,unselectedIconColor=Muted,unselectedTextColor=Muted))
         }}
     }
 }
+@Composable private fun UnreadBadge(count: Int, tab: Boolean, modifier: Modifier) {
+    if (count <= 0) return
+    val size = if (tab) 17.dp else 19.dp
+    val shape = RoundedCornerShape(50)
+    val color = if (Paper.luminance() < .5f) Color(0xFFD9695B) else Color(0xFFC85245)
+    Box(modifier.heightIn(min=size).widthIn(min=size).background(color,shape)
+        .border(1.5.dp,if(tab) Chrome else Paper,shape)
+        .semantics { contentDescription = "${count}条未读消息" }
+        .padding(horizontal=3.dp), contentAlignment=Alignment.Center) {
+        Text(if(count >= 100) "99+" else count.toString(),color=Color(0xFFFFFDF9),
+            fontSize=if(tab) 10.sp else 11.sp,lineHeight=if(tab) 12.sp else 14.sp,fontWeight=FontWeight.SemiBold)
+    }
+}
+
 @Composable private fun EmptyRoles(tag:String,onCreate:()->Unit){
     Column(Modifier.fillMaxWidth().padding(horizontal=28.dp,vertical=40.dp).testTag(tag),verticalArrangement=Arrangement.spacedBy(14.dp)){
         Text("从认识一个人开始",style=MaterialTheme.typography.titleLarge)
@@ -275,7 +296,7 @@ internal fun ReturnHomeButton(
         PrimaryAction("创建角色",onClick=onCreate)
     }
 }
-@Composable private fun FriendRow(friend:Friend,subtitle:String,meta:String,deleteEnabled:Boolean,onDelete:()->Unit,subtitleLines:Int=1,typing:Boolean=false,onClick:()->Unit){
+@Composable private fun FriendRow(friend:Friend,subtitle:String,meta:String,deleteEnabled:Boolean,onDelete:()->Unit,subtitleLines:Int=1,typing:Boolean=false,unread:Int=0,onClick:()->Unit){
     var actions by remember(friend.id){mutableStateOf(false)}
     val more = "${friend.name}的更多操作（Shift+F10）"
     val openMenu: (() -> Unit)? = if (deleteEnabled) ({ actions = true }) else null
@@ -290,14 +311,18 @@ internal fun ReturnHomeButton(
             } else false
         }.combinedClickable(onLongClickLabel=more,onLongClick=openMenu,onClick=onClick)
         .padding(horizontal=UiSpace.page,vertical=16.dp),verticalAlignment=Alignment.CenterVertically){
-        Avatar(friend,52);Spacer(Modifier.width(14.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Box {
+            Avatar(friend,52)
+            UnreadBadge(unread,false,Modifier.align(Alignment.TopEnd).offset(5.dp,(-4).dp).testTag("unread-badge-${friend.id}"))
+        }
+        Spacer(Modifier.width(14.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Box(Modifier.weight(1f)) {
                     if (typing) TypingLabel(Modifier.testTag("replying-label")) else Text(friend.name,style=MaterialTheme.typography.titleSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
                 if(meta.isNotEmpty())Text(meta,style=MaterialTheme.typography.labelSmall,color=Muted)
             }
-            Text(subtitle,style=MaterialTheme.typography.bodyMedium,color=Muted,maxLines=subtitleLines,overflow=TextOverflow.Ellipsis)
+            Text(subtitle,style=MaterialTheme.typography.bodyMedium,color=if(unread>0) Ink.copy(alpha=.88f) else Muted,maxLines=subtitleLines,overflow=TextOverflow.Ellipsis)
         }
         Box{
             // The zero-width anchor keeps the menu aligned to the end of this particular row.

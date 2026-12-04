@@ -9,11 +9,40 @@ import java.util.UUID
 import java.security.MessageDigest
 
 enum class TurnState { PENDING,COMPLETED,FAILED,CANCELLED,INTERRUPTED,SUPERSEDED }
+internal fun ChatTurn.canRetryUnanswered() = assistantMessageId==null &&
+    state in setOf(TurnState.FAILED,TurnState.CANCELLED,TurnState.INTERRUPTED,TurnState.SUPERSEDED)
+
+internal enum class MessageResend { RETRY, SEND_TEXT }
+internal fun Message.resendAction(latest:ChatTurn?):MessageResend? {
+    if(!mine || text=="【已撤回】")return null
+    if(latest?.userMessageId==id && latest.friendId==friendId){
+        if(latest.state==TurnState.PENDING)return null
+        if(latest.canRetryUnanswered())return MessageResend.RETRY
+    }
+    return MessageResend.SEND_TEXT.takeIf{text.isNotBlank()}
+}
+
 data class ChatTurn(val id:String,val friendId:String,val userMessageId:Long,val assistantMessageId:Long?,val state:TurnState,val attempt:Int,val configId:String,val failure:ChatFailure?,val toolActivities:List<ChatToolActivity> = emptyList(),val failureDetail:String="",val replyLayout:String?=null,val failureMeta:ChatFailureMeta?=null,val replyQuote:ChatReplyQuote?=null)
 
 /** Local exactly-once persistence, not a promise of remote provider billing idempotency. */
 class ChatLedger(private val store:Store,private val session:String=processSession) {
     companion object {
+        internal const val RECENT_PROACTIVE = """
+            WITH retired AS (
+                SELECT source_user_id, source_version FROM memory_retired WHERE friend_id=?1
+            ), cutoff AS (
+                SELECT MAX(MAX(t.user_message_id, COALESCE(t.assistant_message_id, t.user_message_id))) AS last_id
+                FROM retired r JOIN chat_turns t ON t.friend_id=?1
+                    AND t.user_message_id=r.source_user_id AND t.source_revision=r.source_version
+            )
+            SELECT m.id,m.friend_id,m.body,m.mine,m.created,o.source_id,o.revision,o.id
+            FROM messages m JOIN companion_receipts r ON r.message_id=m.id
+            JOIN companion_opportunities o ON o.id=r.opportunity_id
+            WHERE m.friend_id=?1 AND m.id>COALESCE((SELECT last_id FROM cutoff),0)
+              AND NOT EXISTS(SELECT 1 FROM retired WHERE source_user_id=o.source_id AND source_version=o.revision)
+              AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.message_id=m.id AND s.deleted=1)
+            ORDER BY m.id
+        """
         private val processSession=UUID.randomUUID().toString()
         /** The provider's own words for a failed turn (keys already masked). Local only: never backed up or archived. */
         const val ERROR_PREFIX="chat-error:"
@@ -91,13 +120,16 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     }}
     suspend fun begin(friendId:String,input:String,configId:String,id:String=UUID.randomUUID().toString(),expectedEpoch:Long?=null,image:PendingChatImage?=null,quote:ChatReplyQuote?=null):ChatTurn = withContext(Dispatchers.IO){atomic{db->
         check(expectedEpoch==null||expectedEpoch==AppMutationGate.epoch())
+        begin(db,friendId,input,configId,id,image,quote)
+    }}
+    private fun begin(db:SQLiteDatabase,friendId:String,input:String,configId:String,id:String,image:PendingChatImage?,quote:ChatReplyQuote?):ChatTurn {
         require((input.isNotBlank()||image!=null)&&input.length<=2000)
         turn(db,id)?.let { old ->
             val stored = readQuote(db,id)
             require(old.friendId==friendId && stored==ChatReplyQuote.decode(quote?.encode()))
             require(ChatImages.ref(db,old.userMessageId)?.hash==image?.hash)
             require(db.rawQuery("SELECT body FROM messages WHERE id=?",arrayOf(old.userMessageId.toString())).use { it.moveToFirst() && it.getString(0)==input })
-            return@atomic old.copy(replyQuote=stored)
+            return old.copy(replyQuote=stored)
         }
         check(!db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND state='PENDING'",arrayOf(friendId)).use{it.moveToFirst()})
         // Once a new input follows, the old failed/recovered turn is immutable history, not retryable.
@@ -113,18 +145,35 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         // Fence stale model output while preserving existing reminders for a fresh decision.
         CompanionRepository.bump(db,friendId,keepAppointments=true)
         ReplyAccountingQueue.enqueue(db,id)
-        turn(db,id)!!.copy(replyQuote=readQuote(db,id))
-    }}
-    suspend fun retry(id:String,configId:String,expectedEpoch:Long?=null):ChatTurn?=withContext(Dispatchers.IO){atomic{db->
+        return turn(db,id)!!.copy(replyQuote=readQuote(db,id))
+    }
+    suspend fun retry(id:String,configId:String,expectedEpoch:Long?=null,allowEmptySuperseded:Boolean=false,
+                      resendArchivedText:Boolean=false):ChatTurn?=withContext(Dispatchers.IO){atomic{db->
         if(expectedEpoch!=null&&expectedEpoch!=AppMutationGate.epoch())return@atomic null
         val old=turn(db,id)?:return@atomic null
-        if(old.state !in setOf(TurnState.FAILED,TurnState.CANCELLED,TurnState.INTERRUPTED))return@atomic null
+        if(allowEmptySuperseded){
+            if(!old.canRetryUnanswered())return@atomic null
+        }else if(old.state !in setOf(TurnState.FAILED,TurnState.CANCELLED,TurnState.INTERRUPTED))return@atomic null
         val newer=db.rawQuery("SELECT 1 FROM chat_turns WHERE friend_id=? AND user_message_id>?",arrayOf(old.friendId,old.userMessageId.toString())).use{it.moveToFirst()}
         if(newer)return@atomic null
+        if(allowEmptySuperseded){
+            val sql="""SELECT m.body, EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id
+                AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)
+                FROM chat_turns t JOIN messages m ON m.id=t.user_message_id
+                LEFT JOIN message_state ms ON ms.message_id=m.id WHERE t.id=? AND COALESCE(ms.deleted,0)=0"""
+            db.rawQuery(sql,arrayOf(id)).use{c->
+                if(!c.moveToFirst())return@atomic null
+                if(c.getInt(1)!=0){
+                    val text=c.getString(0)
+                    return@atomic if(resendArchivedText && old.state==TurnState.SUPERSEDED && text.isNotBlank())
+                        begin(db,old.friendId,text,configId,UUID.randomUUID().toString(),null,null) else null
+                }
+            }
+        }
         db.update("chat_turns",ContentValues().apply{put("state",TurnState.PENDING.name);put("attempt",old.attempt+1);put("config_id",configId);putNull("error_code");put("owner_session",session)},"id=?",arrayOf(id))
         deleteError(db,id)
         ReplyAccountingQueue.enqueue(db,id)
-        turn(db,id)
+        turn(db,id)?.copy(replyQuote=readQuote(db,id))
     }}
     suspend fun finish(id:String,attempt:Int,text:String,lease:ChatAttemptLease?=null,expectedStamp:String?=null,configUnchanged:()->Boolean={true}):Boolean=
         finishWithMemory(id,attempt,text,lease,expectedStamp,{},configUnchanged)
@@ -242,7 +291,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     suspend fun context(id:String):Context=withContext(Dispatchers.IO){atomic{snapshot(it,id)}}
     private fun completed(db:SQLiteDatabase,friendId:String):List<Message> {
         val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0))))}}
-        val proactive=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,o.source_id,o.revision,o.id FROM messages m JOIN companion_receipts r ON r.message_id=m.id JOIN companion_opportunities o ON o.id=r.opportunity_id WHERE m.friend_id=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.message_id=m.id AND s.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
+        val proactive=db.rawQuery(RECENT_PROACTIVE,arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
             val allowed=if(c.isNull(5)) c.getString(7).startsWith("daily:") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))
         }}}

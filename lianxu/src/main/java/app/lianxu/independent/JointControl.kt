@@ -6,7 +6,7 @@ import org.json.JSONObject
 
 internal object JointControl {
     const val NAME="companion_memory_control"
-    val definition=mapOf("type" to "function","function" to mapOf("name" to NAME,"description" to "只执行用户当前直接要求的遗忘、更正旧来源或停止提醒。先回想定位真实用户消息编号；未知不得猜。单独调用，成功回执后按人设自然回复；失败可改正参数重试，不能把未执行说成成功。更正停用旧来源，不能编造新事实。",
+    val definition=mapOf("type" to "function","function" to mapOf("name" to NAME,"description" to "仅按当前明确要求遗忘、更正旧来源或停止提醒。查实编号后单独调用，成功才确认；更正仅停用旧来源。",
         "parameters" to mapOf("type" to "object","properties" to mapOf(
             "action" to mapOf("type" to "string","enum" to listOf("forget","correct","stop_reminding")),
             "targets" to mapOf("type" to "array","items" to mapOf("type" to "integer"),"minItems" to 1),

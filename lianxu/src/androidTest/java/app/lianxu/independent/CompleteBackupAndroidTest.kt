@@ -23,6 +23,7 @@ class CompleteBackupAndroidTest {
     private fun config(id:String="service",endpoint:String="https://example.invalid/v1")=ModelConfig(id,"合成服务","custom",endpoint,"fake-model",32000,1024)
     private suspend fun turn(id:String="a",body:String="合成原话"):SourceDialogue {val l=ChatLedger(f.store);val t=l.begin(id,body,"service");check(l.finish(t.id,1,"合成回复，这是完整测试回答。"));return f.repo.sources(id).last()}
     private suspend fun seed(){
+        f.store.setPreference(ChatUnread.KEY_PREFIX+"a","2")
         val source=turn();turn("b","其他角色的原话")
         val m=StoredMemory("memory-a","a",MemoryCategory.STATE_FACT,"合成事实",core=true,locked=true,about=MemoryAbout.USER,evidence=listOf(MemoryEvidence(source.source,"user",source.user.text,source.user.text,source.user.created,source.zone)))
         val n=m.copy(id="memory-b",text="另一条合成事实")
@@ -191,8 +192,18 @@ class CompleteBackupAndroidTest {
     @Test fun recordsOverwriteClearsOnlyTheTargetsOwnedPreferences() = runBlocking {
         seedArchivePreferences("a")
         seedArchivePreferences("b")
+        f.store.setPreference(ChatUnread.KEY_PREFIX + "a", Long.MAX_VALUE.toString())
+        f.store.setPreference(ChatUnread.KEY_PREFIX + "b", "17")
         val (archive, preview) = previewOverwrite(records = true)
         archive.commit(preview, confirmOverwrite = true)
+        val restored = f.store.messagesFor("a")
+        val watermark = f.store.preference(ChatUnread.KEY_PREFIX + "a", "").toLong()
+        assertEquals(ChatUnread.latest(restored), watermark)
+        assertEquals(0, ChatUnread.count(restored, watermark))
+        assertEquals("17", f.store.preference(ChatUnread.KEY_PREFIX + "b", ""))
+        f.store.setPreference(ChatUnread.KEY_PREFIX + "a", (watermark + 1).toString())
+        f.repo.tx { db -> ChatUnread.markRestored(db, "a") }
+        assertEquals((watermark + 1).toString(), f.store.preference(ChatUnread.KEY_PREFIX + "a", ""))
         assertArchivePreferences("a", present = false)
         assertArchivePreferences("b", present = true)
         assertEquals(f.store.messagesFor("b").map { it.text }, f.store.messagesFor("a").map { it.text })
@@ -246,6 +257,7 @@ class CompleteBackupAndroidTest {
             val ids=roundTrip(target,all)
             val id=if(all)ids.first{restored->target.store.friends().first{it.id==restored}.name=="合成甲"} else ids.single()
             val core=CompanionRepository(target.store){seed.now}
+            assertEquals(ChatUnread.latest(target.store.messagesFor(id)).toString(), target.store.preference(ChatUnread.KEY_PREFIX + id, ""))
             val restored=core.learningRecords(id).single().state
             assertTrue(restored.pinned);assertEquals("paused",restored.state);assertEquals("chat",restored.origin)
             assertNull(core.relationship(id).innerNote)
@@ -256,6 +268,7 @@ class CompleteBackupAndroidTest {
             core.forget(id,restored.source.turnId);assertTrue(core.learningRecords(id).isEmpty())
             target.backup.deleteRole(target.backup.previewRoleDeletion(id),true)
             assertEquals("",target.store.preference(LearningControls.key(id),""))
+            assertEquals("",target.store.preference(ChatUnread.KEY_PREFIX + id,""))
         }
     }
 }

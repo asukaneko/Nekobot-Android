@@ -23,6 +23,7 @@ androidxTest = "1.6.2"
 androidxTestExt = "1.2.1"
 
 [libraries]
+sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version = "3.41.2.2" }
 android-json = { module = "com.vaadin.external.google:android-json", version.ref = "androidJson" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }

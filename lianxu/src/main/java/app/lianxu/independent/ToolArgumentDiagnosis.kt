@@ -127,7 +127,7 @@ internal object ToolArgumentDiagnosis {
         fun check(key:String,expected:String,ok:Boolean){if(!ok)out+=Problem(key,expected,actual(json[key]))}
         val available=memoryEvidence?:mapOf("S1" to MemoryEvidence(SourceRef("diagnosis",1,1),"user",input,input,0,"UTC"))
         val proof=runCatching{ImmediateMemoryEvidence.select(args,available)}.getOrNull()
-        check("evidence","为只包含一个本次已提供用户来源编号的数组（${available.keys.joinToString()}）",proof!=null)
+        check("evidence","可省略不填（系统按 quote 自动定位可见用户原话）；若显式填写，只能是包含一个有效 S 编号的数组",proof!=null)
         // MemoryTools.stage op getString and FORMAT enum; org.json string coercion stays authoritative.
         val op=runCatching{args.getString("op")}.getOrNull()
         check("op","为 add、update、cancel、complete 或 retract",op in setOf("add","update","cancel","complete","retract"))
@@ -139,7 +139,7 @@ internal object ToolArgumentDiagnosis {
         val content=args.optString("content")
         if(op=="add"||content.isNotBlank())check("content","为非空内容，最多 4000 字",content.isNotBlank()&&content.length<=4000)
         val fact=proof?.let{runCatching{ImmediateMemoryEvidence.quote(it,args)}.getOrNull()}
-        if(proof!=null&&fact==null)check("quote","逐字引用所选用户原话中的非空片段；content可以概括，quote不能改写或来自助手话语",false)
+        if(proof!=null&&fact==null)check("quote","逐字引用本次可见用户原话中的非空片段；content可以概括，quote不能改写、跨条拼接或来自助手话语",false)
         val category=args.optString("category")
         if(op=="add"||category.isNotBlank())check("category","为有效现代分类："+MemoryCategory.entries.filter{it.modern}.joinToString{it.name},runCatching{MemoryCategory.valueOf(category).modern}.getOrDefault(false))
         val about=args.optString("about")

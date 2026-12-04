@@ -1,6 +1,10 @@
 package app.lianxu.independent
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -8,6 +12,21 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 data class ProcessingRun(val success:Boolean,val code:String="",val changed:Boolean=false)
+
+/** Each invocation owns a fresh deadline and publishes before the next decision. */
+internal suspend fun catchUpBatches(forceFirst: Boolean, needsBatch: suspend () -> Boolean,
+                                    runBatch: suspend (Boolean) -> ProcessingRun): ProcessingRun {
+    var force = forceFirst
+    var changed = false
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        if (!force && !needsBatch()) return ProcessingRun(true, changed = changed)
+        val batch = runBatch(force)
+        changed = changed || batch.changed
+        if (!batch.success || !batch.changed) return batch.copy(changed = changed)
+        force = false
+    }
+}
 
 /** Both transports use the same bounded buffer. A document is validated as a whole by the caller. */
 internal suspend fun readMemorySummary(
@@ -50,6 +69,9 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
     private val vectors=MemoryVectorIndex(repo,access)
     internal var semanticEmbeddingClient:MemoryEmbeddingClient?=null
     private val background=RoleBackgroundJobs(scope)
+    // A role owns its chain between batch leases. The value controls the chat notice.
+    private val catchingUp = MutableStateFlow(emptyMap<String, Boolean>())
+    internal val catchUpRoles = catchingUp.asStateFlow()
     private val guard=repo.store.memorySummary
     private class SummaryTimeout:CancellationException("Memory summary deadline")
     private class Active(val job:Job,val lease:ChatAttemptLease,@Volatile var work:MemoryWork?=null) {lateinit var ticket:MemorySummaryGuard.Ticket;@Volatile var attempt:MemoryAttempts.Attempt?=null;@Volatile var configId:String?=null}
@@ -60,18 +82,38 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
     private fun modelCalled(code:String)=code.startsWith("MODEL_")||MemoryRepairFeedback.repairable(code)||code=="LATE_DISCARDED"
     private val active=ConcurrentHashMap<String,Active>()
     fun cancel(friendId:String){background.cancel(friendId);guard.stop(friendId)}
-    fun afterChat(friendId:String){background.launch(friendId,Diagnostics.context("memory")){try{repo.maintainCore(friendId);val rules=repo.memoryRules().first;if(!rules.adaptiveContext&&repo.recentSources(friendId).size>rules.recentRounds)ensureRoom(friendId);vectors.index(friendId)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.after_chat.failed",e)}}}
+    fun afterChat(friendId:String){background.launch(friendId,Diagnostics.context("memory")){try{repo.maintainCore(friendId);catchUp(friendId);vectors.index(friendId)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.after_chat.failed",e)}}}
     suspend fun recover(){
         batches.recoverAbandoned(session)
         val friends=repo.store.friends()
         friends.forEach{f->val work=batches.pending(f.id);val info=work?.let{status(it.id)}
-            if(info!=null&&(info.first in setOf("WAITING","PENDING")||info.third=="INTERRUPTED"))background.launch(f.id){ensureRoom(f.id,forceOne=true)}}
+            if(info!=null&&(info.first in setOf("WAITING","PENDING")||info.third=="INTERRUPTED"))background.launch(f.id){catchUp(f.id,forceFirst=true)}}
     }
+    internal suspend fun catchUp(friendId: String, forceFirst: Boolean = false, manualRetry: Boolean = false): ProcessingRun {
+        val previous = catchingUp.getAndUpdate { if (friendId in it) it else it + (friendId to forceFirst) }
+        if (friendId in previous) return ProcessingRun(false, "BUSY")
+        try {
+            return catchUpBatches(forceFirst, needsBatch = {
+                val rules = repo.memoryRules().first
+                if (rules.adaptiveContext) return@catchUpBatches false
+                val count = repo.recentSources(friendId).size
+                if (count > rules.recentRounds.toLong() + rules.summaryRounds) {
+                    catchingUp.update { it + (friendId to true) }
+                }
+                count > rules.recentRounds
+            }) { force ->
+                ensureRoom(friendId, forceOne = force, manualRetry = force && manualRetry, singleBatch = true)
+            }
+        } finally {
+            catchingUp.update { it - friendId }
+        }
+    }
+
     private suspend fun status(id:String):Triple<String,Int,String> = repo.read{db->db.rawQuery("SELECT state,attempt,error FROM memory_batches WHERE id=?",arrayOf(id)).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),if(it.isNull(2))"" else it.getString(2)) else Triple("",0,"")}}
-    suspend fun ensureRoom(friendId:String,input:String="",forceOne:Boolean=false,manualRetry:Boolean=false,historyBudget:Int?=null):ProcessingRun = withContext(Diagnostics.context("memory")){
-        try{withTimeout(summaryTimeoutMillis){runSummary(friendId,input,forceOne,manualRetry,historyBudget)}}catch(e:CancellationException){currentCoroutineContext().ensureActive();if(e is TimeoutCancellationException||e is SummaryTimeout)ProcessingRun(false,"SUMMARY_TIMEOUT")else throw e}
+    suspend fun ensureRoom(friendId:String,input:String="",forceOne:Boolean=false,manualRetry:Boolean=false,historyBudget:Int?=null,singleBatch:Boolean=false):ProcessingRun = withContext(Diagnostics.context("memory")){
+        try{withTimeout(summaryTimeoutMillis){runSummary(friendId,input,forceOne,manualRetry,historyBudget,singleBatch)}}catch(e:CancellationException){currentCoroutineContext().ensureActive();if(e is TimeoutCancellationException||e is SummaryTimeout)ProcessingRun(false,"SUMMARY_TIMEOUT")else throw e}
     }
-    private suspend fun runSummary(friendId:String,input:String,forceOne:Boolean,manualRetry:Boolean,historyBudget:Int?):ProcessingRun {
+    private suspend fun runSummary(friendId:String,input:String,forceOne:Boolean,manualRetry:Boolean,historyBudget:Int?,singleBatch:Boolean):ProcessingRun {
         val lease=ChatAttemptLease();val job=currentCoroutineContext().job;val running=Active(job,lease)
         var previous:Active?=null
         val started=AppMutationGate.read {
@@ -188,7 +230,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                     return ProcessingRun(false,lastCode,didChange)
                 }
                 force=false
-                if(forceOne)return ProcessingRun(true,changed=true)
+                if(forceOne||singleBatch)return ProcessingRun(true,changed=true)
             }
             @Suppress("UNREACHABLE_CODE") ProcessingRun(false,"CAPACITY",didChange)
         }catch(e:CancellationException){cancelledSummary(friendId,running,e,didChange)}

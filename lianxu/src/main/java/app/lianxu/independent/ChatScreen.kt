@@ -12,6 +12,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
+import androidx.compose.ui.draw.scale
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -105,7 +109,13 @@ private suspend fun LazyListState.showEndOf(index:Int){
     // Pending prefixes are durable already, but the attempt preview owns their one visible copy.
     val pendingBodies=vm.turns.filter{it.friendId==friend.id&&it.state==TurnState.PENDING&&vm.chatPreview?.let{p->p.turnId==it.id&&p.attempt==it.attempt}==true}.mapNotNull{it.assistantMessageId}.toSet()
     val messages=vm.messages.filter{it.friendId==friend.id&&it.id !in pendingBodies}
+    val entrance = remember(friend.id) { ChatBubbleEntranceTracker(messages.map { it.id }.toSet()) }
     val latestRoleMessageId=messages.lastOrNull{!it.mine}?.id
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val latestSettled = vm.latestSettledMessage(friend.id)
+    LaunchedEffect(friend.id, latestSettled, lifecycleState) {
+        if (vm.isReadingChat(friend.id)) vm.markChatRead(friend.id)
+    }
     val pills=vm.memoryPills.filter{it.friendId==friend.id}
     val timeline=remember(messages,pills){chatTimeline(messages,pills)}
     val openTurn=vm.turns.lastOrNull{it.friendId==friend.id}?.takeIf{it.state!=TurnState.COMPLETED}
@@ -153,6 +163,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
     var viewedImage by remember(friend.id){mutableStateOf<ChatMediaPreview?>(null)}
     val pendingVoice by ChatVoiceDelivery.pending.collectAsState()
     val voicePlayback = rememberChatVoicePlayback()
+    val speechAccount = rememberBreezeAccount()
+    val speech = rememberBubbleSpeech(friend.id,speechAccount,voicePlayback)
+    LaunchedEffect(vm.page,vm.activeId) { if(vm.page!="chat" || vm.activeId!=friend.id) speech.stop() }
     val voiceFileFor = LocalChatVoiceFile.current
     val voiceRevision by ChatVoiceDelivery.revision.collectAsState()
     val context=LocalContext.current
@@ -238,8 +251,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
             pacedShown++
         }
     }
+    val summaryRoles by vm.processing.store.memorySummary.roles.collectAsState()
+    val catchUps by vm.memory.catchUpRoles.collectAsState()
+    val catchingUp = catchUps[friend.id] == true
+    val guard = vm.summaryGuard(friend.id, friend.id in summaryRoles || catchingUp, catchingUp)
     val typing=vm.chatSending
-    fun send(sent:String=draft,version:Long=draftVersion){if((sent.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable&&
+    fun send(sent:String=draft,version:Long=draftVersion){if(!guard.sendBlocked&&(sent.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable&&
         (version>submittedVersion||version==submittedVersion&&!vm.chatSending&&version>persistedVersion)){
         val previous=submittedVersion
         submittedVersion=version
@@ -268,6 +285,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
             }
             IconButton(onClick={vm.open("detail",friend.id)},modifier=Modifier.size(UiSpace.action).testTag("chat-role-detail").semantics{contentDescription="角色资料"}){ControlIcon("more")}
         }
+        ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned{val p=it.localToWindow(Offset.Zero);viewport=Rect(p,it.size.toSize())}){
             val width=minOf(320.dp,maxWidth*.78f-32.dp)
             val historyHeight=maxHeight
@@ -325,9 +343,9 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     val quoteFocus=Modifier.bringIntoViewRequester(reveal).then(if(message.id==quoteHighlight) Modifier.background(colors.primary.copy(alpha=.18f),shape) else Modifier)
                                     if(ordered!=null && voiceTurn!=null) {
                                         Column(Modifier.widthIn(max=width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);bounds=Rect(p,it.size.toSize())}.testTag("message-${message.id}"),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                                            OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,
+                                            OrderedAssistantBubbles(ordered,voiceTurn,message.text,voicePlayback,speech,
                                                 shape,colors.primary.copy(alpha=if(message.id==quoteHighlight) .22f else if(message.id in highlightIds)highlightAlpha else 0f),
-                                                {}) { rect -> vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !rect.isEmpty && rect.overlaps(viewport) }
+                                                {}, motion={ index -> Modifier.bubbleEntrance(message.id,index) { entrance.saved(message,"${voiceTurn.id}-${voiceTurn.attempt}",index) } }) { rect -> vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !rect.isEmpty && rect.overlaps(viewport) }
                                         }
                                     } else if(voiceFile!=null) Box(Modifier.widthIn(max=width).then(quoteFocus).onGloballyPositioned{val p=it.localToWindow(Offset.Zero);bounds=Rect(p,it.size.toSize())}.testTag("message-${message.id}")){ChatVoiceBubble(voiceFile,message.text,voicePlayback,manage=null) { status,reason ->
                                         if(voiceTurn!=null) ObserveVoiceRow(voiceTurn,status,reason){vm.isReadingChat(friend.id) && viewedImage==null && menu==null && !bounds.isEmpty && bounds.overlaps(viewport)}
@@ -369,7 +387,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 Modifier.clip(shape).background(if (group.mine) ChatUserBubble else ChatRoleBubble)
                                                     .background(colors.primary.copy(alpha=if(message.id==quoteHighlight) .22f else if(message.id in highlightIds)highlightAlpha else 0f)).padding(UiSpace.bubble)
                                             } else Modifier
-                                            Text(segment,Modifier.widthIn(max=width).bubbleActions(segment).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in highlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=if(group.mine)ChatUserText else ChatRoleText)
+                                            val motion = Modifier.bubbleEntrance(message.id,index) {
+                                                entrance.saved(message,voiceTurn?.let { "${it.id}-${it.attempt}" },index)
+                                            }
+                                            Text(segment,motion.widthIn(max=width).bubbleActions(segment,segmentIndex=index).then(face).clearAndSetSemantics{testTag=if(message.id==quoteHighlight || highlighted && message.id in highlightIds)"chat-turn-highlight" else "bubble-${message.id}-$index"},style=MaterialTheme.typography.bodyLarge,color=if(group.mine)ChatUserText else ChatRoleText)
+                                            BubbleSpeechPill(speech,"${message.id}:$index")
                                         }
                                     }
                                     if(message.mine)RelationshipParameterCard(vm,friend,message,parameterCards)
@@ -380,11 +402,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             }
                             if(group.mine){Spacer(Modifier.width(8.dp));SelfAvatar(vm.userAvatar,32,"self-avatar-${group.messages.first().id}")}
                         }
-                        group.messages.mapNotNull{message->vm.turns.firstOrNull{it.userMessageId==message.id&&it.state !in setOf(TurnState.COMPLETED,TurnState.SUPERSEDED)}}.forEach{turn->
+                        group.messages.mapNotNull{message->vm.turns.firstOrNull{it.userMessageId==message.id&&it.state !in setOf(TurnState.COMPLETED,TurnState.SUPERSEDED) &&
+                                (it.state!=TurnState.CANCELLED || it.assistantMessageId==null && it.toolActivities.isNotEmpty())}}.forEach{turn->
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))
                                 CompositionLocalProvider(LocalChatCapsuleOwner provides turn.id){
-                                if(turn.state==TurnState.PENDING)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader){count->vm.replyShown(friend.id,turn.id,turn.attempt,count)}
+                                if(turn.state==TurnState.PENDING)ChatReplyDraft(preview,turn,Modifier.width(width),if(pacedTurn==turn.id)pacedShown else 0,viewport,loadRecall=recallReader,entrance=entrance){count->vm.replyShown(friend.id,turn.id,turn.attempt,count)}
                                 else Column(Modifier.width(width),verticalArrangement=Arrangement.spacedBy(8.dp)){if(turn.assistantMessageId==null)ChatToolActivities(turn.toolActivities,loadRecall=recallReader);ChatTurnControls(vm,turn)}
                                 }
                             }
@@ -401,6 +424,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     .testTag("chat-action-toast").padding(horizontal = 16.dp, vertical = 8.dp), color = Ink)
             }
         }
+        if (guard.sendBlocked) ChatSummarySendHint(guard)
         androidx.compose.animation.AnimatedVisibility(draftState.quote.value!=null) {
             draftState.quote.value?.let { QuoteStrip(it,friend.name,Modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 2.dp).testTag("chat-composer-quote"),true) {
                 draftState.quote.value=null; draftVersion++
@@ -424,22 +448,33 @@ private suspend fun LazyListState.showEndOf(index:Int){
                             placeholder={Text("说点什么…",style=MaterialTheme.typography.bodyLarge)},shape=shape,colors=fieldColors,contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp))
                     })
                 val stopping=vm.chatSending&&draft.isBlank()&&selectedImage==null
-                val enabled=stopping||(draft.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable
+                val enabled=stopping||!guard.sendBlocked&&(draft.isNotBlank()||selectedImage!=null)&&!importingImage&&vm.chatInputAvailable
                 val dark=Paper.luminance()<.5f
                 val actionColor=when{
                     stopping->if(dark)Color(0xFFE9B6B1)else Color(0xFF915753)
                     draft.isNotBlank()||selectedImage!=null->if(dark)Color(0xFFAFC9B5)else Color(0xFF4E7058)
                     else->Muted
                 }
-                Box(Modifier.size(width=60.dp,height=48.dp).clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled=enabled,role=Role.Button){if(stopping){
+                val sendInteraction = remember { MutableInteractionSource() }
+                val pressed by sendInteraction.collectIsPressedAsState()
+                val faceScale by animateFloatAsState(if (pressed && enabled) .94f else 1f,
+                    if(durationScale==0f) snap() else tween(140,easing=CubicBezierEasing(.22f,1f,.36f,1f)), label="发送按压")
+                val faceColor by animateColorAsState(when {
+                    !enabled -> actionColor.copy(alpha=.07f)
+                    stopping && dark -> if(pressed) Color(0xFF492F2D) else Color(0xFF573A38)
+                    stopping -> if(pressed) Color(0xFFE7C5BF) else Color(0xFFF1D6D2)
+                    dark -> if(pressed) Color(0xFF2B4434) else Color(0xFF35513F)
+                    else -> if(pressed) Color(0xFFC5E6C8) else Color(0xFFD9F1DB)
+                },if(durationScale==0f) snap() else tween(120),label="发送底色")
+                Box(Modifier.size(width=60.dp,height=48.dp)
+                    .clickable(interactionSource=sendInteraction,indication=null,enabled=enabled,role=Role.Button){if(stopping){
                         // The second tap of Send must not become Stop when persistence clears the
                         // field. Only this newly converted Stop is guarded; a new draft sends now.
                         if(android.os.SystemClock.uptimeMillis()-submittedAt>android.view.ViewConfiguration.getDoubleTapTimeout())vm.stopReply(friend.id)
                     }else send()}
                     .testTag(if(stopping)"cancel-turn-${openTurn?.id.orEmpty()}"else"send-message")
                     .semantics{contentDescription=if(stopping)"停止回复"else"发送"},contentAlignment=Alignment.Center){
-                    Box(Modifier.fillMaxWidth().heightIn(min=36.dp).clip(RoundedCornerShape(8.dp)).background(if(stopping){if(dark)Color(0xFF573A38)else Color(0xFFF1D6D2)}else if(enabled&&!stopping){if(dark)Color(0xFF35513F)else Color(0xFFD9F1DB)}else actionColor.copy(alpha=if(enabled).18f else .07f)).testTag("chat-send-face"),contentAlignment=Alignment.Center){
+                    Box(Modifier.fillMaxWidth().heightIn(min=36.dp).scale(faceScale).clip(RoundedCornerShape(8.dp)).background(faceColor).testTag("chat-send-face"),contentAlignment=Alignment.Center){
                         Text(if(stopping)"停止"else"发送",style=MaterialTheme.typography.labelLarge,color=actionColor.copy(alpha=if(enabled)1f else .38f))
                     }
                 }
@@ -447,12 +482,29 @@ private suspend fun LazyListState.showEndOf(index:Int){
         }}
     }
     }
-    MessageMenuOverlay(menu,viewport,{ menu=null }) { action,item ->
+    val canResend=menu?.let{item->
+        item.text!="【已撤回】" && item.message.resendAction(openTurn)!=null
+    }==true
+    MessageMenuOverlay(menu,viewport,speech.key,canResend,{ menu=null }) { action,item ->
         when(action) {
             "copy" -> {
                 val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("恋叙消息",item.text))
                 notice=System.nanoTime() to "已复制"
+            }
+            "speak" -> {
+                val id="${item.message.id}:${item.segmentIndex}"
+                if(speech.key==id) speech.stop()
+                else when(val status=speechAccount.manualSpeechStatus(friend.id)) {
+                    ManualSpeechStatus.NeedVoiceService -> vm.guideVoice(friend,true)
+                    ManualSpeechStatus.NeedRoleVoice -> vm.guideVoice(friend,false)
+                    is ManualSpeechStatus.Ready -> speech.start(id,item.text,status.target){ notice=System.nanoTime() to it }
+                }
+            }
+            "resend" -> when {
+                guard.sendBlocked -> notice=System.nanoTime() to "请先处理上方整理记忆提示"
+                vm.chatSending || !vm.chatInputAvailable -> notice=System.nanoTime() to "正在等待回复，请稍候"
+                else -> vm.resendMessage(item.message)
             }
             "transcript" -> item.transcript?.invoke()
             "quote" -> { draftState.quote.value=ChatReplyQuote(item.message.id,item.message.mine,ChatReplyQuote.shorten(item.text),item.kind);draftVersion++ }

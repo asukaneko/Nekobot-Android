@@ -374,7 +374,7 @@ internal class CompanionRecallBudget(
     }
 
     companion object {
-        const val QUERY_RULES = "资料足够就自然回答，不必调用工具。可选回查只查当前角色；相同调用本次不重复执行。空结果、重复结果或普通读取错误只是本次反馈，仍需要资料时可换关键词、换工具或读取原话；没有结果不代表用户没说过。已有足够证据就回答；无新线索、重复无进展时可说明暂时查不到，不要为找到答案盲目换词；这由模型决定。权限拒绝、取消或实际上下文不足时不能换工具绕过。拿不准就说明，不编造资料。"
+        const val QUERY_RULES = "资料不够时只查当前角色，有线索再续查，空结果不等于对方没说过。没有进展就如实说，不能编造或绕过权限、取消和容量限制。"
         const val PER_CALL_TOKENS = 1500
         const val CONTEXT_SHARE = 0.15
         const val EMPTY_NOTE = "这次没有找到相关内容；没找到不代表这件事没有发生过。"

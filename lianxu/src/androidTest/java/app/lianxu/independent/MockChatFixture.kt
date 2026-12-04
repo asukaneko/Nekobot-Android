@@ -29,6 +29,7 @@ internal fun TextChatRequest.recordTaken()=messages.any{(it.role=="tool"&&it.nam
 
 /** The current source turn: the record tool guide names it as 「当前来源 N」 (older contracts ended with a current_source JSON line). */
 internal fun TextChatRequest.currentSourceTurn():Long {
+    messages.lastOrNull{it.role=="user"}?.sourceMessageId?.toLongOrNull()?.let{return it}
     Regex("当前来源[ =：]*(\\d+)").find(tools.toString())?.let{return it.groupValues[1].toLong()}
     messages.firstOrNull{it.content.startsWith("[这一轮的笔记")}?.let{note->
         Regex("这条消息的编号是 (\\d+)，版本").find(note.content)?.let{return it.groupValues[1].toLong()}

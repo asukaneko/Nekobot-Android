@@ -100,6 +100,33 @@ class ModelConfigState @JvmOverloads constructor(
     fun save(config:ModelConfig,key:String,purpose:ModelPurpose?=null,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
         saveConfig(config,key,purpose,false,original,originalRevision,onSaved)
     }
+    fun duplicate(source: ModelConfig, onDuplicated: (ModelConfig) -> Unit) {
+        if (busy) return
+        saving = true
+        clearResult()
+        viewModelScope.launch {
+            var persisted = false
+            try {
+                val copy = withContext(Dispatchers.IO) {
+                    AppMutationGate.write {
+                        duplicateSavedConfig(source.id, vault::list, vault::secret, vault::save)
+                    }
+                }
+                persisted = true
+                reload()
+                onDuplicated(copy)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DuplicateInput) {
+                message(e.reason, true)
+            } catch (_: Exception) {
+                message(if (persisted) "副本已保存，请返回列表重新打开。" else "复制失败，请返回列表核对原配置后重试。", true)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
     internal fun saveChatFromCreation(config:ModelConfig,key:String,original:ModelConfig?=configs.find{it.id==config.id},originalRevision:String?=configRevisions[config.id],onSaved:()->Unit){
         saveConfig(config,key,ModelPurpose.CHAT,true,original,originalRevision,onSaved)
     }
