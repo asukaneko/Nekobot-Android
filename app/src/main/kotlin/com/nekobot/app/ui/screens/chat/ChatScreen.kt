@@ -828,6 +828,13 @@ fun ChatScreen(
         }
         viewModel.init(sessionId)
     }
+    // 新建会话页带过来的第一句话：等首屏数据就绪再发，避免被 init 的清空重置刷掉
+    LaunchedEffect(sessionId, initialDataReady) {
+        if (!initialDataReady) return@LaunchedEffect
+        val pending = ChatPendingPrompt.take(sessionId) ?: return@LaunchedEffect
+        // 欢迎页可以带附件进来：附件此时已上传到本会话工作区，直接随第一句话发送
+        viewModel.sendMessage(pending.text, attachments = pending.attachments, allowDelay = false)
+    }
     // 角色卡立绘/头像变更后刷新当前会话，使顶栏头像和消息头像跟随更新
     LaunchedEffect(Unit) {
         ServiceContainer.characterChanged.collect {
@@ -3398,10 +3405,15 @@ private fun MessageBubble(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     if (assistantNonStickerSegments.isNotEmpty()) {
+                                        // 文字部分仍是助手气泡：表情包拆出去后底色/描边必须保持
+                                        // 助手样式，否则 AI 回复会变成用户气泡的配色。
                                         Box(
                                             Modifier
-                                                .then(if (companionChat) Modifier.background(companionAssistantStyle.background, segShape)
-                                                    else Modifier.background(brush = userBrush, shape = segShape))
+                                                .then(
+                                                    if (companionChat) Modifier.background(companionAssistantStyle.background, segShape)
+                                                    else Modifier.background(color = bubbleAppearance.assistantColor, shape = segShape)
+                                                )
+                                                .then(if (companionChat) Modifier else Modifier.border(1.dp, aiBorder, segShape))
                                                 .padding(horizontal = 14.dp, vertical = 9.dp)
                                         ) {
                                             AssistantSegmentContent(

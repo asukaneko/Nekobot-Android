@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 首页：三张模式卡 + Agent / 角色 / 单角色三个模式页。 -->
+<resources>
+    <string name="home_mode_title">首页</string>
+    <string name="home_mode_all_sessions">全部</string>
+    <string name="home_mode_card_tap">点击卡片进入</string>
+
+    <!-- 首次进入首页的功能引导（文字 + 箭头浮层） -->
+    <string name="home_guide_top_title">顶栏、底栏都没变</string>
+    <string name="home_guide_top_desc">搜索与全部会话入口还在原来的位置。</string>
+    <string name="home_guide_cards_title">首页新增三张模式卡</string>
+    <string name="home_guide_cards_desc">角色聊天 / Agent / 日常陪伴，左右滑动切换，点卡片进入。</string>
+    <string name="home_guide_choose_title">用哪个作为首页？</string>
+    <string name="home_guide_choose_modes">用模式卡片</string>
+    <string name="home_guide_choose_sessions">用原来的会话页</string>
+    <string name="home_guide_note">之后可在「高级选项」随时切换</string>
+    <string name="home_guide_skip">稍后再选</string>
+
+    <!-- 模式卡 -->
+    <string name="home_mode_card_action_all">全部</string>
+    <string name="home_mode_card_count">%1$d 个会话</string>
+    <string name="home_mode_card_character">角色聊天</string>
+    <string name="home_mode_card_character_empty">还没有角色会话</string>
+    <string name="home_mode_card_character_hint">挑一个角色，接着上次的剧情</string>
+    <string name="home_mode_card_agent">Agent</string>
+    <string name="home_mode_card_agent_title">新的 Agent 会话</string>
+    <string name="home_mode_card_agent_hint">交代目标，让它自己跑</string>
+    <string name="home_mode_card_agent_idle">等你的第一条指令</string>
+    <string name="home_mode_card_agent_running">%1$d 个会话在等你</string>
+    <string name="home_mode_card_agent_ready">工具已就绪</string>
+    <string name="home_mode_card_agent_run_count">%1$d 个会话运行中</string>
+    <string name="home_mode_card_agent_run_thinking">思考中</string>
+    <string name="home_mode_card_agent_run_tool">调用 %1$s</string>
+    <string name="home_mode_card_agent_run_waiting">等待你处理</string>
+    <string name="home_mode_card_agent_run_running">运行中</string>
+    <string name="home_mode_card_agent_run_more">还有 %1$d 个会话在运行</string>
+    <string name="home_mode_card_companion">日常陪伴</string>
+    <string name="home_mode_card_enter">进入 →</string>
+    <string name="home_mode_card_companion_hint">不演剧本，只和她认真过日子</string>
+    <!-- 立绘取景（首页 banner 与角色聊天模式卡共用同一份） -->
+    <string name="home_portrait_framing_edit">调整立绘取景</string>
+    <string name="home_portrait_framing_title">调整立绘取景</string>
+    <string name="home_portrait_framing_hint">拖动调整位置，双指缩放画面</string>
+
+    <!-- Agent 模式页 -->
+    <string name="home_agent_bar_title">Agent</string>
+    <string name="home_agent_menu">会话与模式</string>
+    <string name="home_agent_title">新的 Agent 会话</string>
+    <string name="home_agent_hint">先说说要做什么，发送后才会创建会话。</string>
+    <string name="home_agent_try">可以试试</string>
+    <string name="home_agent_try_1">整理这周的日程</string>
+    <string name="home_agent_try_2">帮我写一段脚本</string>
+    <string name="home_agent_try_3">读一下这份文件，告诉我重点</string>
+    <string name="home_agent_console_placeholder">想说点什么…</string>
+    <string name="home_agent_console_ready">会话还没创建</string>
+    <string name="home_agent_console_creating">正在创建会话…</string>
+    <string name="home_agent_console_next">发送后进入会话页</string>
+    <string name="home_agent_placeholder">交代目标，或直接提问…</string>
+    <string name="home_agent_send">发送</string>
+    <string name="home_agent_attach">添加附件</string>
+    <string name="home_agent_drawer_title">会话与模式</string>
+    <string name="home_agent_drawer_home">返回主页</string>
+    <string name="home_agent_drawer_modes">切换模式</string>
+    <string name="home_agent_drawer_sessions">Agent 会话</string>
+    <string name="home_agent_drawer_empty">还没有 Agent 会话</string>
+
+    <!-- 角色聊天模式页 -->
+    <string name="home_character_title">角色聊天</string>
+    <string name="home_character_pick">选一个角色</string>
+    <string name="home_character_count">%1$d 个角色</string>
+    <string name="home_character_session_count">%1$d 段会话</string>
+    <string name="home_character_no_session">还没有会话</string>
+    <string name="home_character_empty">内容库里还没有角色</string>
+    <string name="home_character_empty_hint">先去内容库创建一个角色</string>
+    <string name="home_character_sheet_desc">进入已有会话，或新建一段</string>
+    <string name="home_character_new">新建会话</string>
+    <string name="home_character_new_desc">从角色卡的开场白开始</string>
+    <string name="home_character_new_creating">正在创建…</string>
+    <string name="home_character_sessions">这个角色的会话</string>
+
+    <!-- 单角色模式页 -->
+    <string name="home_companion_title">单角色</string>
+    <string name="home_companion_hint">一个角色、一条关系，记忆会一直累积。</string>
+    <string name="home_companion_new">新建单角色会话</string>
+    <string name="home_companion_empty">还没有单角色会话</string>
+    <string name="home_companion_empty_hint">先选一个角色，开始一段长期关系</string>
+    <string name="home_companion_yours">你的单角色</string>
+    <string name="character_delete_single_warning">删除该角色将同时永久删除「日常陪伴」中该角色的聊天记录、记忆与相处记录，且无法撤销。</string>
+    <string name="character_link_check_failed">无法核对角色关联，请重新打开后重试。</string>
+</resources>

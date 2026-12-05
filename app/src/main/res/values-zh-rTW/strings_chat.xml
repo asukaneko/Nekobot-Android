@@ -484,6 +484,10 @@
     <string name="chat_stopped_toast">已停止</string>
     <string name="chat_stop_requested">已請求停止</string>
     <string name="chat_context_compressed">上下文已壓縮</string>
+    <string name="chat_model_failover_toast">模型「%1$s」請求失敗，已切換到「%2$s」</string>
+    <string name="chat_model_failover_toast_short">首選模型請求失敗，已切換到備用模型</string>
+    <string name="chat_model_retry_toast">模型「%1$s」請求被拒，已用相容參數重試</string>
+    <string name="chat_model_retry_toast_short">請求被拒，已用相容參數重試</string>
     <string name="chat_context_compression_not_needed">對話過短，暫無可壓縮內容</string>
     <string name="chat_context_compression_in_progress">正在壓縮中，請稍候</string>
     <string name="chat_agent_context_compressing">正在壓縮對話</string>

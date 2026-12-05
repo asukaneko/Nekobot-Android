@@ -123,6 +123,7 @@ import coil.request.repeatCount
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.R
 import com.nekobot.app.data.local.AppMode
+import com.nekobot.app.data.local.HomeStyle
 import com.nekobot.app.data.local.ai.AgentAttentionItem
 import com.nekobot.app.data.local.ai.AgentAttentionKind
 import com.nekobot.app.data.model.CharacterPreset
@@ -134,6 +135,7 @@ import com.nekobot.app.data.model.WorldBook
 import com.nekobot.app.data.repository.Resource
 import com.nekobot.app.ui.components.NekoCheckMark
 import com.nekobot.app.ui.components.NekoCountBadge
+import com.nekobot.app.ui.components.NekoDetailTopBar
 import com.nekobot.app.ui.components.NekoDivider
 import com.nekobot.app.ui.components.NekoEmpty
 import com.nekobot.app.ui.components.NekoGroup
@@ -152,12 +154,14 @@ import com.nekobot.app.ui.components.nekoRowSubtitleStyle
 import com.nekobot.app.ui.components.nekoRowTitleStyle
 import com.nekobot.app.ui.theme.nekoAccentSoft
 import com.nekobot.app.ui.navigation.Routes
+import com.nekobot.app.ui.navigation.HomeModeRoutes
 import com.nekobot.app.ui.navigation.rememberBottomBarClearance
 import com.nekobot.app.ui.components.ErrorToast
 import com.nekobot.app.ui.components.NekoDialog
 import com.nekobot.app.ui.adaptive.listItemSemantics
 import com.nekobot.app.ui.adaptive.rememberShouldUseTwoPane
 import com.nekobot.app.ui.screens.chat.ModernChatScreen
+import com.nekobot.app.ui.screens.home.HomeFeatureGuideOverlay
 import kotlinx.coroutines.launch
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -412,7 +416,16 @@ fun SessionsScreen(
     /** 双栏模式下聊天全屏状态变化（用于隐藏底部导航栏）。 */
     onTwoPaneChatMaximizedChange: (Boolean) -> Unit = {},
     /** 多选模式变化：用于隐藏底部导航栏，交给页面自己的批量操作栏。 */
-    onSelectionModeChange: (Boolean) -> Unit = {}
+    onSelectionModeChange: (Boolean) -> Unit = {},
+    /**
+     * true = 模式导航首页（欢迎 banner + 三张模式卡 + 快捷入口）；
+     * false = 完整会话列表（独立路由 `sessions_list`）。
+     */
+    asHome: Boolean = true,
+    /** 从首页点进来时的返回入口；为空表示这是一级页面。 */
+    onBack: (() -> Unit)? = null,
+    /** 独立会话列表按模式预筛选。 */
+    initialFilter: SessionFilter? = null
 ) {
     val viewModel: SessionsViewModel = viewModel()
     // 首页轻聊：独立轻量 VM，只负责绑定会话与发送，不接管完整会话页的后台事件
@@ -558,6 +571,20 @@ fun SessionsScreen(
         }
     }
 
+    // 独立会话列表按模式预筛选（从首页某张卡的「全部」进来）
+    LaunchedEffect(initialFilter) {
+        if (initialFilter != null) viewModel.setFilter(initialFilter)
+    }
+
+    // 首页形态：三张模式卡片 / 经典会话列表。首次进入首页时由引导让用户选。
+    val homeStyle by ServiceContainer.prefs.homeStyleFlow.collectAsStateWithLifecycle()
+    val homeStyleChosen by ServiceContainer.prefs.homeStyleChosenFlow.collectAsStateWithLifecycle()
+    val deckHome = asHome && homeStyle == HomeStyle.MODE_CARDS
+    val chooseHomeStyle: (HomeStyle) -> Unit = { style ->
+        ServiceContainer.prefs.homeStyle = style
+        ServiceContainer.prefs.homeStyleChosen = true
+    }
+
     // 会话改名等资料保存后立即刷新列表，避免列表显示旧名称
     LaunchedEffect(Unit) {
         ServiceContainer.sessionChanged.collect {
@@ -600,6 +627,8 @@ fun SessionsScreen(
     // 列表底部需要给底部导航栏留出避让高度（随窗口宽度变化）
     val bottomBarClearance = rememberBottomBarClearance()
 
+    // 首页内容 + 首屏引导浮层共用一层 Box：引导盖在页面上，不弹窗
+    Box(modifier = Modifier.fillMaxSize()) {
     TwoPaneSessionsWrapper(
         useTwoPane = useTwoPane,
         selectedSessionId = selectedSessionId,
@@ -629,14 +658,8 @@ fun SessionsScreen(
                     onCancel = exitSelection
                 )
             } else {
-            NekoPageTopBar(
-                title = if (dashboardVisible) dashboardTitle else titleText,
-                badge = if (dashboardVisible) {
-                    { NekoTag(stringResource(R.string.stats_dashboard_badge)) }
-                } else {
-                    { NekoCountBadge(matchingSessionCount) }
-                },
-                actions = {
+            // 同一套动作在「模式首页 / 独立会话列表 / 统计面板」之间复用
+            val listActions: @Composable RowScope.() -> Unit = {
                     if (dashboardVisible) {
                         NekoIconAction(Icons.Filled.Refresh, dashboardRefreshDesc) {
                             viewModel.loadAll()
@@ -664,11 +687,6 @@ fun SessionsScreen(
                                 expanded = showCreateModeMenu,
                                 onDismissRequest = { showCreateModeMenu = false }
                             ) {
-                                if (ServiceContainer.prefs.isLocalMode) DropdownMenuItem(
-                                    text = { SessionModeMenuText(SessionModeLabel.COMPANION) },
-                                    leadingIcon = { Icon(SessionModeLabel.COMPANION.icon(), null, tint = SessionModeLabel.COMPANION.color()) },
-                                    onClick = { showCreateModeMenu = false; onNavigate(com.nekobot.app.ui.navigation.Routes.COMPANION_CREATE) }
-                                )
                                 DropdownMenuItem(
                                     text = { SessionModeMenuText(SessionModeLabel.CHARACTER) },
                                     leadingIcon = {
@@ -742,7 +760,39 @@ fun SessionsScreen(
                         }
                     }
                 }
-            )
+            when {
+                // 卡片首页：大标题 + 全部会话 + 搜索，把注意力交给下面三张卡
+                deckHome && !dashboardVisible -> NekoPageTopBar(
+                    title = stringResource(R.string.home_mode_title),
+                    actions = {
+                        NekoIconAction(
+                            Icons.AutoMirrored.Outlined.Chat,
+                            stringResource(R.string.shell_your_chats)
+                        ) {
+                            onNavigate(Routes.sessionsList())
+                        }
+                        NekoIconAction(Icons.Filled.Search, stringResource(R.string.global_search_title)) {
+                            onNavigate(Routes.GLOBAL_SEARCH)
+                        }
+                    }
+                )
+                // 独立会话列表：补一个返回，其余动作与一级页面一致
+                onBack != null && !dashboardVisible -> NekoDetailTopBar(
+                    title = titleText,
+                    onBack = onBack,
+                    actions = listActions
+                )
+                // 会话列表首页 / 统计面板：沿用完整列表的顶栏与动作
+                else -> NekoPageTopBar(
+                    title = if (dashboardVisible) dashboardTitle else titleText,
+                    badge = if (dashboardVisible) {
+                        { NekoTag(stringResource(R.string.stats_dashboard_badge)) }
+                    } else {
+                        { NekoCountBadge(matchingSessionCount) }
+                    },
+                    actions = listActions
+                )
+            }
             }
         },
         bottomBar = {
@@ -855,7 +905,13 @@ fun SessionsScreen(
                     filter = filter,
                     homeRows = homeRows,
                     onOpenSession = handleOpenChat,
-                    onNewChat = { showCreateModeMenu = true },
+                    // 卡片首页没有顶栏「+」菜单：新对话直接进角色聊天模式页；
+                    // 会话列表首页与独立列表仍用原有的新建菜单
+                    onNewChat = if (deckHome) {
+                        { onNavigate(Routes.mode(HomeModeRoutes.CHARACTER)) }
+                    } else {
+                        { showCreateModeMenu = true }
+                    },
                     onOpenFilter = { showFilterSheet = true },
                     onSelectFilter = viewModel::setFilter,
                     onCreateSessionForCharacter = { characterId ->
@@ -870,9 +926,35 @@ fun SessionsScreen(
                     },
                     onQuickChatGreetingChanged = { characterId, line ->
                         quickChatViewModel.updateOpeningLine(characterId, line)
-                    }
+                    },
+                    // 首页保留欢迎区；独立会话列表不展示 banner，直接从筛选开始
+                    showWelcome = asHome,
+                    // 卡片首页只留欢迎卡：筛选与分段控件交给会话列表形态与独立列表
+                    showListControls = !deckHome
                 )
             }
+            if (deckHome) {
+                // 首页整屏不滚动：欢迎区按内容高，模式卡吃掉剩余高度
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = NekoPageHorizontalPadding,
+                            end = NekoPageHorizontalPadding,
+                            top = 4.dp,
+                            bottom = bottomBarClearance + 8.dp
+                        )
+                ) {
+                    homeHeader()
+                    com.nekobot.app.ui.screens.home.HomeModeNavigation(
+                        rows = homeRows,
+                        characters = characters,
+                        onNavigate = onNavigate,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ErrorToast(message = error, onShown = { viewModel.clearError() })
+                }
+            } else {
             Box(modifier = Modifier.fillMaxSize()) {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
@@ -1044,6 +1126,7 @@ fun SessionsScreen(
                 // 错误提示统一走系统 Toast（屏幕下方横条）
                 ErrorToast(message = error, onShown = { viewModel.clearError() })
             }
+            }
 
             // 首页轻聊面板：浮在列表上方，展开后进入同一条会话
             if (quickChatState.visible) {
@@ -1072,6 +1155,18 @@ fun SessionsScreen(
     }
     } // 结束 SessionDashboardPager
     } // 结束 TwoPaneSessionsWrapper
+
+    // 首次进入首页（新用户 / 升级后的老用户）：用文字 + 箭头指出新首页的变化，
+    // 并在底部让用户选「模式卡片」还是「原来的会话页」
+    if (asHome && !homeStyleChosen) {
+        HomeFeatureGuideOverlay(
+            onChoose = chooseHomeStyle,
+            // 稍后再选：保持当前形态，不再重复打扰
+            onDismiss = { ServiceContainer.prefs.homeStyleChosen = true },
+            bottomClearance = bottomBarClearance
+        )
+    }
+    } // 结束首页内容 + 引导浮层
 
     // 多选模式下返回键先退出多选，不直接返回上一页
     BackHandler(enabled = selectionMode) { exitSelection() }
@@ -1840,7 +1935,8 @@ internal fun SessionItem(
 
     // 等待用户处理的状态占用「最后一条消息」的位置：直接说清在等什么，
     // 比只在头像上亮一个小圆点更容易在列表里被发现。
-    val subtitleText = attention?.text ?: row.lastMessage ?: noMessageText
+    // 普通角色会话的标题是会话名，第二行用「角色名 · 摘要」补回角色信息。
+    val subtitleText = attention?.text ?: row.subtitleWithCharacter(row.lastMessage ?: noMessageText)
 
     Surface(
         modifier = Modifier
@@ -1900,7 +1996,7 @@ internal fun SessionItem(
                                 modifier = Modifier.fillMaxSize()
                             )
                             row.modeLabel == SessionModeLabel.COMPANION -> Text(
-                                text = row.listTitle
+                                text = (row.characterLabel ?: row.listTitle)
                                     .takeIf(String::isNotBlank)
                                     ?.let { it.substring(0, it.offsetByCodePoints(0, 1)) }
                                     ?: textResources.getString(R.string.single_role_c),

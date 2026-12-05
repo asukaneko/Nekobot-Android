@@ -40,6 +40,21 @@ internal object PendingAttachmentStore {
 
     private fun stagingRoot(context: Context): File = File(context.filesDir, STAGING_DIR)
 
+    /**
+     * 「会话还没创建」时的草稿暂存 key。
+     *
+     * 新建 Agent 会话页允许先选文件再建会话，此时没有 sessionId 可用，
+     * 统一先存到这个固定暂存目录；会话创建后上传并丢弃。
+     */
+    const val DRAFT_STAGING_KEY = "-draft-"
+
+    /** 丢弃某个暂存 key 下的全部记录与文件（欢迎页草稿用）。 */
+    fun discard(context: Context, stagingKey: String) {
+        clear(context, stagingKey)
+        val safeId = stagingKey.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        runCatching { File(File(context.filesDir, STAGING_DIR), safeId).deleteRecursively() }
+    }
+
     /** 读取会话的候选附件（已不存在的暂存文件会被丢弃） */
     fun load(context: Context, sessionId: String): List<Map<String, Any>> {
         val raw = runCatching { prefs(context).getString(key(sessionId), null) }.getOrNull() ?: return emptyList()

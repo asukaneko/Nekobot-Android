@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home: three mode cards plus the Agent / character / single-character pages. -->
+<resources>
+    <string name="home_mode_title">Home</string>
+    <string name="home_mode_all_sessions">All</string>
+    <string name="home_mode_card_tap">Tap to open</string>
+
+    <!-- First-visit tour: text + arrows overlay -->
+    <string name="home_guide_top_title">Top and bottom bars unchanged</string>
+    <string name="home_guide_top_desc">Search and all chats stay where they were.</string>
+    <string name="home_guide_cards_title">Three new mode cards on Home</string>
+    <string name="home_guide_cards_desc">Character chat / Agent / Daily Companion. Swipe to switch, tap a card to open.</string>
+    <string name="home_guide_choose_title">Which one as home?</string>
+    <string name="home_guide_choose_modes">Use mode cards</string>
+    <string name="home_guide_choose_sessions">Use the original chat list</string>
+    <string name="home_guide_note">Switch anytime in Advanced options</string>
+    <string name="home_guide_skip">Decide later</string>
+
+    <!-- Mode cards -->
+    <string name="home_mode_card_action_all">All</string>
+    <string name="home_mode_card_count">%1$d sessions</string>
+    <string name="home_mode_card_character">Character chat</string>
+    <string name="home_mode_card_character_empty">No character chats yet</string>
+    <string name="home_mode_card_character_hint">Pick a character and continue the story</string>
+    <string name="home_mode_card_agent">Agent</string>
+    <string name="home_mode_card_agent_title">New Agent session</string>
+    <string name="home_mode_card_agent_hint">Give it a goal and let it run</string>
+    <string name="home_mode_card_agent_idle">Waiting for your first instruction</string>
+    <string name="home_mode_card_agent_running">%1$d sessions waiting</string>
+    <string name="home_mode_card_agent_ready">Tools ready</string>
+    <string name="home_mode_card_agent_run_count">%1$d running</string>
+    <string name="home_mode_card_agent_run_thinking">Thinking</string>
+    <string name="home_mode_card_agent_run_tool">Tool: %1$s</string>
+    <string name="home_mode_card_agent_run_waiting">Needs you</string>
+    <string name="home_mode_card_agent_run_running">Running</string>
+    <string name="home_mode_card_agent_run_more">%1$d more running</string>
+    <string name="home_mode_card_companion">Daily Companion</string>
+    <string name="home_mode_card_enter">Enter →</string>
+    <string name="home_mode_card_companion_hint">No script. Just you and her sharing everyday life.</string>
+    <!-- Portrait framing (shared by the home banner and the character mode card) -->
+    <string name="home_portrait_framing_edit">Adjust portrait framing</string>
+    <string name="home_portrait_framing_title">Adjust portrait framing</string>
+    <string name="home_portrait_framing_hint">Drag to reposition, pinch to zoom</string>
+
+    <!-- Agent page -->
+    <string name="home_agent_bar_title">Agent</string>
+    <string name="home_agent_menu">Sessions and modes</string>
+    <string name="home_agent_title">New Agent session</string>
+    <string name="home_agent_hint">Say what you need first. The session is created when you send.</string>
+    <string name="home_agent_try">Try one</string>
+    <string name="home_agent_try_1">Plan my week</string>
+    <string name="home_agent_try_2">Write me a script</string>
+    <string name="home_agent_try_3">Summarize this file for me</string>
+    <string name="home_agent_console_placeholder">Say something…</string>
+    <string name="home_agent_console_ready">Session not created yet</string>
+    <string name="home_agent_console_creating">Creating session…</string>
+    <string name="home_agent_console_next">Sending opens the chat</string>
+    <string name="home_agent_placeholder">Give a goal or ask a question…</string>
+    <string name="home_agent_send">Send</string>
+    <string name="home_agent_attach">Add attachment</string>
+    <string name="home_agent_drawer_title">Sessions and modes</string>
+    <string name="home_agent_drawer_home">Back to home</string>
+    <string name="home_agent_drawer_modes">Switch mode</string>
+    <string name="home_agent_drawer_sessions">Agent sessions</string>
+    <string name="home_agent_drawer_empty">No Agent sessions yet</string>
+
+    <!-- Character mode page -->
+    <string name="home_character_title">Character chat</string>
+    <string name="home_character_pick">Pick a character</string>
+    <string name="home_character_count">%1$d characters</string>
+    <string name="home_character_session_count">%1$d chats</string>
+    <string name="home_character_no_session">No chats yet</string>
+    <string name="home_character_empty">No characters in the library</string>
+    <string name="home_character_empty_hint">Create a character in the library first</string>
+    <string name="home_character_sheet_desc">Open an existing chat or start a new one</string>
+    <string name="home_character_new">New chat</string>
+    <string name="home_character_new_desc">Starts from the character greeting</string>
+    <string name="home_character_new_creating">Creating…</string>
+    <string name="home_character_sessions">Chats with this character</string>
+
+    <!-- Single character mode page -->
+    <string name="home_companion_title">Single character</string>
+    <string name="home_companion_hint">One character, one bond. Memory keeps growing.</string>
+    <string name="home_companion_new">New single-character chat</string>
+    <string name="home_companion_empty">No single-character chats yet</string>
+    <string name="home_companion_empty_hint">Pick a character to start a long-term bond</string>
+    <string name="home_companion_yours">Your single characters</string>
+    <string name="character_delete_single_warning">This also permanently deletes this character’s chats, memories and shared history in Daily Companion. This cannot be undone.</string>
+    <string name="character_link_check_failed">Could not verify the linked character. Reopen and try again.</string>
+</resources>

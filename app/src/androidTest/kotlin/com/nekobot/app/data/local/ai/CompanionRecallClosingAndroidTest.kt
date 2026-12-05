@@ -323,7 +323,7 @@ class CompanionRecallClosingAndroidTest {
                 val ordered = db.messageDao().listBySession(f.id)
                 assertTrue(ordered.indexOfFirst { it.id == f.questionId } < ordered.indexOfFirst { it.id == "${f.id}-reply" })
                 compose.setContent { NekobotTheme { com.nekobot.app.ui.screens.chat.ModernChatScreen(f.id, onBack={}) } }
-                compose.waitUntil(15000) { compose.onAllNodesWithText(sample.answer, substring=true).fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(30000) { compose.onAllNodesWithText(sample.answer, substring=true).fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText(sample.answer, substring=true).assertIsDisplayed()
                 compose.waitForIdle()
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync()
@@ -383,9 +383,11 @@ class CompanionRecallClosingAndroidTest {
                 assertFalse(saved.reasoningContent.orEmpty().contains(native))
                 assertFalse(saved.reasoningContent.orEmpty().contains(monologue))
                 compose.setContent { NekobotTheme { com.nekobot.app.ui.screens.chat.ModernChatScreen(f.id,onBack={}) } }
-                compose.waitUntil(15000) { compose.onAllNodesWithText(second,substring=true).fetchSemanticsNodes().isNotEmpty() }
-                compose.waitUntil(15000) { compose.onAllNodesWithTag("companion_reasoning").fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(30000) { compose.onAllNodesWithText(second,substring=true).fetchSemanticsNodes().isNotEmpty() }
                 val label=compose.activity.getString(com.nekobot.app.R.string.markdown_inner_monologue)
+                // 同上：陪伴气泡的独白标签先落地，思考区块再等，避免两段等待挤同一个超时窗口。
+                compose.waitUntil(30000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(30000) { compose.onAllNodesWithTag("companion_reasoning").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText(monologue).assertDoesNotExist()
                 compose.onAllNodesWithText(label)[0].assertIsDisplayed()
                 compose.onAllNodesWithText(label)[1].assertIsDisplayed()
@@ -433,9 +435,12 @@ class CompanionRecallClosingAndroidTest {
                 val result=f.modelCall(f.messages,false)
                 f.callbacks.saveAssistantMessage(f.ctx,result + ("id" to "${f.id}-reply"))
                 compose.setContent { NekobotTheme { com.nekobot.app.ui.screens.chat.ModernChatScreen(f.id,onBack={}) } }
-                compose.waitUntil(15000) { compose.onAllNodesWithText(second,substring=true).fetchSemanticsNodes().isNotEmpty() }
-                compose.waitUntil(15000) { compose.onAllNodesWithTag("companion_reasoning").fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(30000) { compose.onAllNodesWithText(second,substring=true).fetchSemanticsNodes().isNotEmpty() }
                 val label=compose.activity.getString(com.nekobot.app.R.string.markdown_inner_monologue)
+                // 会话行是异步加载的：先等只属于陪伴气泡的独白标签，再等思考区块，
+                // 否则慢设备上两段等待会同时挤在 15s 里，偶发 ComposeTimeoutException。
+                compose.waitUntil(30000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(30000) { compose.onAllNodesWithTag("companion_reasoning").fetchSemanticsNodes().isNotEmpty() }
                 screenshot("middle-monologue-collapsed.png")
                 // 作者原版：中间那条纯独白留在自己的气泡里，不再挂到上一条正文下面。
                 compose.onNodeWithText(first).assertIsDisplayed()

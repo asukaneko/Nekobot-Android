@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 홈: 모드 카드 3장과 Agent / 캐릭터 / 단일 캐릭터 페이지. -->
+<resources>
+    <string name="home_mode_title">홈</string>
+    <string name="home_mode_all_sessions">전체</string>
+    <string name="home_mode_card_tap">탭하여 열기</string>
+
+    <!-- 첫 방문 홈 안내(텍스트 + 화살표 오버레이) -->
+    <string name="home_guide_top_title">상단·하단 바는 그대로</string>
+    <string name="home_guide_top_desc">검색과 전체 세션 입구는 원래 자리에 있습니다.</string>
+    <string name="home_guide_cards_title">홈에 모드 카드 3장 추가</string>
+    <string name="home_guide_cards_desc">캐릭터 대화 / Agent / 일상 동반. 좌우로 넘겨 전환하고 카드를 탭해 들어갑니다.</string>
+    <string name="home_guide_choose_title">어느 쪽을 홈으로 사용할까요?</string>
+    <string name="home_guide_choose_modes">모드 카드 사용</string>
+    <string name="home_guide_choose_sessions">기존 세션 목록 사용</string>
+    <string name="home_guide_note">「고급 옵션」에서 언제든 전환할 수 있습니다</string>
+    <string name="home_guide_skip">나중에 선택</string>
+
+    <!-- 모드 카드 -->
+    <string name="home_mode_card_action_all">전체</string>
+    <string name="home_mode_card_count">세션 %1$d개</string>
+    <string name="home_mode_card_character">캐릭터 대화</string>
+    <string name="home_mode_card_character_empty">캐릭터 대화가 아직 없습니다</string>
+    <string name="home_mode_card_character_hint">캐릭터를 골라 이야기를 이어가세요</string>
+    <string name="home_mode_card_agent">Agent</string>
+    <string name="home_mode_card_agent_title">새 Agent 세션</string>
+    <string name="home_mode_card_agent_hint">목표를 맡기고 실행시키기</string>
+    <string name="home_mode_card_agent_idle">첫 지시를 기다리는 중</string>
+    <string name="home_mode_card_agent_running">세션 %1$d개 대기 중</string>
+    <string name="home_mode_card_agent_ready">도구 준비 완료</string>
+    <string name="home_mode_card_agent_run_count">%1$d개 실행 중</string>
+    <string name="home_mode_card_agent_run_thinking">생각 중</string>
+    <string name="home_mode_card_agent_run_tool">도구: %1$s</string>
+    <string name="home_mode_card_agent_run_waiting">확인 필요</string>
+    <string name="home_mode_card_agent_run_running">실행 중</string>
+    <string name="home_mode_card_agent_run_more">%1$d개 더 실행 중</string>
+    <string name="home_mode_card_companion">일상 동반</string>
+    <string name="home_mode_card_enter">입장 →</string>
+    <string name="home_mode_card_companion_hint">대본 없이, 그녀와 하루하루를 소중하게 보내요</string>
+    <!-- 일러스트 구도 (홈 배너와 캐릭터 대화 카드가 함께 사용) -->
+    <string name="home_portrait_framing_edit">일러스트 구도 조정</string>
+    <string name="home_portrait_framing_title">일러스트 구도 조정</string>
+    <string name="home_portrait_framing_hint">드래그로 위치를, 핀치로 확대/축소하세요</string>
+
+    <!-- Agent 페이지 -->
+    <string name="home_agent_bar_title">Agent</string>
+    <string name="home_agent_menu">세션과 모드</string>
+    <string name="home_agent_title">새 Agent 세션</string>
+    <string name="home_agent_hint">먼저 할 일을 적어 주세요. 보낼 때 세션이 만들어집니다.</string>
+    <string name="home_agent_try">이렇게 해보세요</string>
+    <string name="home_agent_try_1">이번 주 일정 정리</string>
+    <string name="home_agent_try_2">스크립트 작성</string>
+    <string name="home_agent_try_3">이 파일 요약</string>
+    <string name="home_agent_console_placeholder">무언가 말해 보세요…</string>
+    <string name="home_agent_console_ready">세션은 아직 없음</string>
+    <string name="home_agent_console_creating">세션 만드는 중…</string>
+    <string name="home_agent_console_next">보내면 대화 화면으로 이동</string>
+    <string name="home_agent_placeholder">목표를 말하거나 질문하기…</string>
+    <string name="home_agent_send">보내기</string>
+    <string name="home_agent_attach">첨부 추가</string>
+    <string name="home_agent_drawer_title">세션과 모드</string>
+    <string name="home_agent_drawer_home">홈으로</string>
+    <string name="home_agent_drawer_modes">모드 전환</string>
+    <string name="home_agent_drawer_sessions">Agent 세션</string>
+    <string name="home_agent_drawer_empty">Agent 세션이 아직 없습니다</string>
+
+    <!-- 캐릭터 대화 페이지 -->
+    <string name="home_character_title">캐릭터 대화</string>
+    <string name="home_character_pick">캐릭터 선택</string>
+    <string name="home_character_count">캐릭터 %1$d명</string>
+    <string name="home_character_session_count">대화 %1$d개</string>
+    <string name="home_character_no_session">대화가 아직 없습니다</string>
+    <string name="home_character_empty">라이브러리에 캐릭터가 없습니다</string>
+    <string name="home_character_empty_hint">먼저 라이브러리에서 캐릭터를 만드세요</string>
+    <string name="home_character_sheet_desc">기존 대화에 들어가거나 새로 시작</string>
+    <string name="home_character_new">새 대화</string>
+    <string name="home_character_new_desc">캐릭터의 첫 인사로 시작</string>
+    <string name="home_character_new_creating">만드는 중…</string>
+    <string name="home_character_sessions">이 캐릭터와의 대화</string>
+
+    <!-- 단일 캐릭터 페이지 -->
+    <string name="home_companion_title">단일 캐릭터</string>
+    <string name="home_companion_hint">한 캐릭터, 하나의 관계. 기억은 계속 쌓입니다.</string>
+    <string name="home_companion_new">단일 캐릭터 대화 만들기</string>
+    <string name="home_companion_empty">단일 캐릭터 대화가 아직 없습니다</string>
+    <string name="home_companion_empty_hint">캐릭터를 골라 장기 관계 시작</string>
+    <string name="home_companion_yours">내 단일 캐릭터</string>
+    <string name="character_delete_single_warning">일상 동반의 채팅 기록, 기억 및 함께한 기록도 영구 삭제됩니다. 되돌릴 수 없습니다.</string>
+    <string name="character_link_check_failed">캐릭터 연결을 확인할 수 없습니다. 다시 열어 주세요.</string>
+</resources>

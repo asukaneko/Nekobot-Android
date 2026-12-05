@@ -50,6 +50,21 @@ enum class LivePipelineMode {
 }
 
 /**
+ * 首页形态：三张模式卡片（新版）或经典会话列表。
+ *
+ * 默认模式卡片；老用户升级后同样默认新模式，但会通过一次首页引导让用户自己选。
+ */
+enum class HomeStyle {
+    MODE_CARDS,
+    SESSIONS;
+
+    companion object {
+        fun fromStorage(value: String?): HomeStyle =
+            entries.firstOrNull { it.name == value } ?: MODE_CARDS
+    }
+}
+
+/**
  * 单条登录记录：服务器地址 + 用户名 + token（密码不保存，快速登录靠 token 复用）。
  * 若 token 已失效，后端会返回 401，届时用户需重新输入密码登录。
  */
@@ -1004,22 +1019,58 @@ class PrefsManager(context: Context) {
         }
 
     /**
-     * 欢迎立绘的方形取景：`角色ID|zoom|offsetX|offsetY`。
+     * 旧版首页欢迎立绘的方形取景：`角色ID|方形边长占图片宽度比例|centerX|centerY`。
      *
-     * offsetX/Y 是相对"可移动范围"的归一化比例（-1..1），因此同一组参数在
-     * 76dp 头像与取景预览框里得到完全一致的画面。
+     * 新版本改成按角色保存的 [setPortraitFraming]，这里只作为迁移来源读取，
+     * 不再写入；[portraitFramingValue] 会把旧值换算成新格式。
      */
-    private val _homePortraitCrop = MutableStateFlow(
-        prefs.getString(KEY_HOME_PORTRAIT_CROP, "").orEmpty()
-    )
-    val homePortraitCropFlow: StateFlow<String> = _homePortraitCrop.asStateFlow()
-
     var homePortraitCrop: String
-        get() = _homePortraitCrop.value
+        get() = prefs.getString(KEY_HOME_PORTRAIT_CROP, "").orEmpty()
         set(value) {
-            _homePortraitCrop.value = value
             prefs.edit().putString(KEY_HOME_PORTRAIT_CROP, value).apply()
         }
+
+    /**
+     * 每个角色一套立绘取景（`角色ID -> "zoom|centerX|centerY"`）。
+     *
+     * 首页 banner 与角色聊天模式卡共用这一份，所以同一张立绘在两处的取景一致；
+     * 用 StateFlow 承载：在任意一处调完取景，另一处立即同步。
+     */
+    private val _characterPortraitFramings = MutableStateFlow(
+        readStringMap(KEY_CHARACTER_PORTRAIT_FRAMINGS)
+    )
+    val characterPortraitFramingsFlow: StateFlow<Map<String, String>> =
+        _characterPortraitFramings.asStateFlow()
+
+    /** 读取某角色的立绘取景原始串；没有设置过时返回空串。 */
+    fun portraitFramingValue(characterId: String): String {
+        if (characterId.isBlank()) return ""
+        val saved = _characterPortraitFramings.value[characterId]
+        if (!saved.isNullOrBlank()) return saved
+        // 旧版只存了首页那一张的取景：若属于这个角色就继续沿用，避免升级后画面跳回默认
+        val legacy = homePortraitCrop
+        val parts = legacy.split('|')
+        return if (parts.size == 4 && parts[0] == characterId) legacy else ""
+    }
+
+    /** 写入某角色的立绘取景；空串表示删除，恢复默认取景。 */
+    fun setPortraitFraming(characterId: String, value: String) {
+        if (characterId.isBlank()) return
+        val next = _characterPortraitFramings.value.toMutableMap()
+        if (value.isBlank()) next.remove(characterId) else next[characterId] = value
+        _characterPortraitFramings.value = next
+        prefs.edit().putString(KEY_CHARACTER_PORTRAIT_FRAMINGS, gson.toJson(next)).apply()
+    }
+
+    /** 读取 `Map<String, String>` 形式的偏好；格式错误时按空表处理。 */
+    private fun readStringMap(key: String): Map<String, String> {
+        val raw = prefs.getString(key, null)?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        val type = object : TypeToken<Map<String, String>>() {}.type
+        return runCatching { gson.fromJson<Map<String, String>>(raw, type) }
+            .getOrNull()
+            ?.filterValues { it.isNotBlank() }
+            .orEmpty()
+    }
 
     /**
      * 最近展示过的问候语标识（"|" 分隔）。
@@ -1099,6 +1150,34 @@ class PrefsManager(context: Context) {
         set(value) {
             _homeBannerAggregated.value = value
             prefs.edit().putBoolean(KEY_HOME_BANNER_AGGREGATED, value).apply()
+        }
+
+    /** 首页形态：模式卡片 / 经典会话列表（高级选项里可切换）。 */
+    private val _homeStyle = MutableStateFlow(
+        HomeStyle.fromStorage(prefs.getString(KEY_HOME_STYLE, null))
+    )
+    val homeStyleFlow: StateFlow<HomeStyle> = _homeStyle.asStateFlow()
+
+    var homeStyle: HomeStyle
+        get() = _homeStyle.value
+        set(value) {
+            _homeStyle.value = value
+            prefs.edit().putString(KEY_HOME_STYLE, value.name).apply()
+        }
+
+    /**
+     * 首页引导是否已经走过一次。
+     *
+     * 新用户与升级后的老用户都是 false，首页会弹一次「模式卡片 / 会话列表」的选择引导。
+     */
+    private val _homeStyleChosen = MutableStateFlow(prefs.getBoolean(KEY_HOME_STYLE_CHOSEN, false))
+    val homeStyleChosenFlow: StateFlow<Boolean> = _homeStyleChosen.asStateFlow()
+
+    var homeStyleChosen: Boolean
+        get() = _homeStyleChosen.value
+        set(value) {
+            _homeStyleChosen.value = value
+            prefs.edit().putBoolean(KEY_HOME_STYLE_CHOSEN, value).apply()
         }
 
     /**
@@ -1779,6 +1858,8 @@ class PrefsManager(context: Context) {
         private const val KEY_LIVE_PIPELINE_MODE = "live_pipeline_mode"
         private const val KEY_RECENT_SESSIONS_INCLUDE_ARCHIVED = "recent_sessions_include_archived"
         private const val KEY_OPEN_LATEST_SESSION_ON_LAUNCH = "open_latest_session_on_launch"
+        private const val KEY_HOME_STYLE = "home_style"
+        private const val KEY_HOME_STYLE_CHOSEN = "home_style_chosen"
         private const val KEY_MESSAGE_IMAGE_PROMPT_OPTIMIZE = "message_image_prompt_optimize_enabled"
         private const val KEY_SMART_ROUTING_ENABLED = "smart_routing_enabled"
         private const val KEY_REASONING_EFFORT_LEGACY = "reasoning_effort"
@@ -1858,6 +1939,7 @@ class PrefsManager(context: Context) {
         private const val KEY_CHARACTER_VIEW_MODE = "character_view_mode"
         private const val KEY_HOME_WELCOME_CHARACTER = "home_welcome_character"
         private const val KEY_HOME_PORTRAIT_CROP = "home_portrait_crop"
+        private const val KEY_CHARACTER_PORTRAIT_FRAMINGS = "character_portrait_framings"
         private const val KEY_HOME_GREETING_HISTORY = "home_greeting_history"
         private const val KEY_HOME_GREETING_AI_LINE = "home_greeting_ai_line"
         private const val KEY_HOME_GREETING_AI_KEY = "home_greeting_ai_key"

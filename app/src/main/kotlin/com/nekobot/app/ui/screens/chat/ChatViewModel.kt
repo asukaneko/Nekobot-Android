@@ -1484,6 +1484,7 @@ class ChatViewModel : BaseViewModel() {
                 showToast(event.message ?: string(R.string.chat_message_filtered))
                 if (event.completesForeground) completeLocalForeground()
             }
+            is RealtimeEvent.ModelRecovery -> showModelRecoveryToast(event)
             is RealtimeEvent.Error -> {
                 if (!isLocalMode) _sending.value = false
                 showError(event.message)
@@ -1600,6 +1601,28 @@ class ChatViewModel : BaseViewModel() {
                 }
             }
         }
+    }
+
+    /** 故障转移 / 兼容重试提示：走系统 Toast，不打断流式回复。 */
+    private fun showModelRecoveryToast(event: RealtimeEvent.ModelRecovery) {
+        val failed = event.retriedModel?.takeIf(String::isNotBlank)
+        val active = event.activeModel?.takeIf(String::isNotBlank)
+        showToast(
+            when (event.kind) {
+                RealtimeEvent.ModelRecovery.RecoveryKind.FAILOVER ->
+                    if (failed != null && active != null) {
+                        string(R.string.chat_model_failover_toast, failed, active)
+                    } else {
+                        string(R.string.chat_model_failover_toast_short)
+                    }
+                RealtimeEvent.ModelRecovery.RecoveryKind.RETRY ->
+                    if (failed != null) {
+                        string(R.string.chat_model_retry_toast, failed)
+                    } else {
+                        string(R.string.chat_model_retry_toast_short)
+                    }
+            }
+        )
     }
 
     /**
