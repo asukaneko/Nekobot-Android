@@ -2,6 +2,48 @@
 
 本文件记录 Nekobot Android 应用的版本变更。
 
+## v0.9.3 - 2026-12-05
+
+### 新增
+
+- 首页改为三张模式卡（角色聊天 / Agent / 日常陪伴），左右滑动切换，点卡片进入对应模式页；首次进入可选「模式卡片」或原会话页作为首页，之后可在高级选项切换。
+- 新增 Agent 模式页：先写第一句再创建会话，支持附件上传与斜杠命令。
+- 新增日常陪伴模式：单会话独立界面，含首次相遇扉页、每日联系日程与免打扰、心情与学习记录、书笺时间线。
+- 首页 Agent 卡实时显示运行中会话的阶段（思考 / 调用工具 / 等待处理）与运行动画。
+- 工作区管理支持按会话时间或占用大小排序，再次点击同一字段切换升降序。
+
+### 修复
+
+- 修复助手文字气泡误用用户配色、表情包拆出后配色不一致的问题。
+- 修复角色覆盖导入残留、WebDAV 恢复后已删除角色复活、角色字段回写与资料库关联丢失的问题。
+- 修复旋转屏幕误触发隐私锁、指纹弹窗暂停后重复认证的问题。
+- 修复聊天头像解码失败、模型输出参数不兼容与模型续传异常。
+
+### 优化
+
+- 会话列表标题改用会话名，副标题补回「角色名 · 最新消息」，消息摘要压缩为单行。
+- 模型故障转移与兼容重试在聊天中一次性提示本轮并非首选模型。
+- 立绘取景按角色保存，首页 banner 与角色聊天卡共用同一份取景。
+- 移植恋叙上游三批更新：回顾模型、日程与学习页、设置改版、聊天引用与媒体保存。
+- 心情头图渐变改为位图缓存，减少翻页时的软件渲染负担。
+
+### English
+
+- The home screen now shows three mode cards (Character chat / Agent / Daily companion) that you swipe between and tap to enter; on first launch you can pick the cards or the classic session list as home, switchable later in Advanced options.
+- New Agent mode page: write your first message first and the session is created on send, with attachments and slash commands.
+- New Daily companion mode with its own dedicated interface: first-encounter cover page, daily contact schedule and do-not-disturb, mood and learning records, and a letter timeline.
+- The Agent card on the home screen shows the live stage of running sessions (thinking / calling a tool / waiting for you) with running animations.
+- Workspace management can sort by session time or disk usage, and tapping the same field again flips the order.
+- Fixed assistant text bubbles borrowing the user color and losing their own palette after emoji stickers were split out.
+- Fixed leftover data when overwriting an imported character, deleted characters coming back after a WebDAV restore, and character fields or library links being lost on write-back.
+- Fixed the privacy lock triggering falsely on rotation and asking for authentication twice after a paused fingerprint prompt.
+- Fixed chat avatar decoding failures, incompatible model output parameters, and broken model stream resumption.
+- Session list titles now use the session name with a "character · latest message" subtitle and single-line message previews.
+- Model failover and compatibility retries are announced once per reply, so you know it was not the preferred model.
+- Portrait framing is saved per character and shared between the home banner and the character chat card.
+- Ported three upstream batches of the companion UI: review model, schedule and learning pages, settings rework, chat quotes, and media saving.
+- Mood header gradients are cached as bitmaps to cut software rendering cost while paging.
+
 ## v0.9.2 - 2026-11-23
 
 ### 新增
