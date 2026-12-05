@@ -129,7 +129,7 @@ class HttpsTextChatClient(
                         if (capturedTrace?.links?.get("request_role") == "ordinary_chat") {
                             val tools = body.optJSONArray("tools")
                             put("voice_tool_provided", (0 until (tools?.length() ?: 0)).any { i ->
-                                tools?.optJSONObject(i)?.optJSONObject("function")?.optString("name") == "send_short_voice"
+                                tools?.optJSONObject(i)?.optJSONObject("function")?.optString("name") == OrderedChatReply.TOOL_NAME
                             })
                         }
                     }
@@ -273,7 +273,7 @@ class HttpsTextChatClient(
     private fun readSse(reader:BufferedReader,onEvent:(TextStreamEvent)->Unit,key:String,allowedTools:Set<String>,retainContinuation:Boolean,legacyContentResult:Boolean,guard:SseStreamGuard,observeVoice:()->Unit,beforeRead:()->Unit,onProgress:(SseStreamGuard)->Unit,outputLimit:Int?=null):TextChatResult {
         data class Partial(val id:StringBuilder=StringBuilder(),val name:StringBuilder=StringBuilder(),val args:StringBuilder=StringBuilder())
         val data=StringBuilder();val text=StringBuilder();val reasoning=StringBuilder();val protocolReasoning=StringBuilder();val calls=sortedMapOf<Int,Partial>()
-        val events=TextStreamEventCoalescer(onEvent);var reasoningField:String?=null
+        val visibility=StreamVisibleText();val events=TextStreamEventCoalescer(onEvent);var reasoningField:String?=null
         var finished=false;var done=false;var finish=""
         // Every rejection names the check that fired, so the log never has to guess "format error".
         fun reject(check:String,detail:String=""):Nothing=throw StreamRejected(check,detail)
@@ -326,10 +326,10 @@ class HttpsTextChatClient(
                 if(text.length>100000)reject("content_limit","chars=${text.length}")
                 // Typed consumers preview draft content; legacy tool streams still wait for validation.
                 // Tool arguments are a different field and never enter either display channel.
-                if(!legacyContentResult||allowedTools.isEmpty())events.append(TextStreamEvent.Content(content))
+                if(!legacyContentResult||allowedTools.isEmpty())visibility.append(content).takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))}
             }
             if(!choice.isNull("finish_reason")){
-                if(calls.values.any { "send_short_voice".contentEquals(it.name) }) observeVoice()
+                if(calls.values.any { OrderedChatReply.TOOL_NAME.contentEquals(it.name) }) observeVoice()
                 val reason=choice.getString("finish_reason")
                 if(reason in setOf("length","max_tokens","max_output_tokens"))throw StreamRejected("finish_length",detail=outputLimit?.let{"模型达到了当前配置的输出上限（$it token），回复未生成完。"}?:"模型达到了输出上限，回复未生成完。",reason=ChatFailure.TRUNCATED)
                 if(reason !in setOf("stop","end_turn","tool_calls"))reject("finish_value")
@@ -338,14 +338,14 @@ class HttpsTextChatClient(
             }
         }
         var firstLine=true
-        while(true){beforeRead();if(guard.progressDue()){onProgress(guard);guard.progressed()}
+        while(!done){beforeRead();if(guard.progressDue()){onProgress(guard);guard.progressed()}
             var line=reader.readLine()?:break
             // A UTF-8 BOM belongs to the body, not to the first `data:` field.
             if(firstLine){firstLine=false;if(line.isNotEmpty()&&line[0]=='\uFEFF')line=line.removePrefix("\uFEFF")}
             guard.line(line)?.let{reject(it)}
             if(line.isEmpty())event() else if(line.startsWith("data:")){data.append(line.substring(5).removePrefix(" ")).append('\n');if(data.length>256*1024)reject("data_limit","chars=${data.length}")}
         }
-        event();events.flush();if(!done||!finished)throw StreamRejected("incomplete",reason=ChatFailure.TRUNCATED)
+        event();if(done && finished)visibility.finish().takeIf{it.isNotEmpty()}?.let{events.append(TextStreamEvent.Content(it))};events.flush();if(!done||!finished)throw StreamRejected("incomplete",reason=ChatFailure.TRUNCATED)
         if(calls.isEmpty()&&finish=="tool_calls")reject("tool_calls_missing")
         if(calls.isNotEmpty()&&(finish!="tool_calls"||calls.keys.toList()!=(0 until calls.size).toList()))reject("tool_calls_shape")
         val message=JSONObject().put("content",text.toString())
@@ -366,7 +366,7 @@ class HttpsTextChatClient(
             (Regex("model.{0,100}(?:does not support|doesn’t support|cannot support) (?:the )?(?:tools?|function calling)\\b|(?:tools?|function calling) (?:is|are) not supported (?:by|for|with) (?:this |the )?model").containsMatchIn(message))
     }.getOrDefault(false)
     private fun hasVoiceName(calls:JSONArray) = (0 until minOf(calls.length(),8)).any {
-        calls.optJSONObject(it)?.optJSONObject("function")?.optString("name")=="send_short_voice"
+        calls.optJSONObject(it)?.optJSONObject("function")?.optString("name")==OrderedChatReply.TOOL_NAME
     }
     internal fun parse(raw:String,key:String,allowedTools:Set<String> = emptySet(),retainContinuation:Boolean=false,outputLimit:Int?=null,observeVoice:()->Unit={}):TextChatResult {
         val choice=JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)?:return TextChatResult.Failure(ChatFailure.FORMAT)

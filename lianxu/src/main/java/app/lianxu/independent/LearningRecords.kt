@@ -39,7 +39,8 @@ internal suspend fun CompanionRepository.learningRecords(role:String):List<Learn
         }
     }
     fun readEvidence(ref:RoleEvidence):LearningEvidence? {
-        if(ref.source.characterId!=role||context.knownSources[ref.source.turnId]!=ref.source||!refCurrent(db,ref.source)||!CompanionRepository.aiAllowed(db,role,ref.source.turnId))return null
+        val scheduled=ref.layer=="action" && ref.messageId==ref.source.turnId && actions[ref.messageId]?.source==ref.source
+        if(ref.source.characterId!=role||(!scheduled && (context.knownSources[ref.source.turnId]!=ref.source||!refCurrent(db,ref.source)))||!CompanionRepository.aiAllowed(db,role,ref.source.turnId))return null
         return when(ref.layer){
             "fact" -> message(ref.source.turnId)?.takeIf{it.mine}?.let{LearningEvidence(it.id,it.text,true,it.created,"fact")}
             "action" -> {

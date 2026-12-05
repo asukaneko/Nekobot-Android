@@ -3,7 +3,13 @@ package app.lianxu.independent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
@@ -38,6 +44,7 @@ import kotlinx.coroutines.launch
 
 private data class ToolboxCard(val title:String,val subtitle:String,val icon:String)
 private val toolboxCards=mapOf(
+    "stickers" to ToolboxCard("表情包","管理添加的表情","smile"),
     "image" to ToolboxCard("图片理解","设置图片的理解方式","landscape"),
     "video" to ToolboxCard("视频理解","设置视频的理解方式","camera"),
     "memory" to ToolboxCard("记忆工具","管理回想与记录能力","brain"),
@@ -60,6 +67,22 @@ private val toolboxCards=mapOf(
     val settle=remember{Animatable(0f)}
     val edge=with(LocalDensity.current){48.dp.toPx()}
     LaunchedEffect(vm,reload){ready=false;try{val value=ToolboxPreferences.loadOrder(vm.processing.store);order=value;saved=value;ready=true;error=""}catch(e:CancellationException){throw e}catch(_:Exception){error="暂时读不到工具排序，请重试。"}}
+    var badges by remember { mutableStateOf(emptyMap<String,String>()) }
+    LaunchedEffect(vm,vm.processingRevision,vm.friends) {
+        val store=vm.processing.store
+        try {
+            badges=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val db=store.readableDatabase
+                val rules=vm.processing.memoryRules().first
+                val enabled=vm.companion.contactPolicies().values.count{it=="enabled"}
+                val count=android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM sticker_library",null)
+                mapOf("image" to if(ChatImages.enabled(db))"辅助看图 · 开" else "直连聊天",
+                    "video" to if(ToolboxPreferences.videoMode(db)==ToolboxPreferences.VideoMode.FRAMES)"智能抽帧" else "直传原件",
+                    "memory" to ("回查"+(if(rules.proactiveRecall)"开" else "关")+" · 写"+(if(rules.immediateWrite)"开" else "关")),
+                    "contact" to "${enabled} 位开启","stickers" to "已藏 ${count} 张")
+            }
+        } catch(e:CancellationException){throw e} catch(_:android.database.SQLException){badges=emptyMap()}
+    }
     fun save(){val value=order.toList();busy=true;vm.saveToolboxOrder(value){success->if(success){saved=value;error=""}else{order=saved;error="排序没能保存，已回到原顺序，请重试。"};busy=false}}
     fun move(id:String,target:Int){
         val from=order.indexOf(id)
@@ -119,20 +142,23 @@ private val toolboxCards=mapOf(
             items(order,key={it}){id->
                 val card=toolboxCards.getValue(id);val lifted=id==dragged||id==settling
                 val elevation by animateDpAsState(if(lifted)7.dp else 1.dp,label="toolbox-lift")
-                Surface(onClick={if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-$id")},enabled=ready&&!busy,
-                    modifier=Modifier.fillMaxWidth().animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
+                val shape=RoundedCornerShape(UiSpace.radius)
+                Box(Modifier.fillMaxWidth().animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
                         translationY=when(id){dragged->dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==id}?.offset?:dragTop.toInt());settling->settle.value;else->0f}
-                    }.testTag("tool-card-$id").semantics{
+                    }.shadow(elevation,shape).clip(shape).background(Paper)
+                    .clickable(enabled=ready&&!busy,role=Role.Button){if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-$id")}
+                    .testTag("tool-card-$id").semantics{
                         stateDescription="第 ${order.indexOf(id)+1} 项，可长按拖动排序"
                         customActions=if(ready&&!busy&&dragged==null&&settling==null)buildList{
                             val index=order.indexOf(id)
                             if(index>0)add(CustomAccessibilityAction("向上移动"){move(id,index-1);save();true})
                             if(index<order.lastIndex)add(CustomAccessibilityAction("向下移动"){move(id,index+1);save();true})
                         }else emptyList()
-                    },shape=RoundedCornerShape(UiSpace.radius),color=Paper,shadowElevation=elevation){
+                    }){
                     Row(Modifier.heightIn(min=84.dp).padding(horizontal=18.dp,vertical=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                         Surface(color=MaterialTheme.colorScheme.surfaceContainerHigh,shape=RoundedCornerShape(13.dp)){Box(Modifier.size(40.dp),contentAlignment=Alignment.Center){ControlIcon(card.icon,GreenText,23.dp)}}
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){Text(card.title,style=MaterialTheme.typography.titleSmall,color=Ink);Text(card.subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)}
+                        ToolBadge(badges[id]?:"…")
                     }
                 }
             }
@@ -155,36 +181,75 @@ private val toolboxCards=mapOf(
     var help by remember{mutableStateOf("")};val scope=rememberCoroutineScope()
     LaunchedEffect(vm){try{val rules=vm.processing.memoryRules().first;if(!initialized){recall=rules.proactiveRecall;write=rules.immediateWrite;initialized=true};ready=true}catch(e:CancellationException){throw e}catch(_:Exception){error=true;status="暂时读不到记忆工具设置，请返回重试。"}}
     Column(Modifier.fillMaxSize().background(Chrome).testTag("toolbox-memory-page")){
-        AppTopBar("记忆工具",{vm.back()},extra={TextButton({busy=true;scope.launch{try{vm.processing.saveMemoryTools(recall,write);vm.refreshProcessing();error=false;status="已保存，所有角色共用这两个开关。"}catch(e:CancellationException){throw e}catch(_:Exception){error=true;status="保存未完成，请重试。"}finally{busy=false}}},enabled=ready&&!busy,modifier=Modifier.testTag("memory-tools-save")){Text(if(busy)"保存中"else"保存")}})
+        AppTopBar("记忆工具",{vm.back()},extra={FilledTonalButton({busy=true;scope.launch{try{vm.processing.saveMemoryTools(recall,write);vm.refreshProcessing();error=false;status="已保存，所有角色共用这两个开关。"}catch(e:CancellationException){throw e}catch(_:Exception){error=true;status="保存未完成，请重试。"}finally{busy=false}}},enabled=ready&&!busy,modifier=Modifier.testTag("memory-tools-save")){Text(if(busy)"保存中"else"保存")}})
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
-            Column(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(UiSpace.radius)).padding(16.dp)){
-                MemoryToolRow("主动回查",recall,ready&&!busy,"rules-recall-enabled",{recall=it;status=""},{help="主动回查"})
-                HorizontalDivider(color=Line)
-                MemoryToolRow("当场写记忆",write,ready&&!busy,"rules-write-enabled",{write=it;status=""},{help="当场写记忆"})
-            }
-            Text("按需回查，资料足够就回答；重复查询或没有新内容时停止。程序仍保留超时、上下文与工具步数保护，无需设置回查额度。",Modifier.testTag("recall-adaptive-info"),style=MaterialTheme.typography.bodySmall,color=Muted)
-            Text("所有角色共用开关，记忆内容仍各自独立。保存设置不调用模型。",style=MaterialTheme.typography.bodySmall,color=Muted)
+            MemoryToolRow("主动回查",recall,ready&&!busy,"rules-recall-enabled",{recall=it;status=""},{help=if(help=="主动回查")"" else "主动回查"})
+            androidx.compose.animation.AnimatedVisibility(help=="主动回查"){Row(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel).padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("聊天时，她可以主动查找相关记忆和过往聊天。",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall);TextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}}}
+            MemoryToolRow("当场写记忆",write,ready&&!busy,"rules-write-enabled",{write=it;status=""},{help=if(help=="当场写记忆")"" else "当场写记忆"})
+            androidx.compose.animation.AnimatedVisibility(help=="当场写记忆"){Row(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel).padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("聊天时，她可以根据你当下说的话保存或更新记忆，不必等总结；写入成功才算记住，不确定或受保护的内容会留待确认。",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall);TextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}}}
+            ToolNotes("按需自动回查，资料足够即停，无需额外配额度。","所有角色共用开关，各自记忆独立保存。保存不调用模型。",Modifier.testTag("recall-adaptive-info"))
             if(status.isNotBlank())Text(status,Modifier.testTag("memory-tools-status"),style=MaterialTheme.typography.bodySmall,color=if(error)MaterialTheme.colorScheme.error else GreenText)
         }
     }
-    if(help.isNotEmpty())AlertDialog(onDismissRequest={help=""},title={Text(help)},text={Text(if(help=="主动回查")"聊天时，她可以主动查找相关记忆和过往聊天。"else"聊天时，她可以根据你当下说的话保存或更新记忆，不必等总结；写入成功才算记住，不确定或受保护的内容会留待确认。")},confirmButton={TextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}})
+
 }
 
 @Composable private fun MemoryToolRow(title:String,value:Boolean,enabled:Boolean,tag:String,onValue:(Boolean)->Unit,help:()->Unit){
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(title,style=MaterialTheme.typography.bodyLarge);IconButton(help,Modifier.size(48.dp).testTag(if(tag=="rules-recall-enabled")"rules-recall-info"else"rules-write-info").semantics{contentDescription="${title}说明"}){ControlIcon("info")};Spacer(Modifier.weight(1f));Switch(value,onValue,enabled=enabled,modifier=Modifier.testTag(tag))}
+    val action=remember(tag){InkAction()}
+    Row(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(16.dp)).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).toggleable(value,enabled=enabled,role=Role.Switch){action.change(it,onValue)}.testTag(tag).padding(6.dp),verticalAlignment=Alignment.CenterVertically){
+            ToolIcon(if(tag=="rules-recall-enabled")"search" else "edit")
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)){
+                Text(title,style=MaterialTheme.typography.titleSmall)
+                Text(if(tag=="rules-recall-enabled")"聊天时主动翻看相关记忆与原话" else "聊到重点当场记下，不必等总结",style=MaterialTheme.typography.bodySmall,color=Muted)
+            }
+            LianxuInkSwitch(value,null,enabled=enabled,action=action)
+        }
+        IconButton(help,Modifier.size(48.dp).testTag(tag.removeSuffix("-enabled")+"-info").semantics{contentDescription="${title}说明"}){ControlIcon("info")}
+    }
+}
+@Composable internal fun ToolIcon(kind:String){
+    val dark=Paper.luminance()<.5f
+    val (bg,fg)=when(kind){
+        "search" -> if(dark) Color(0xFF26352B) to Color(0xFF8EC29E) else Color(0xFFE5EFE8) to Color(0xFF3F6B4E)
+        "eye" -> if(dark) Color(0xFF332B36) to Color(0xFFC7AED4) else Color(0xFFEEE6F0) to Color(0xFF6D5478)
+        "camera","document" -> if(dark) Color(0xFF2A303A) to Color(0xFFA9BDD9) else Color(0xFFE7EAF1) to Color(0xFF506684)
+        else -> if(dark) Color(0xFF3A2E24) to Color(0xFFE2B48D) else Color(0xFFF2E7DC) to Color(0xFF8A5C38)
+    }
+    Box(Modifier.size(38.dp).background(bg,RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){ControlIcon(kind,fg,21.dp)}
+}
+
+@Composable private fun ToolBadge(label:String){
+    Text(label,Modifier.background(SelectedBackground,RoundedCornerShape(50)).padding(horizontal=8.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall,color=GreenText)
+}
+@Composable internal fun ToolNotes(first:String,second:String,modifier:Modifier=Modifier){
+    Column(modifier.fillMaxWidth().background(Paper,RoundedCornerShape(14.dp)).padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+        for(line in listOf(first,second)) Text("·  "+line,style=MaterialTheme.typography.bodySmall,color=Muted)
+    }
 }
 
 @Composable internal fun ToolboxVideoScreen(vm:AppState){
     var mode by remember{mutableStateOf<ToolboxPreferences.VideoMode?>(null)};var ready by remember{mutableStateOf(false)};var busy by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
     LaunchedEffect(vm){try{mode=ToolboxPreferences.videoMode(vm.processing.store);ready=true}catch(e:CancellationException){throw e}catch(_:Exception){error="暂时读不到视频设置，请返回重试。"}}
     ToolboxPage("视频理解",{vm.back()},"toolbox-video-page"){
-        Column(Modifier.fillMaxWidth().background(Paper,RoundedCornerShape(UiSpace.radius)).selectableGroup()){
-            listOf(ToolboxPreferences.VideoMode.FRAMES, ToolboxPreferences.VideoMode.ORIGINAL).forEach{value->Row(Modifier.fillMaxWidth().selectable(mode==value,enabled=ready&&!busy,role=Role.RadioButton){busy=true;vm.saveVideoMode(value){saved->if(saved){mode=value;error=""}else error="保存视频方式失败，请重试。";busy=false}}.testTag("video-mode-${value.name.lowercase()}").padding(16.dp),verticalAlignment=Alignment.CenterVertically){
-                RadioButton(mode==value,null,enabled=ready&&!busy);Spacer(Modifier.width(12.dp));Column{Text(if(value==ToolboxPreferences.VideoMode.ORIGINAL)"直传原视频"else"智能均匀抽帧（推荐）",style=MaterialTheme.typography.titleSmall);Text(if(value==ToolboxPreferences.VideoMode.ORIGINAL)"发送完整原件及音轨，仅少数支持原生视频的接口可用"else"短视频约每秒 1 帧，长视频自动均匀截取最多 24 张画面（仅看画面和字幕，不含声音）",style=MaterialTheme.typography.bodySmall,color=Muted)}
+        LianxuPlanPicker(ToolboxPreferences.VideoMode.entries.sortedBy { it!=ToolboxPreferences.VideoMode.FRAMES },mode,ready&&!busy,
+            tag={"video-mode-${it.name.lowercase()}"},select={value->
+                busy=true
+                vm.saveVideoMode(value){saved->if(saved){mode=value;error=""}else error="保存视频方式失败，请重试。";busy=false}
+            }){value->
+            val frames=value==ToolboxPreferences.VideoMode.FRAMES
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+            ToolIcon(if(frames)"film" else "camera")
+            Column {Text(if(frames)"智能均匀抽帧（推荐）" else "直传原视频",style=MaterialTheme.typography.titleMedium)
+            Text(if(frames)"短视频约每秒 1 帧，长视频均匀截取最多 24 张清晰画面。" else "发送完整原件与原声音轨，仅少数支持原生视频的接口可用。",style=MaterialTheme.typography.bodySmall,color=Muted)
             }}
+            Spacer(Modifier.height(10.dp))
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                (if(frames)listOf("最多 24 帧","720p 清晰图","仅画面与字幕 · 无声音") else listOf("含原声音轨","上限 70 MB","需接口原生支持")).forEach{ToolBadge(it)}
+            }
         }
-        Text("抽帧会将大画面缩至 720p 清晰图，发 2～3 分钟日常视频也能稳定看懂画面与字幕；如果视频没有字幕，抽帧模式听不到里面的说话声。",style=MaterialTheme.typography.bodySmall,color=Muted)
-        Text("直传原视频单文件上限 70 MB，但多数兼容接口不支持或限制在 15～20 MB 以内。接收方沿用图片理解设置（开启辅助看图时交给辅助模型，否则交给聊天模型）。",style=MaterialTheme.typography.bodySmall,color=Muted)
+        ToolNotes("接收方沿用图片理解设置，开启辅助看图时交给辅助模型。","多数兼容接口限 15～20 MB 或不支持直传，日常建议保持抽帧。")
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
     }
 }

@@ -1,8 +1,11 @@
 package app.lianxu.independent
 
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.fragment.app.FragmentActivity
@@ -91,7 +94,7 @@ class LianxuActivity : FragmentActivity() {
     override fun onDestroy(){DiagnosticEnvironment.detach(this);super.onDestroy()}
     override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);notificationIntent=consumeNotification(intent)}
 }
-@Composable private fun LianxuActivity.Lianxu(vm: AppState, onReturnToHost: () -> Unit) {
+@Composable internal fun LianxuActivity.Lianxu(vm: AppState, onReturnToHost: () -> Unit) {
     var encounter by rememberSaveable(stateSaver=FirstEncounterSaver){mutableStateOf(FirstEncounterState())}
     var creationDraft by rememberSaveable(stateSaver=RoleCreationDraftSaver){mutableStateOf(RoleCreationDraft())}
     var creationConfigOpen by rememberSaveable{mutableStateOf(false)}
@@ -122,16 +125,17 @@ class LianxuActivity : FragmentActivity() {
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val chatState=rememberSaveableStateHolder()
     var rememberedChatIds by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}
-    LaunchedEffect(vm.ready,vm.friends,vm.page,vm.activeId){if(vm.ready){
-        val live=vm.friends.map{it.id}.toSet()
-        val known=rememberedChatIds.toSet()+(if(vm.page=="chat")setOf(vm.activeId)else emptySet())
+    LaunchedEffect(vm.ready,vm.friends.map{vm.chatSlot(it.id)},vm.page,vm.activeId){if(vm.ready){
+        val live=vm.friends.map{vm.chatSlot(it.id)}.toSet()
+        val known=rememberedChatIds.toSet()+(if(vm.page=="chat")setOf(vm.chatSlot(vm.activeId))else emptySet())
         (known-live).forEach{chatState.removeState("chat-$it")}
         rememberedChatIds=known.intersect(live).toList()
     }}
     // Role generation belongs to the ViewModel; backgrounding only pauses its animation.
     DisposableEffect(lifecycle, vm) {
         vm.chatHostLifecycle = lifecycle
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) vm.foreground() }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) vm.foreground()
+            if(event==Lifecycle.Event.ON_STOP && vm.page=="chat") vm.leaveChat(vm.activeId) }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
@@ -148,12 +152,15 @@ class LianxuActivity : FragmentActivity() {
     }
     BackHandler(enabled = vm.page == "home", onBack = onReturnToHost)
     BackHandler(vm.page!="home"&&!guidedCreate){vm.back()}
-    val notice: @Composable () -> Unit = {
-        if(vm.error.isNotEmpty())Text(vm.error,Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(12.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
+    val notice:@Composable ()->Unit={
+        if(vm.startupFailed)Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(vm.error,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
+            TextButton(onClick=vm::retryStartup){Text("重试")}
+        }else if(vm.error.isNotEmpty())Text(vm.error,Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(12.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onErrorContainer)
     }
     CompositionLocalProvider(LocalRoleAvatars provides vm.roleAvatars){Surface(Modifier.fillMaxSize(),color=if(warmPage)FirstEncounterPaper else Chrome){Column(if(warmPage) Modifier else Modifier.safeDrawingPadding().imePadding()){
-        if (!warmPage) notice()
-        if(!vm.ready)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
+        if(!warmPage)notice()
+        if(!vm.ready){if(!vm.startupFailed)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}}
         else if(encounterHome)FirstEncounterDoor(encounter,{encounter=it},notice=notice,onReturnToHost=onReturnToHost,onChoose={target->
             val choice=encounter.choose(target);encounter=choice.state
             choice.navigateTo?.let{vm.open(it.page)}
@@ -162,13 +169,14 @@ class LianxuActivity : FragmentActivity() {
             if(route.second!=vm.activeId && route.first!="home")return@SoftPage
             when(route.first){
             "home"->Home(vm, onReturnToHost)
-            "chat"->chatState.SaveableStateProvider("chat-${vm.activeId}"){Chat(vm)}
+            "chat"->chatState.SaveableStateProvider("chat-${vm.chatSlot(vm.activeId)}"){Chat(vm)}
             "detail"->Detail(vm)
             "role-prompts"->RolePromptsScreen(vm)
             "role-learning","role-relationship","processing-role"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}
             "role-companion"->CompanionSettingsScreen(vm)
             "toolbox"->ToolboxScreen(vm)
             "role-voice"->BreezeRoleSettings(vm)
+            "toolbox-stickers"->StickerLibrary(vm)
             "toolbox-image"->ToolboxImageScreen(vm)
             "toolbox-video"->ToolboxVideoScreen(vm)
             "toolbox-memory"->ToolboxMemoryScreen(vm)
@@ -179,7 +187,7 @@ class LianxuActivity : FragmentActivity() {
             "role-archive"->RoleArchiveScreen(vm)
             "search"->RoleSearch(vm)
             "search-detail"->GeneratedRoleDetail(vm)
-            "models"->ModelConfigScreen(
+            "models"->ModelConfigScreen(initialTab=if(vm.voiceGuideNotice!=null) 2 else 0,voiceGuideNotice=vm.voiceGuideNotice,
                 onBack={if(creationConfigOpen){creationConfigOpen=false;vm.open("create")}else vm.back()},
                 saveForPurpose=if(creationConfigOpen)ModelPurpose.CHAT else null,
                 initialEditConfigId=if(creationConfigOpen)null else vm.modelsTargetConfigId,
@@ -252,7 +260,7 @@ internal fun ReturnHomeButton(
             0->LazyColumn(Modifier.fillMaxSize().testTag("chat-list")){
                 item{SectionLabel("最近对话",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp))}
                 if(vm.friends.isEmpty())item{EmptyRoles("roles-empty-chat"){vm.open("create")}}
-                items(vm.friends,key={it.id}){friend->val message=vm.messages.lastOrNull{it.friendId==friend.id};FriendRow(friend,message?.text?:"开始聊天",message?.let{time.format(Date(it.created))}.orEmpty(),!removing,{askDelete(friend)},typing=vm.isReplying(friend.id)){vm.open("chat",friend.id)}}
+                items(vm.friends,key={it.id}){friend->val message=vm.messages.lastOrNull{it.friendId==friend.id};FriendRow(friend,message?.searchText?:"开始聊天",message?.let{time.format(Date(it.created))}.orEmpty(),!removing,{askDelete(friend)},unread=vm.unreadCounts[friend.id] ?: 0,typing=vm.isReplying(friend.id)){vm.open("chat",friend.id)}}
             }
             1->LazyColumn(Modifier.fillMaxSize().testTag("contacts-list")){
                 item{SectionLabel("全部角色 · ${vm.friends.size} 位",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp))}
@@ -264,10 +272,29 @@ internal fun ReturnHomeButton(
         }}}
         HorizontalDivider(color=Line,thickness=.5.dp)
         NavigationBar(containerColor=Chrome,tonalElevation=0.dp,windowInsets=WindowInsets(0,0,0,0)){labels.forEachIndexed{index,label->
-            NavigationBarItem(selected=index==vm.tab,onClick={vm.tab=index},icon={NavigationIcon(index,index==vm.tab)},label={Text(label,style=MaterialTheme.typography.labelMedium,maxLines=1)},modifier=Modifier.testTag("tab-$index"),colors=NavigationBarItemDefaults.colors(selectedIconColor=GreenText,selectedTextColor=GreenText,indicatorColor=SelectedBackground,unselectedIconColor=Muted,unselectedTextColor=Muted))
+            NavigationBarItem(selected=index==vm.tab,onClick={vm.tab=index},icon={
+                Box {
+                    NavigationIcon(index,index==vm.tab)
+                    if (index == 0) UnreadBadge(vm.totalUnreadCount,true,Modifier.align(Alignment.TopEnd).offset(8.dp,(-4).dp).testTag("tab-unread-0"))
+                }
+            },label={Text(label,style=MaterialTheme.typography.labelMedium,maxLines=1)},modifier=Modifier.testTag("tab-$index"),colors=NavigationBarItemDefaults.colors(selectedIconColor=GreenText,selectedTextColor=GreenText,indicatorColor=SelectedBackground,unselectedIconColor=Muted,unselectedTextColor=Muted))
         }}
     }
 }
+@Composable private fun UnreadBadge(count: Int, tab: Boolean, modifier: Modifier) {
+    if (count <= 0) return
+    val size = if (tab) 17.dp else 19.dp
+    val shape = RoundedCornerShape(50)
+    val color = if (Paper.luminance() < .5f) Color(0xFFD9695B) else Color(0xFFC85245)
+    Box(modifier.heightIn(min=size).widthIn(min=size).background(color,shape)
+        .border(1.5.dp,if(tab) Chrome else Paper,shape)
+        .semantics { contentDescription = "${count}条未读消息" }
+        .padding(horizontal=3.dp), contentAlignment=Alignment.Center) {
+        Text(if(count >= 100) "99+" else count.toString(),color=Color(0xFFFFFDF9),
+            fontSize=if(tab) 10.sp else 11.sp,lineHeight=if(tab) 12.sp else 14.sp,fontWeight=FontWeight.SemiBold)
+    }
+}
+
 @Composable private fun EmptyRoles(tag:String,onCreate:()->Unit){
     Column(Modifier.fillMaxWidth().padding(horizontal=28.dp,vertical=40.dp).testTag(tag),verticalArrangement=Arrangement.spacedBy(14.dp)){
         Text("从认识一个人开始",style=MaterialTheme.typography.titleLarge)
@@ -275,7 +302,7 @@ internal fun ReturnHomeButton(
         PrimaryAction("创建角色",onClick=onCreate)
     }
 }
-@Composable private fun FriendRow(friend:Friend,subtitle:String,meta:String,deleteEnabled:Boolean,onDelete:()->Unit,subtitleLines:Int=1,typing:Boolean=false,onClick:()->Unit){
+@Composable private fun FriendRow(friend:Friend,subtitle:String,meta:String,deleteEnabled:Boolean,onDelete:()->Unit,subtitleLines:Int=1,typing:Boolean=false,unread:Int=0,onClick:()->Unit){
     var actions by remember(friend.id){mutableStateOf(false)}
     val more = "${friend.name}的更多操作（Shift+F10）"
     val openMenu: (() -> Unit)? = if (deleteEnabled) ({ actions = true }) else null
@@ -290,14 +317,18 @@ internal fun ReturnHomeButton(
             } else false
         }.combinedClickable(onLongClickLabel=more,onLongClick=openMenu,onClick=onClick)
         .padding(horizontal=UiSpace.page,vertical=16.dp),verticalAlignment=Alignment.CenterVertically){
-        Avatar(friend,52);Spacer(Modifier.width(14.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Box {
+            Avatar(friend,52)
+            UnreadBadge(unread,false,Modifier.align(Alignment.TopEnd).offset(5.dp,(-4).dp).testTag("unread-badge-${friend.id}"))
+        }
+        Spacer(Modifier.width(14.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Box(Modifier.weight(1f)) {
                     if (typing) TypingLabel(Modifier.testTag("replying-label")) else Text(friend.name,style=MaterialTheme.typography.titleSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
                 if(meta.isNotEmpty())Text(meta,style=MaterialTheme.typography.labelSmall,color=Muted)
             }
-            Text(subtitle,style=MaterialTheme.typography.bodyMedium,color=Muted,maxLines=subtitleLines,overflow=TextOverflow.Ellipsis)
+            Text(subtitle,style=MaterialTheme.typography.bodyMedium,color=if(unread>0) Ink.copy(alpha=.88f) else Muted,maxLines=subtitleLines,overflow=TextOverflow.Ellipsis)
         }
         Box{
             // The zero-width anchor keeps the menu aligned to the end of this particular row.
@@ -339,11 +370,7 @@ internal fun ReturnHomeButton(
                 DirectoryDivider()
                 DirectoryRow("chat","聊天设置","允许发语音与绑定音色","role-voice-open"){vm.open("role-voice",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("memory","记忆","记住的内容与原话来源","role-processing-open"){vm.open("processing-role",friend.id)}
-                DirectoryDivider()
-                DirectoryRow("list","学习","看法、兴趣与相处习惯","role-learning-open"){vm.open("role-learning",friend.id)}
-                DirectoryDivider()
-                DirectoryRow("heart","心情","她现在的心情、信任和放在心上的事","role-relationship-open"){vm.open("role-relationship",friend.id)}
+                DirectoryRow("heart","内心与记忆","心情、学习与记住的事","role-inner-world-open"){vm.open("role-relationship",friend.id)}
             }
             PrimaryAction("发消息",modifier=Modifier.fillMaxWidth()){vm.open("chat",friend.id)}
         }
@@ -358,15 +385,38 @@ internal fun ReturnHomeButton(
     Column(Modifier.fillMaxSize().background(Chrome)){
         AppTopBar("创建角色",{leave()},enabled=!vm.busy&&!saved)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(UiSpace.group)){
-            Text("从一个名字开始",style=MaterialTheme.typography.titleLarge)
-            Text("手动创建 AI 角色，只保存在本机。",style=MaterialTheme.typography.bodySmall,color=Muted)
-            AppField(name,{name=creationText(it,30)},"名字（必填）","friend-name",singleLine=true,enabled=!vm.busy&&!saved)
-            AppField(bio,{bio=creationText(it,8000)},"角色设定（必填）","friend-bio",minLines=3,enabled=!vm.busy&&!saved)
-            AppField(expression,{expression=creationText(it,8000)},"说话方式（可选）","friend-expression",minLines=2,enabled=!vm.busy&&!saved)
-            AppField(opening,{opening=creationText(it,8000)},"开场白（可选）","friend-opening",minLines=2,enabled=!vm.busy&&!saved)
-            AppField(prompt,{prompt=creationText(it,4000)},"自定义提示词（可选）","friend-prompt",minLines=3,enabled=!vm.busy&&!saved)
-            Text("自定义内容用于本角色提示段，模型统一在设置中选择。未配置聊天模型时不会生成演示回复。",style=MaterialTheme.typography.bodySmall,color=Muted)
+            Row(Modifier.fillMaxWidth().testTag("creation-preview").background(Paper,backupPanel).padding(18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                val title=name.trim()
+                Box(Modifier.size(54.dp).background(SelectedBackground,androidx.compose.foundation.shape.CircleShape),contentAlignment=Alignment.Center){
+                    Text(if(title.isEmpty())"她" else String(Character.toChars(title.codePointBefore(title.length))),style=MaterialTheme.typography.headlineSmall,color=GreenText)
+                }
+                Column{
+                    Text(title.ifEmpty{"她的名字"},fontFamily=androidx.compose.ui.text.font.FontFamily.Serif,style=MaterialTheme.typography.headlineSmall)
+                    Text(bio.ifBlank{"写下她的故事"},maxLines=2,overflow=TextOverflow.Ellipsis,color=Muted,style=MaterialTheme.typography.bodySmall)
+                }
+            }
+            SheetPanel {
+                AppField(name,{name=creationText(it,30)},"她的名字（必填）","friend-name",singleLine=true,enabled=!vm.busy&&!saved)
+                AppField(bio,{bio=creationText(it,8000)},"角色设定（必填）","friend-bio",minLines=3,enabled=!vm.busy&&!saved)
+            }
+            CreationSection("说话方式",expression){AppField(expression,{expression=creationText(it,8000)},"说话方式（可选）","friend-expression",minLines=2,enabled=!vm.busy&&!saved)}
+            CreationSection("初见开场白",opening){AppField(opening,{opening=creationText(it,8000)},"开场白（可选）","friend-opening",minLines=2,enabled=!vm.busy&&!saved)}
+            CreationSection("自定义提示词",prompt){AppField(prompt,{prompt=creationText(it,4000)},"自定义提示词（可选）","friend-prompt",minLines=3,enabled=!vm.busy&&!saved)}
             PrimaryAction(if(saved)"打开已创建的角色"else"创建角色",enabled=!vm.busy,modifier=Modifier.align(Alignment.End).testTag("create-friend")){vm.createCompanion(name,bio,expression,opening,prompt,creationId=creationId)}
         }
+    }
+}
+
+@Composable private fun CreationSection(title:String,summary:String,field:@Composable ()->Unit){
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().background(Paper,backupPanel)){
+        Row(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(16.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text(title,style=MaterialTheme.typography.titleSmall)
+                if(!expanded)Text(summary.lineSequence().firstOrNull().orEmpty().ifBlank{"可选"},maxLines=1,overflow=TextOverflow.Ellipsis,color=Muted,style=MaterialTheme.typography.bodySmall)
+            }
+            ControlIcon(if(expanded)"up" else "chevron")
+        }
+        androidx.compose.animation.AnimatedVisibility(expanded){Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){field()}}
     }
 }

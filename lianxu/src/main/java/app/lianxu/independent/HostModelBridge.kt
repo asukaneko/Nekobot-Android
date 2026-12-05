@@ -62,12 +62,16 @@ internal object HostModelSync {
         mutex.withLock {
             val models = bridge.listLocalModels()
             AppMutationGate.read {
+                val followedPurposes = listOf(ModelPurpose.CHAT, ModelPurpose.EMBEDDING)
+                // Local role editing does not require a model. Never update mirrors or rewrite a damaged selection file.
+                val selected = try { followedPurposes.associateWith(vault::purposeId) }
+                catch (_: ModelVault.InvalidSelections) { return@read models.associate { it.config().id to it.purpose } }
                 val changes = HostModelChanges(models, vault.list(), vault::secret)
                 changes.writes.forEach { (config, key) -> vault.save(config, key) }
-                for (purpose in listOf(ModelPurpose.CHAT, ModelPurpose.EMBEDDING)) {
+                for (purpose in followedPurposes) {
                     val follow = store.readableDatabase.rawQuery("SELECT value FROM preferences WHERE key=?",
                             arrayOf(FOLLOW_PREFIX + purpose.key)).use { !it.moveToFirst() || it.getString(0) == "1" }
-                    val current = vault.purposeId(purpose)
+                    val current = selected.getValue(purpose)
                     val next = followedModel(purpose, models, current, follow)
                     if (next != current) vault.setPurpose(purpose, next)
                 }

@@ -78,7 +78,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     private fun snapshot():ModelVaultCache.Snapshot = ModelVaultCache.getOrLoad(namespace,directory.canonicalPath,onMainThread()) {
         val dir=directory
-        val loaded=dir.listFiles().orEmpty().filter {it.extension=="enc"}.map {f ->
+        val loaded=dir.listFiles().orEmpty().filter {it.extension=="enc"}.mapNotNull {f -> try {
             val j=read(f.nameWithoutExtension)
             val provider=j.getString("provider");val base=j.getString("base");val model=j.getString("model")
             val context=j.optInt("contextTokens",ModelTokenPolicy.DEFAULT_CONTEXT)
@@ -87,9 +87,14 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
             // default, so it is lifted to the current default (capped by a checked model's real ceiling);
             // any other saved value stays exactly as the user set it.
             val (liftedContext,liftedOutput)=if(f.nameWithoutExtension.isHostModel()) context to output else ModelTokenPolicy.liftLegacy(context,output,provider,base,model)
-            val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true))
-            config to j.getString("key")
-        }
+            val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true),j.optBoolean("stickerTextOnly",false))
+            val secret=j.getString("key")
+            require(validModelMetadata(config))
+            config to secret
+        } catch (e:Exception) {
+            Diagnostics.event("model.record.unreadable", mapOf("type" to e.javaClass.simpleName))
+            null
+        } }
         ModelVaultCache.Snapshot(dir.canonicalPath,loaded.map{it.first}.sortedBy {it.name},loaded.associate{it.first.id to it.second})
     }
     internal fun matchesCached(config:ModelConfig):Boolean=AppMutationGate.read {
@@ -107,7 +112,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     private fun writeAt(destination:File,config:ModelConfig,secret:String){
         Diagnostics.registerSecret(secret)
         destination.mkdirs()
-        val data=JSONObject().put("name",config.name).put("provider",config.providerId).put("base",config.baseUrl).put("model",config.modelId).put("key",secret).put("contextTokens",config.contextTokens).put("outputTokens",config.outputTokens).put("memoryOutputTokens",config.memoryOutputTokens).put("thinkingMode",config.thinkingMode).put("thinkingCustom",config.thinkingCustom).put("streamReplies",config.streamReplies).toString().toByteArray(Charsets.UTF_8)
+        val data=JSONObject().put("name",config.name).put("provider",config.providerId).put("base",config.baseUrl).put("model",config.modelId).put("key",secret).put("contextTokens",config.contextTokens).put("outputTokens",config.outputTokens).put("memoryOutputTokens",config.memoryOutputTokens).put("thinkingMode",config.thinkingMode).put("thinkingCustom",config.thinkingCustom).put("streamReplies",config.streamReplies).put("stickerTextOnly",config.stickerTextOnly).toString().toByteArray(Charsets.UTF_8)
         val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key(config.id));cipher.updateAAD(config.id.toByteArray(Charsets.UTF_8))
         val encrypted=byteArrayOf(1)+cipher.iv+cipher.doFinal(data); data.fill(0)
         val atomic=AtomicFile(File(destination,"${config.id}.enc"));val stream=atomic.startWrite()
@@ -121,12 +126,21 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     // Existing default-id is read as the chat purpose until first explicit purpose write.
     // Saving/selecting never contacts a provider. A deleted selection is cleared, not switched silently.
+    internal class InvalidSelections(cause:Exception) : IllegalArgumentException("模型用途记录损坏", cause)
     private fun readSelections(file:AtomicFile):JSONObject {
-        val raw=String(file.readFully(),Charsets.UTF_8);require('\u0000' !in raw)
-        val parser=JSONTokener(raw);val value=parser.nextValue()
-        require(value is JSONObject)
-        while(parser.more())require(parser.next() in charArrayOf(' ','\t','\r','\n'))
-        return value
+        val raw=String(file.readFully(),Charsets.UTF_8)
+        try {
+            require('\u0000' !in raw)
+            val parser=JSONTokener(raw)
+            val value=parser.nextValue()
+            require(value is JSONObject)
+            while(parser.more()) require(parser.next() in charArrayOf(' ','\t','\r','\n'))
+            return value
+        } catch (e:org.json.JSONException) {
+            throw InvalidSelections(e)
+        } catch (e:IllegalArgumentException) {
+            throw InvalidSelections(e)
+        }
     }
     private fun purposeValues():JSONObject {
         val file=File(directory,"purpose-selections")
@@ -152,8 +166,9 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     fun hasKey(id:String)=AppMutationGate.read {keyStore.containsAlias(alias(id))}
     internal fun backup(includeKeys:Boolean):Pair<List<BackupModel>,Map<ModelPurpose,String>> = AppMutationGate.read {
-        list().filterNot { it.id.isHostModel() }.map{BackupModel(it,if(includeKeys)secret(it.id) else null)} to
-            backupPurposeIds(::purposeId)
+        val models=list().filterNot { it.id.isHostModel() }.map{BackupModel(it,if(includeKeys)secret(it.id) else null)}
+        val ids=models.mapTo(hashSetOf()){it.config.id}
+        models to backupPurposeIds { purposeId(it).takeIf(ids::contains).orEmpty() }
     }
     internal class Prepared(val generation:String,val directory:File,val createdAliases:List<String>)
     internal fun prepareRestore(incoming:List<BackupModel>,selections:Map<ModelPurpose,String>,includeKeys:Boolean):Prepared = AppMutationGate.read {

@@ -30,6 +30,15 @@ private val SettingsInk:androidx.compose.ui.graphics.Color @Composable get()=Ink
 private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=Muted
 
 @Composable internal fun SettingsDirectory(vm:AppState,models:ModelConfigState=viewModel()) {
+    val store=vm.processing.store
+    var seconds by remember { mutableIntStateOf(ReplyDelay.DEFAULT) }
+    var editing by remember { mutableStateOf(false) }
+    LaunchedEffect(store) { seconds=ReplyDelay.seconds(store) }
+    if(editing)ReplyDelaySheet(seconds,{editing=false}) { value ->
+        if(store.savePreference(ReplyDelay.KEY,value.toString())==-1L)throw android.database.SQLException("保存失败")
+        seconds=value
+        editing=false
+    }
     val current=models.configs.firstOrNull {it.id==models.defaultId}
     val summary=when {
         current!=null->"当前默认：${current.name} · ${current.modelId}"
@@ -46,11 +55,14 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
             DirectoryDivider()
             DirectoryRow("memory","记忆规则","保留轮数、总结节奏与轻回顾间隔","settings-memory-rules"){vm.open("settings-memory")}
             DirectoryDivider()
+            DirectoryRow("delay","回复延迟",if(seconds==0)"发送后立刻开始回复" else "发送后稍等片刻再回复，输入中自动暂停",
+                "settings-reply-delay",value=if(seconds==0)"立刻回复" else "等 ${seconds} 秒"){editing=true}
+            DirectoryDivider()
             DirectoryRow("tools","工具包","看图、视频、记忆工具与主动联系","settings-toolbox"){vm.open("toolbox")}
         }
         SectionLabel("数据")
         DirectoryGroup {
-            DirectoryRow("archive","备份与诊断","角色导出、全量加密备份与日志","settings-role-archive"){vm.open("role-archive")}
+            DirectoryRow("archive","备份与诊断","角色导出、完整备份与诊断日志","settings-role-archive"){vm.open("role-archive")}
         }
         SectionLabel("应用")
         DirectoryGroup {
@@ -70,13 +82,14 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
     HorizontalDivider(Modifier.padding(start=64.dp,end=14.dp),thickness=.5.dp,color=Line)
 }
 
-@Composable internal fun DirectoryRow(icon:String,title:String,description:String,tag:String,descriptionTag:String="",onClick:()->Unit) {
+@Composable internal fun DirectoryRow(icon:String,title:String,description:String,tag:String,descriptionTag:String="",value:String="",onClick:()->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clickable(role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
         DirectoryBadge(icon);Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(title,color=SettingsInk,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium)
             Text(description,Modifier.then(if(descriptionTag.isEmpty())Modifier else Modifier.testTag(descriptionTag)),style=MaterialTheme.typography.bodySmall,color=SettingsMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
+        if(value.isNotEmpty()) Text(value,color=Muted,style=MaterialTheme.typography.bodySmall)
         Spacer(Modifier.width(10.dp));Text("›",color=Muted,fontSize=19.sp)
     }
 }

@@ -7,6 +7,88 @@ import org.junit.Test
 import java.util.UUID
 
 class HostModelBackupAndroidTest {
+    @Test fun damagedLocalPurposesLeaveMirrorsAndSelectionsUntouched() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "damaged-purposes-" + UUID.randomUUID()
+        val store = Store(context, "$namespace.db")
+        val vault = ModelVault(context, namespace, store)
+        val file = context.noBackupFilesDir.resolve(namespace).resolve("purpose-selections")
+        fun mirror(key:String) = HostModelSnapshot("one","镜像","https://example.invalid/v1","model",key,"chat",true,16000,2048)
+        val first = mirror("synthetic-old")
+        try {
+            HostModelSync.refresh(store,vault,HostModelBridge { listOf(first) })
+            assertEquals(first.config().id, vault.purposeId(ModelPurpose.CHAT))
+            val broken = file.readBytes() + "broken".toByteArray()
+            file.writeBytes(broken)
+            val changed = mirror("synthetic-new")
+            HostModelSync.refresh(store,vault,HostModelBridge { listOf(changed) })
+            HostModelSync.refresh(store,vault,HostModelBridge { emptyList() })
+            assertArrayEquals(broken, file.readBytes())
+            assertEquals(listOf(first.config()), vault.list())
+            assertEquals("synthetic-old", vault.secret(first.config().id))
+            assertTrue(runCatching { vault.purposeId(ModelPurpose.CHAT) }.exceptionOrNull() is ModelVault.InvalidSelections)
+        } finally {
+            file.delete()
+            vault.list().forEach { vault.delete(it.id) }
+            store.close()
+            context.deleteDatabase("$namespace.db")
+            context.noBackupFilesDir.resolve(namespace).deleteRecursively()
+        }
+    }
+
+    @Test fun streamedRestoreAcceptsBothPasswordVersionsAndRejectsHostConfigurations() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = UUID.randomUUID().toString()
+        val store = Store(context, "$namespace.db")
+        val vault = ModelVault(context, namespace, store)
+        val repository = BackupRepository(store, vault)
+        val local = ModelConfig("chat-1", "本地测试服务", "custom", "https://example.invalid/v1", "mock")
+        val mirror = HostModelSnapshot("fixture", "宿主", local.baseUrl, local.modelId, "host-fixture-key", "chat", true, 32768, 1024).config()
+        try {
+            store.add(listOf(Friend("role", "角色", "测试资料")), false)
+            vault.save(local, "fixture-v2")
+            vault.setPurpose(ModelPurpose.CHAT, local.id)
+            for ((version, password, expected) in listOf(
+                Triple(1, "legacy123", "synthetic-old"), Triple(2, "fixture-password", "fixture-v2")
+            )) {
+                vault.save(local, "fixture-v2")
+                repository.export(includeKeys = version == 2, password = if (version == 2) password.toCharArray() else null).use { snapshot ->
+                    val root = snapshot.root
+                    if (version == 1) {
+                        root.addProperty("includesKeys", true)
+                        root.add(BackupKeySeal.FIELD,com.google.gson.JsonParser.parseString("""{"v":1,"kdf":"PBKDF2WithHmacSHA256","iterations":100000,"salt":"AAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","data":"JiYKuEmJfdGk+JhXrudJEloj7tvuqFuoB45xxSkf5g1oJ5il1fc4EOsjw6WOR/Sh3VeQnDIo+cciCw=="}"""))
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    BackupArchive.write(root, snapshot.files, out)
+                    BackupArchive.read(out.toByteArray().inputStream()).use { archive ->
+                        vault.save(local, "value-before-import")
+                        val preview = repository.preview(archive, "REPLACE")
+                        repository.commit(preview, true, password = password.toCharArray())
+                        assertEquals(expected, vault.secret(local.id))
+                        assertEquals(local.id, vault.purposeId(ModelPurpose.CHAT))
+                    }
+                }
+            }
+            vault.save(mirror, "host-fixture-key")
+            repository.export().use { snapshot ->
+                snapshot.root["models"].asJsonArray.single().asJsonObject["config"].asJsonObject.addProperty("id", mirror.id)
+                snapshot.root["selections"].asJsonObject.addProperty(ModelPurpose.CHAT.key, mirror.id)
+                val out = java.io.ByteArrayOutputStream()
+                BackupArchive.write(snapshot.root, snapshot.files, out)
+                BackupArchive.read(out.toByteArray().inputStream()).use { forged ->
+                    assertTrue(runCatching { repository.preview(forged, "REPLACE") }.exceptionOrNull() is IllegalArgumentException)
+                }
+                assertEquals("host-fixture-key", vault.secret(mirror.id))
+                assertEquals(local.id, vault.purposeId(ModelPurpose.CHAT))
+            }
+        } finally {
+            vault.list().forEach { vault.delete(it.id) }
+            store.close()
+            context.deleteDatabase("$namespace.db")
+            context.noBackupFilesDir.resolve(namespace).deleteRecursively()
+        }
+    }
+
     @Test fun mirrorsFollowAndSecretsStayOutOfRestoreAndExport() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val scope = UUID.randomUUID().toString()
@@ -48,6 +130,12 @@ class HostModelBackupAndroidTest {
             HostModelSync.select(store,vault,ModelPurpose.MEMORY,id)
             val pass = "synthetic-password"
             BackupRepository(store,vault).export(includeKeys=true,password=pass.toCharArray()).use { export ->
+                assertEquals(2, export.root[BackupKeySeal.FIELD].asJsonObject["v"].asInt)
+                for (field in listOf("id", "providerId", "baseUrl")) {
+                    val altered = export.root.deepCopy()
+                    altered["models"].asJsonArray.single().asJsonObject["config"].asJsonObject.addProperty(field, "changed")
+                    assertThrows(BackupKeySeal.EndpointChanged::class.java) { BackupKeySeal.open(altered, pass.toCharArray()) }
+                }
                 val opened = BackupKeySeal.open(export.root,pass.toCharArray())
                 assertFalse(opened.toString().contains(key))
                 assertFalse(opened.toString().contains(id))

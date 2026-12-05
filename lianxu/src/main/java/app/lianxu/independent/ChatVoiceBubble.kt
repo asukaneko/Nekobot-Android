@@ -128,7 +128,12 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
         current?.release()
     }
 
+    var onVoiceTap: (() -> Unit)? = null
     fun toggle(source: File, durationMs: Long, onFailure: () -> Unit) {
+        onVoiceTap?.invoke()
+        play(source, durationMs, {}, onFailure)
+    }
+    fun play(source: File, durationMs: Long, onComplete: () -> Unit, onFailure: () -> Unit) {
         fun fail() {
             release()
             onFailure()
@@ -179,7 +184,7 @@ internal class ChatVoicePlayback(private val scope: CoroutineScope) {
                     }
                 }
             }
-            next.setOnCompletionListener { if (player === it) release() }
+            next.setOnCompletionListener { if (player === it) { release(); onComplete() } }
             next.setOnErrorListener { failed, _, _ ->
                 if (player === failed) fail()
                 true
@@ -276,7 +281,7 @@ private fun VoiceBubbleContent(file: File, original: String, playback: ChatVoice
 }
 
 @Composable
-private fun VoiceSpeaker(playing: Boolean) {
+internal fun VoiceSpeaker(playing: Boolean) {
     val reducedMotion = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     val phase = if (playing && !reducedMotion) {
         rememberInfiniteTransition(label = "语音播放").animateFloat(
@@ -324,7 +329,7 @@ private fun VoiceTranscript(text: String, manage: (() -> Unit)?, close: () -> Un
 
 @Composable
 private fun VoiceUnavailable(original: String, manage: (() -> Unit)?) {
-    val actions = if (LocalBubbleMessage.current != null) Modifier.bubbleActions(original) else if (manage == null) Modifier else Modifier
+    val actions = if (LocalBubbleMessage.current != null) Modifier.bubbleActions(original, "voice") else if (manage == null) Modifier else Modifier
         .pointerInput(manage) { detectTapGestures(onLongPress = { manage() }) }
         .semantics(mergeDescendants = true) { onLongClick("消息操作") { manage(); true } }
     Column(

@@ -1,7 +1,11 @@
 package app.lianxu.independent
 
-import android.content.ContentValues
-import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.ensureActive
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -15,21 +19,35 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.sqrt
 
+/** Return control at the caller's deadline even while a platform read is unwinding. */
+private suspend fun <T> cancellableIndexRead(abort:()->Unit={},block:suspend ()->T):T =
+    suspendCancellableCoroutine { caller ->
+        val job=CoroutineScope(caller.context.minusKey(Job)+Dispatchers.IO).launch {
+            caller.resumeWith(runCatching { block() })
+        }
+        caller.invokeOnCancellation { job.cancel();abort() }
+    }
+
 internal interface MemoryEmbeddingClient {suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>}
 /** Independent adapter using the project's HTTPS validation/auth rules; no upstream network client copied. */
 internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFactory=HttpsConnectionFactory{it.openConnection() as HttpsURLConnection}):MemoryEmbeddingClient {
     override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray> = withContext(Diagnostics.networkContext("embedding")){
       val diagnosticRequest=Diagnostics.requestState()
       try{
-       val result=withContext(Dispatchers.IO){
+       val open=AtomicReference<HttpsURLConnection?>()
+       val result=withTimeoutOrNull(timeout.toLong()){cancellableIndexRead(abort={
+           open.getAndSet(null)?.let{c->Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext,Runnable{runCatching{c.disconnect()}})}
+       }){
         Diagnostics.registerSecret(credential.key);val start=System.nanoTime()
         Diagnostics.event("embedding.http.request",mapOf("endpoint" to credential.config.baseUrl,"provider" to credential.config.providerId,"model" to credential.config.modelId,"input_count" to texts.size,"input_chars" to texts.map{it.length},"timeout_ms" to timeout),secrets=listOf(credential.key))
         require(ProviderCatalog.modelKind(credential.config)!=ProviderModelKind.OTHER_PROTOCOL){"embedding_protocol_not_adapted"}
         require(ConfigRules.validate(credential.config,credential.key)==null&&texts.size in 1..2048)
         diagnosticRequest?.phase("open_connection_object")
         val c=try{factory.open(URL(credential.config.baseUrl.trimEnd('/')+"/embeddings"))}catch(e:Exception){diagnosticRequest?.failure("embedding.http.open_failed",e);throw e}
+        open.set(c)
         var failureStage="request"
         try{
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             c.instanceFollowRedirects=false;c.connectTimeout=timeout;c.readTimeout=timeout;c.requestMethod="POST";c.doOutput=true
             val p=ProviderPresets.get(credential.config.providerId);c.setRequestProperty(p.authHeader,if(p.authHeader=="Authorization")"Bearer ${credential.key}" else credential.key)
             c.setRequestProperty("Content-Type","application/json; charset=utf-8")
@@ -61,8 +79,8 @@ internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFac
             val indexed=(0 until rows.length()).map{rows.getJSONObject(it)}.associateBy{it.getInt("index")};require(indexed.keys==(texts.indices).toSet())
             texts.indices.map{i->val a=indexed.getValue(i).getJSONArray("embedding");DoubleArray(a.length()){a.getDouble(it)}.also{require(MemoryVectorIndex.valid(it))}}
                 .also{require(it.map{v->v.size}.distinct().size==1);Diagnostics.event("embedding.http.parsed",mapOf("vectors" to it.size,"dimensions" to it.firstOrNull()?.size))}
-        }catch(e:Exception){diagnosticRequest?.failure(when(failureStage){"parse"->"embedding.http.parse_failed";"status"->"embedding.http.status_rejected";"request_size"->"embedding.http.request_size_rejected";"response_size"->"embedding.http.response_size_rejected";else->"embedding.http.transport_failed"},e);throw e}finally{diagnosticRequest?.transferEnd(null);try{c.disconnect()}catch(e:Exception){diagnosticRequest?.failure("embedding.http.disconnect_failed",e)}}
-       }
+        }catch(e:Exception){diagnosticRequest?.failure(when(failureStage){"parse"->"embedding.http.parse_failed";"status"->"embedding.http.status_rejected";"request_size"->"embedding.http.request_size_rejected";"response_size"->"embedding.http.response_size_rejected";else->"embedding.http.transport_failed"},e);throw e}finally{open.compareAndSet(c,null);diagnosticRequest?.transferEnd(null);try{c.disconnect()}catch(e:Exception){diagnosticRequest?.failure("embedding.http.disconnect_failed",e)}}
+       }} ?: throw java.net.SocketTimeoutException("embedding deadline")
        if(diagnosticRequest?.finish("SUCCESS")!=false)Diagnostics.event("embedding.http.result",mapOf("status" to "success"))
        result
       }catch(e:CancellationException){diagnosticRequest?.cancel(e);if(diagnosticRequest?.finish("CANCELLED")!=false)Diagnostics.event("embedding.http.cancelled");throw e}
@@ -72,20 +90,20 @@ internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFac
 
 /** Port of our CompanionHybridSearch cache policy; target storage/client/cosine are independently adapted. */
 internal class MemoryVectorIndex(private val repo:ProcessingRepository,private val access:ModelAccess,private val client:MemoryEmbeddingClient=HttpsMemoryEmbeddingClient()) {
-    private fun key(friend:String)="memory-vectors-v1:$friend"
     private fun fingerprint(m:StoredMemory)=stableDigest(m.id+"@"+m.version+":"+m.text+":"+m.tags.joinToString(" ")+":"+m.eventDate.orEmpty())
     private fun text(m:StoredMemory)=(m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty()).take(8000)
     internal fun semanticText(m:StoredMemory)=text(m)
-    private fun rows(db:SQLiteDatabase,friend:String):JSONObject=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key(friend))).use{if(it.moveToFirst())runCatching{JSONObject(it.getString(0))}.getOrDefault(JSONObject()) else JSONObject()}
     /** One document pool supplies both new/old and new/new comparisons. No query embedding. */
     internal suspend fun semanticVectors(friend:String,facts:List<SemanticFact>,credential:ModelCredential,taskCurrent:()->Boolean):Map<String,DoubleArray>{
-        val cached=repo.read{db->val cache=rows(db,friend);facts.filter{it.operation==null}.mapNotNull{f->
-            val row=cache.optJSONObject(f.memory.id)?:return@mapNotNull null
-            if(row.optString("model")!=credential.stamp||row.optString("fingerprint")!=fingerprint(f.memory))return@mapNotNull null
-            decode(row.optJSONArray("vector"))?.let{text(f.memory) to it}
-        }.toMap().toMutableMap()}
+        val stored=facts.filter{it.operation==null}.map{it.memory}
+        val cached=repo.read { db ->
+            val byId=MemoryVectorStore.read(db,friend,credential.stamp,stored.associate{it.id to fingerprint(it)})
+            stored.mapNotNull{m->byId[m.id]?.let{text(m) to it}}.toMap().toMutableMap()
+        }
         val missing=facts.map{ text(it.memory) }.distinct().filter{it !in cached}
-        val groups=MemoryEmbeddingLimits.of(credential.config).batches(credential.config,missing)
+        val limits=MemoryEmbeddingLimits.of(credential.config)
+        val allowed=missing.filter{limits.accepts(credential.config,it)}
+        val groups=limits.batches(credential.config,allowed)
         for(batch in groups){
             rejectUnless(taskCurrent()&&access.current(ModelPurpose.EMBEDDING,credential.stamp),"CANCELLED")
             val vectors=client.embed(credential,batch,5000)
@@ -94,31 +112,41 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         }
         rejectUnless(taskCurrent()&&access.current(ModelPurpose.EMBEDDING,credential.stamp),"CANCELLED")
         require(cached.values.map{it.size}.distinct().size<=1)
-        Diagnostics.event("memory.semantic.vectors",mapOf("character" to friend,"documents" to facts.size,"missing_texts" to missing.size,"embedding_calls" to groups.size))
-        return facts.associate{it.ref to cached.getValue(text(it.memory))}
+        Diagnostics.event("memory.semantic.vectors",mapOf("character" to friend,"documents" to facts.size,"missing_texts" to missing.size,"oversized_count" to (missing.size-allowed.size),"embedding_calls" to groups.size))
+        return facts.mapNotNull{fact->cached[text(fact.memory)]?.let{fact.ref to it}}.toMap()
     }
     internal suspend fun rememberSemantic(friend:String,snapshots:List<StoredMemory>,byText:Map<String,DoubleArray>,credential:ModelCredential,taskCurrent:()->Boolean)=repo.tx{db->
         if(!taskCurrent()||!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx
-        val latest=repo.usableMemories(db,friend).associateBy{it.id};val cache=rows(db,friend)
-        snapshots.forEach{m->val vector=byText[text(m)]
-            if(vector!=null&&latest[m.id]?.let(::fingerprint)==fingerprint(m))cache.put(m.id,JSONObject().put("model",credential.stamp).put("fingerprint",fingerprint(m)).put("vector",JSONArray(vector.toList())))
+        val latest=repo.usableMemories(db,friend).associateBy{it.id}
+        val saved=MemoryVectorStore.fingerprints(db,friend,credential.stamp)
+        for(m in snapshots){
+            val vector=byText[text(m)]?:continue
+            val stamp=fingerprint(m)
+            if(saved[m.id]!=stamp && latest[m.id]?.let(::fingerprint)==stamp)
+                MemoryVectorStore.put(db,friend,m.id,credential.stamp,stamp,vector)
         }
-        cache.keys().asSequence().filter{it !in latest}.toList().forEach{cache.remove(it)}
-        db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key(friend));put("value",cache.toString())},SQLiteDatabase.CONFLICT_REPLACE)
     }
     suspend fun index(friend:String){
         try{withTimeoutOrNull(30000){mutexes.getOrPut(friend){Mutex()}.withLock{
             val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.index.skipped",mapOf("character" to friend,"reason" to "not_configured"));return@withLock}
-            val initial=repo.read{db->repo.usableMemories(db,friend) to rows(db,friend)}
-            val missing=initial.first.filter{m->val row=initial.second.optJSONObject(m.id);row==null||row.optString("model")!=credentials.stamp||row.optString("fingerprint")!=fingerprint(m)||decode(row.optJSONArray("vector"))==null}.take(32)
-            Diagnostics.event("embedding.index.batch",mapOf("character" to friend,"missing_count" to missing.size,"cached_count" to initial.second.length()))
-            for(batch in missing.chunked(16)){
-                val vectors=client.embed(credentials,batch.map(::text),5000);require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
+            val (memories,saved)=repo.read{db->repo.usableMemories(db,friend) to MemoryVectorStore.fingerprints(db,friend,credentials.stamp)}
+            val limits=MemoryEmbeddingLimits.of(credentials.config)
+            var skipped=0
+            val missing=memories.asSequence().filter{saved[it.id]!=fingerprint(it)}.filter { m ->
+                limits.accepts(credentials.config,text(m)).also{if(!it)skipped++}
+            }.take(32).toList()
+            Diagnostics.event("embedding.index.batch",mapOf("character" to friend,"missing_count" to missing.size,"cached_count" to saved.size,"oversized_count" to skipped))
+            var offset=0
+            for(inputs in limits.batches(credentials.config,missing.map(::text))){
+                val batch=missing.subList(offset,offset+inputs.size)
+                offset+=inputs.size
+                val vectors=client.embed(credentials,inputs,5000);require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
                 repo.tx{db->if(access.current(ModelPurpose.EMBEDDING,credentials.stamp)&&db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(friend)).use{it.moveToFirst()}){
-                    val latest=repo.usableMemories(db,friend).associateBy{it.id};val cache=rows(db,friend)
-                    batch.zip(vectors).forEach{(m,v)->if(latest[m.id]?.let(::fingerprint)==fingerprint(m))cache.put(m.id,JSONObject().put("model",credentials.stamp).put("fingerprint",fingerprint(m)).put("vector",JSONArray(v.toList())))}
-                    val remove=cache.keys().asSequence().filter{it !in latest}.toList();remove.forEach{cache.remove(it)}
-                    db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key(friend));put("value",cache.toString())},SQLiteDatabase.CONFLICT_REPLACE)
+                    val latest=repo.usableMemories(db,friend).associateBy{it.id}
+                    batch.zip(vectors).forEach{(m,v)->
+                        val stamp=fingerprint(m)
+                        if(latest[m.id]?.let(::fingerprint)==stamp) MemoryVectorStore.put(db,friend,m.id,credentials.stamp,stamp,v)
+                    }
                 }}
             }
         }}.also{if(it==null)Diagnostics.event("embedding.index.timeout",mapOf("character" to friend))}}catch(e:CancellationException){Diagnostics.event("embedding.index.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.index.fallback",e,mapOf("character" to friend))/* Rebuildable cache. Raw dialogue and memory transactions are unaffected. */}
@@ -126,23 +154,25 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
     /** Foreground: cached documents only; one query embedding at most; no fallback provider. */
     suspend fun scores(friend:String,query:String,queryCache:QueryEmbeddingCache?=null):Map<String,Double> {
         if(query.isBlank())return emptyMap()
-        return try{withTimeoutOrNull(1500){
-            val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "not_configured"));return@withTimeoutOrNull emptyMap()}
-            val snapshot=repo.read{db->repo.usableMemories(db,friend) to rows(db,friend)}
-            val cached=snapshot.first.mapNotNull{m->val row=snapshot.second.optJSONObject(m.id)?:return@mapNotNull null
-                if(row.optString("model")!=credentials.stamp||row.optString("fingerprint")!=fingerprint(m))return@mapNotNull null
-                decode(row.optJSONArray("vector"))?.let{m to it}}
-            if(cached.isEmpty()){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@withTimeoutOrNull emptyMap()}
+        return try{withTimeoutOrNull(1500){cancellableIndexRead {
+            val credentials=access.credential(ModelPurpose.EMBEDDING)?:run{Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "not_configured"));return@cancellableIndexRead emptyMap()}
+            val queryContext=kotlinx.coroutines.currentCoroutineContext()
+            val cached=repo.read{db->
+                queryContext.ensureActive()
+                val usable=repo.usableMemories(db,friend)
+                val vectors=MemoryVectorStore.read(db,friend,credentials.stamp,usable.associate{it.id to fingerprint(it)}){queryContext.ensureActive()}
+                usable.mapNotNull{m->vectors[m.id]?.let{m to it}}
+            }
+            if(cached.isEmpty()){Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "no_valid_cache"));return@cancellableIndexRead emptyMap()}
             val text=query.take(8000)
             val q=queryCache?.vector(credentials,text,1000,client)?:client.embed(credentials,listOf(text),1000).single();require(valid(q))
-            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@withTimeoutOrNull emptyMap()
+            if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@cancellableIndexRead emptyMap()
             cached.filter{it.second.size==q.size}.associate{(m,v)->"${m.id}@${m.version}" to cosine(q,v).coerceIn(0.0,1.0)}.also{Diagnostics.event("embedding.query.scored",mapOf("character" to friend,"score_count" to it.size))}
-        }.also{if(it==null)Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "timeout"))}?:emptyMap()}catch(e:CancellationException){Diagnostics.event("embedding.query.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.query.fallback",e,mapOf("character" to friend));emptyMap()}
+        }}.also{if(it==null)Diagnostics.event("embedding.query.fallback",mapOf("character" to friend,"reason" to "timeout"))}?:emptyMap()}catch(e:CancellationException){Diagnostics.event("embedding.query.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.query.fallback",e,mapOf("character" to friend));emptyMap()}
     }
     companion object {
         private val mutexes=ConcurrentHashMap<String,Mutex>()
         internal fun valid(v:DoubleArray)=v.isNotEmpty()&&v.size<=8192&&v.all{it.isFinite()}&&v.any{it!=0.0}&&v.sumOf{it*it}.let{it.isFinite()&&it>0}
-        private fun decode(a:JSONArray?):DoubleArray?=runCatching{a?:return null;DoubleArray(a.length()){a.getDouble(it)}.takeIf(::valid)}.getOrNull()
         // Independent numerical implementation; LocalKnowledgeSearch is not a dependency.
         internal fun cosine(a:DoubleArray,b:DoubleArray):Double {
             require(a.size==b.size&&valid(a)&&valid(b));val norm=sqrt(a.sumOf{it*it})*sqrt(b.sumOf{it*it});require(norm.isFinite()&&norm>0)

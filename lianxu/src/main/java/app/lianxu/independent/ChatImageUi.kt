@@ -64,7 +64,7 @@ import kotlin.math.roundToInt
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable internal fun MessagePicture(vm:AppState,ref:ChatImageRef,onControl:(()->Unit)?=null,onView:(ImageSource)->Unit){
     val video=VideoPolicy.isVideo(ref.mime);val kind=if(video)"视频"else"图片"
-    val loaded by produceState<Result<android.graphics.Bitmap>?>(null,ref){value=runCatching{vm.processing.read{db->synchronized(ImagePixels.thumbnailGate){val source=ChatImages.source(db,ref);if(video)ChatVideos.thumbnail(source)else ImagePixels.preview(source,512)}}}}
+    val loaded by produceState<Result<android.graphics.Bitmap>?>(null,ref){value=runCatching{vm.processing.read{db->synchronized(ImagePixels.thumbnailGate){if(video)ChatVideos.cachedThumbnail(db.path,ref){ChatVideos.thumbnail(ChatImages.source(db,ref))}else ImagePixels.preview(ChatImages.source(db,ref),512)}}}}
     val bitmap=loaded?.getOrNull();val scope=rememberCoroutineScope();var opening by remember(ref){mutableStateOf(false)};var failed by remember(ref){mutableStateOf(false)}
     // Size the placeholder from stored metadata, before IO. Avoid aspectRatio's unconstrained
     // fallback when a fixed width and a tall bitmap cannot both satisfy the parent's height.

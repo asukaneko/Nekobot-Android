@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.activity.compose.setContent
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.geometry.Offset
@@ -58,18 +59,109 @@ class MemoryV2UiTest {
             repo.store.setPreference(MemoryAssociations.key(role),"""[{"character":"$role","source":"film","source_version":1,"target":"rain","target_version":1,"kind":"same_event","reason":"同一天","quote":"一起看电影","target_quote":"一直下雨","batch":"synthetic"}]""")
             vm.refreshProcessing()
         }
-        ui.runOnIdle{vm.open("detail",role)}
-        ui.onNodeWithTag("role-processing-open").performScrollTo().performClick()
+        ui.onNodeWithTag("tab-1").performClick()
+        ui.onNodeWithTag("friend-row-$role").performScrollTo().performClick()
+        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-link-film-rain").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-link-film-rain").performClick()
         ui.onNodeWithText("那天一直下雨").assertIsDisplayed()
-        ui.onNodeWithTag("memory-detail-menu").performClick();ui.onNodeWithTag("memory-lock-toggle").performClick()
+        ui.onNodeWithTag("memory-detail-menu").performClick()
+        ui.onNodeWithText("查看来源快照").assertIsDisplayed()
+        ui.onNodeWithText("版本历史").assertDoesNotExist()
+        ui.captureSheet("06-memory-detail-menu-light")
+        ui.onNodeWithTag("memory-lock-toggle").performClick()
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="rain"}.locked}}
         ui.onNodeWithTag("back").performClick();ui.onNodeWithTag("memory-timeline").assertExists()
         ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
-        ui.onNodeWithTag("memory-task-status").assertExists();ui.onNodeWithTag("back").performClick()
+        ui.onNodeWithTag("memory-task-status").assertExists()
+        ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
+        ui.onNodeWithTag("core-budget-warning").assertDoesNotExist()
+        val rules=runBlocking{repo.memoryRules().first}
+        ui.onNodeWithTag("memory-rules-open").assertTextContains("${rules.recentRounds} / ${rules.summaryRounds} ›")
+        shot("maintenance-collapsed")
+        ui.onNodeWithTag("core-budget-status").performClick()
+        val field=ui.onNodeWithTag("memory-core-goal").assertIsDisplayed()
+        ui.onNodeWithTag("processing-sources").assertIsDisplayed()
+        shot("maintenance-expanded")
+        field.performTextReplacement("99")
+        ui.onNodeWithText("保存").assertIsNotEnabled()
+        field.performTextReplacement("1500")
+        ui.onNodeWithText("保存").performClick()
+        ui.waitUntil(10_000){runBlocking{repo.policy(role).first.coreGoal==1500}}
+        ui.onNodeWithTag("processing-sources").assertExists()
+        ui.dismissMemoryMaintenance()
+        ui.onNodeWithTag("memory-timeline").assertExists()
+        ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
+        ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
+        ui.onNodeWithTag("memory-rules-open").performClick()
+        ui.onNodeWithTag("memory-rules-page").assertExists()
+        ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("memory-timeline").assertExists();ui.onNodeWithTag("back").performClick()
-        ui.onNodeWithTag("role-processing-open").assertExists()
+        ui.onNodeWithTag("role-inner-world-open").assertExists()
+        ui.onNodeWithTag("back").performClick()
+        ui.onNodeWithTag("friend-row-$role").assertExists()
+    }
+    @Test fun originalContentBrowserNewEditorIndependentFiltersAndLegacyDetails(){
+        ui.waitUntil(15000){app().ready};val v=app();val repo=v.processing;var preferenceId="";var legacyId=""
+        runBlocking{
+            repo.store.add(listOf(Friend("modern-ui","时安","合成数据 · 本机验收")),false)
+            repo.manualSave("modern-ui",null,"最近在学烘焙，想把面包做得松软一点。",MemoryCategory.STATE_FACT,false,false,MemoryAbout.CHARACTER,listOf("日常"))
+            preferenceId=repo.manualSave("modern-ui",null,"不喜欢太甜的饮料，更爱清淡一点。",MemoryCategory.PREFERENCE_BOUNDARY,true,true,MemoryAbout.USER,listOf("饮食")).id
+            repo.manualSave("modern-ui",null,"一起讨论过旅行计划，想找个安静的地方。",MemoryCategory.EXPERIENCE_MEMORY,false,false,MemoryAbout.BOTH,listOf("旅行"))
+            repo.manualSave("modern-ui",null,"周五聊聊最近读的书。",MemoryCategory.COMMITMENT_OPEN,false,false,MemoryAbout.BOTH,listOf("阅读"),"2000-01-01")
+            legacyId=repo.manualSave("modern-ui",null,"旧版原文，不做迁移。",MemoryCategory.USER_PROFILE,true,true).id;v.refreshProcessing()
+        }
+        ui.runOnIdle{v.open("processing-role","modern-ui")};ui.onNodeWithTag("memory-list").assertExists();shot("01-memory-browser-real-app")
+        ui.onNodeWithText("我写的").performClick();ui.onNodeWithTag("memory-add").performClick();ui.onNodeWithTag("memory-text").performTextInput("喜欢夜晚散步。")
+        ui.onNodeWithTag("memory-category-picker").performScrollTo().performClick();ui.onNodeWithTag("category-option-PREFERENCE_BOUNDARY").performClick();ui.onNodeWithTag("about-BOTH").performScrollTo().performClick();ui.onNodeWithTag("memory-tags").performScrollTo().performTextInput("习惯，散步")
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        ui.waitForIdle()
+        ui.onNodeWithTag("memory-tags").performScrollTo();captureUpgradeScreen("memory-tags")
+        ui.onNodeWithTag("memory-save").assertIsDisplayed();shot("02-memory-editor-real-app");ui.onNodeWithTag("memory-save").performClick();ui.waitUntil(10000){runBlocking{repo.memories("modern-ui").size==6}}
+        ui.onNodeWithText("她记下的").performClick();ui.onNodeWithText("还没有记下什么，多聊聊吧").assertExists();ui.onNodeWithText("我写的").performClick()
+        ui.onNodeWithTag("memory-list").performScrollToNode(hasText("喜欢夜晚散步。"));ui.onNodeWithText("喜欢夜晚散步。").assertExists()
+        ui.onNodeWithTag("memory-list").performScrollToNode(hasTestTag("memory-$preferenceId"));ui.onNodeWithTag("memory-$preferenceId").performClick();shot("04-memory-detail-real-app");ui.onNodeWithTag("memory-edit").performClick()
+        ui.onNodeWithTag("memory-text").assertIsDisplayed()
+        ui.captureSheet("04-memory-editor-light")
+        ui.onNodeWithTag("memory-text").performTextReplacement("清淡就好，不爱太甜。");hideIme();ui.onNodeWithTag("memory-save").performClick()
+        ui.waitUntil(10000){runBlocking{repo.memories("modern-ui").single{it.id==preferenceId}.version==2}};ui.onNodeWithTag("back").performClick()
+        ui.onNodeWithTag("memory-filter-legacy").assertDoesNotExist()
+        val original=runBlocking{repo.memories("modern-ui").single{it.id==legacyId}}
+        ui.onNodeWithTag("memory-list").performScrollToNode(hasTestTag("memory-$legacyId"));ui.onNodeWithTag("memory-$legacyId").performClick()
+        ui.onNodeWithTag("memory-edit").assertDoesNotExist();ui.onNodeWithTag("memory-detail-menu").performClick();ui.onNodeWithText("查看来源快照").performClick();ui.onNodeWithText("原分类：旧版：用户画像",substring=true).assertExists();ui.onNodeWithText("关闭").performClick()
+        ui.activityRule.scenario.recreate();ui.onNodeWithText("旧版原文，不做迁移。").assertExists()
+        assertEquals(original,runBlocking{repo.memories("modern-ui").single{it.id==legacyId}})
+        runBlocking{val p=repo.memories("modern-ui").first{it.id==preferenceId};assertEquals(MemoryAbout.USER,p.about);assertTrue(p.core&&p.locked&&p.manual);assertEquals(listOf("饮食"),p.tags);assertEquals(MemoryLife.ACTIVE,repo.memories("modern-ui").first{it.category==MemoryCategory.COMMITMENT_OPEN}.life);assertTrue(repo.memories("seed-an").isEmpty())}
     }
 
+    @Test fun sourceImpactKeepsSelectionInDraftUntilConfirmed(){
+        val vm=app()
+        ui.waitUntil(15000){vm.ready}
+        val repo=vm.processing
+        val source=runBlocking {
+            val ledger=ChatLedger(repo.store)
+            val turn=ledger.begin("seed-lin","合成原话","fixture")
+            ledger.finish(turn.id,turn.attempt,"合成回复")
+            val row=repo.sources("seed-lin").first{it.source.turnId==turn.userMessageId}
+            val evidence=MemoryEvidence(row.source,"user",row.user.text,row.user.text,row.user.created,row.zone)
+            val proposal=StoredMemory("source-test","seed-lin",MemoryCategory.USER_PROFILE,"合成候选",evidence=listOf(evidence))
+            repo.tx{repo.candidate(it,"seed-lin",null,proposal,"合成建议","source-test")}
+            row
+        }
+        var confirmed:SourceImpact?=null
+        ui.activityRule.scenario.onActivity { activity->
+            activity.setContent{LianxuTheme{SourceEditor(repo,source,{}){confirmed=it}}}
+        }
+        ui.onNodeWithTag("source-text").performTextReplacement("已修订的原话")
+        ui.onNodeWithTag("source-save").performClick()
+        val keep="保留记忆文字（仅标旧证据失效）"
+        val invalidate="连同相关自动记忆一起作废"
+        ui.waitUntil(10000){ui.onAllNodesWithTag("source-confirm").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText(keep).assertIsSelected()
+        ui.onNodeWithText(invalidate).performClick().assertIsSelected()
+        assertNull(confirmed)
+        ui.onNodeWithTag("source-confirm").performClick()
+        assertEquals(SourceMemoryChoice.INVALIDATE,confirmed?.choice)
+        assertEquals("已修订的原话",confirmed?.text)
+    }
 }

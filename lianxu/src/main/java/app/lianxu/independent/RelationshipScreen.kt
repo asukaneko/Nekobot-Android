@@ -48,7 +48,7 @@ internal object RelationMomentText {
 
 private val Warm=Color(0xFFFA9D3B)
 
-@Composable internal fun RelationshipScreen(vm:AppState,worldTabs:@Composable ()->Unit={}){
+@Composable internal fun RelationshipScreen(vm:AppState){
     val role=vm.activeId
     val friend=vm.friends.firstOrNull{it.id==role}?:return
     val scope=rememberCoroutineScope()
@@ -78,8 +78,6 @@ private val Warm=Color(0xFFFA9D3B)
     val date=remember{SimpleDateFormat("M月d日",Locale.CHINA)}
     val page=Chrome
     Column(Modifier.fillMaxSize().background(page).testTag("relationship-page")){
-        AppTopBar(friend.name,{vm.back()})
-        worldTabs()
         // 一屏装下：不整页滚动，下面三块用标签切换，每次最多 4 条。
         Column(Modifier.fillMaxSize().padding(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
             if(error)Row(verticalAlignment=Alignment.CenterVertically){Text("暂时无法读取或保存，请重试。",Modifier.weight(1f),color=Muted);TextButton({refresh++}){Text("重试",color=GreenText)}}

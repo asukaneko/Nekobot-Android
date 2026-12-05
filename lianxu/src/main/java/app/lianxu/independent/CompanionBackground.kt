@@ -1,8 +1,6 @@
 package app.lianxu.independent
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -27,8 +25,7 @@ internal object CompanionScheduler {
         fun alarmAt(t:Long){ if(t>now)next=minOf(next?:t,t) }
         val planWakes=DailyPlanner(repo).wakes()
         if(planWakes.isNotEmpty()){
-            val quiet=ProcessingRepository(repo.store).read{QuietHours.read(it)}
-            alarmAt(quiet.nextMorning(now,java.time.ZoneId.systemDefault()))
+            alarmAt(ProcessingRepository(repo.store).read{DailyPlanSettings.read(it).nextPlanAt(now,QuietHours.read(it),java.time.ZoneId.systemDefault())})
         }
         planWakes.forEach{w->
             val delay=(w.due-now).coerceAtLeast(0)
@@ -110,24 +107,21 @@ class CompanionWorker(context:Context,params:WorkerParameters):CoroutineWorker(c
 
 internal class CompanionNotifications(private val context:Context,private val store:Store,private val repo:CompanionRepository){
     private val manager=context.getSystemService(NotificationManager::class.java)
-    companion object{const val CHANNEL="lianxu_companion_messages";const val ROLE="companion_role";const val MESSAGE="companion_message";const val TAG="lianxu-companion"}
+    companion object{const val CHANNEL="lianxu_companion_messages_v2";const val ROLE="companion_role";const val MESSAGE="companion_message";const val TAG="lianxu-companion"}
     fun allowed()=(Build.VERSION.SDK_INT<33||context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)&&manager.areNotificationsEnabled()
     suspend fun post(id:Long){
         if(!repo.claimNotification(id))return
         if(!allowed()){repo.delivery(id,"permission_missing");return}
-        val message=store.messages().firstOrNull{it.id==id}?:run{repo.delivery(id,"unknown");return}
-        val friend=store.friends().firstOrNull{it.id==message.friendId}?:run{repo.delivery(id,"unknown");return}
-        manager.createNotificationChannel(NotificationChannel(CHANNEL,"角色消息",NotificationManager.IMPORTANCE_DEFAULT))
+        val message=store.message(id)?:run{repo.delivery(id,"unknown");return}
+        val friend=store.friends().firstOrNull{it.id==message.friendId}
+        MessageNotifications.ensureChannel(manager)
         val intent=LianxuActivity.createIntent(context).apply{
             action=Intent.ACTION_MAIN;addCategory(Intent.CATEGORY_LAUNCHER)
             flags=Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(ROLE,friend.id);putExtra(MESSAGE,id)
+            putExtra(ROLE,message.friendId);putExtra(MESSAGE,id)
         }
         val pending=PendingIntent.getActivity(context,id.toInt(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val preview=message.text.replace(Regex("""(?:\r?\n[ \t]*){2,}"""),"\n")
-        val notification=Notification.Builder(context,CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(friend.name).setContentText(preview).setStyle(Notification.BigTextStyle().bigText(preview))
-            .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).build()
+        val notification=MessageNotifications.build(store,message,friend?.name,pending)
         try{
             if(!repo.publishIfCurrent(id){manager.notify(TAG,id.toInt(),notification);true}){repo.delivery(id,"cancelled");return}
             if(!repo.notificationCurrent(id)){manager.cancel(TAG,id.toInt());repo.delivery(id,"cancelled");return}

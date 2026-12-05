@@ -40,25 +40,23 @@ internal object RecallContentSources {
     /** Null means currently deleted; historical body is not queried on that branch. */
     fun memory(db:SQLiteDatabase,role:String,id:String,revision:Int):StoredMemory? {
         val current=db.rawQuery("SELECT friend_id,version,json FROM memory_current WHERE id=?",arrayOf(id)).use{c->
-            check(c.moveToFirst()&&c.getString(0)==role&&c.getInt(1)>=revision)
+            if(!c.moveToFirst())return null
+            check(c.getString(0)==role&&c.getInt(1)>=revision)
             JSONObject(c.getString(2)).also{check(it.getString("id")==id&&it.getString("character")==role&&version(it)==c.getInt(1))}
         }
         if(deleted(current))return null
-        val old=db.rawQuery("SELECT json FROM memory_history WHERE memory_id=? AND version=?",arrayOf(id,revision.toString())).use{check(it.moveToFirst());JSONObject(it.getString(0))}
-        check(old.getString("id")==id&&old.getString("character")==role&&version(old)==revision&&!deleted(old))
-        return StoredMemory.from(old).also{m->check(m.manual||m.evidence.isNotEmpty());check(m.evidence.all{sourceAllowed(db,role,it.source)})}
+        return StoredMemory.from(current).also{m->check(m.manual||m.evidence.isNotEmpty());check(m.evidence.all{sourceAllowed(db,role,it.source)})}
     }
     fun plain(m:StoredMemory,mode:String)=when(mode){"full"->MemoryDates.display(m.text,m.eventDate);"gist"->m.gist?.takeIf{it.isNotBlank()}?:m.trace.orEmpty();"trace"->m.trace.orEmpty();else->error("mode")}
-    fun message(db:SQLiteDatabase,role:String,id:String,revision:Int):String? {
-        val current=db.rawQuery("SELECT COALESCE(s.revision,1),COALESCE(s.deleted,0) FROM messages m LEFT JOIN message_state s ON s.message_id=m.id WHERE m.id=? AND m.friend_id=?",arrayOf(id,role)).use{c->check(c.moveToFirst());c.getInt(0) to c.getInt(1)}
+    data class CurrentMessage(val body:String,val version:Int)
+    fun message(db:SQLiteDatabase,role:String,id:String,revision:Int):String? = currentMessage(db,role,id,revision)?.body
+    fun currentMessage(db:SQLiteDatabase,role:String,id:String,revision:Int):CurrentMessage? {
+        val current=db.rawQuery("SELECT COALESCE(s.revision,1),COALESCE(s.deleted,0),m.body FROM messages m LEFT JOIN message_state s ON s.message_id=m.id WHERE m.id=? AND m.friend_id=?",arrayOf(id,role)).use{c->check(c.moveToFirst());Triple(c.getInt(0),c.getInt(1),c.getString(2))}
         if(current.second!=0)return null
         check(current.first>=revision)
         val source=db.rawQuery("SELECT t.user_message_id FROM chat_turns t LEFT JOIN message_state u ON u.message_id=t.user_message_id LEFT JOIN message_state a ON a.message_id=t.assistant_message_id WHERE t.friend_id=? AND (t.user_message_id=? OR t.assistant_message_id=?) AND t.state IN ('COMPLETED','SUPERSEDED') AND COALESCE(u.deleted,0)=0 AND COALESCE(a.deleted,0)=0",arrayOf(role,id,id)).use{check(it.moveToFirst());it.getLong(0)}
         check(CompanionRepository.aiAllowed(db,role,source))
-        val saved=db.rawQuery("SELECT body,deleted FROM message_history WHERE message_id=? AND revision=?",arrayOf(id,revision.toString())).use{if(it.moveToFirst()){check(it.getInt(1)==0);it.getString(0)}else null}
-        if(saved!=null)return saved
-        check(revision==1&&current.first==1) // A never-edited initial message has no history row yet.
-        return db.rawQuery("SELECT body FROM messages WHERE id=? AND friend_id=?",arrayOf(id,role)).use{check(it.moveToFirst());it.getString(0)}
+        return CurrentMessage(current.third,current.first)
     }
 }
 
@@ -131,8 +129,16 @@ internal suspend fun ProcessingRepository.recallContents(role:String,items:List<
                 if(ref==null)RecallContentPart.Unavailable else
                 try{
                     check(ref.valid())
-                    val body=if(ref.kind=="memory")RecallContentSources.memory(db,role,ref.id,ref.version)?.let{RecallContentSources.plain(it,ref.mode)}else RecallContentSources.message(db,role,ref.id,ref.version)
-                    if(body==null)RecallContentPart.Deleted else{check(ref.digest==ref.digestFor(body));RecallContentPart.Text(body.substring(ref.start,ref.start+ref.length))}
+                    val current=if(ref.kind=="memory")RecallContentSources.memory(db,role,ref.id,ref.version)?.let{RecallContentSources.plain(it,ref.mode) to it.version}else RecallContentSources.currentMessage(db,role,ref.id,ref.version)?.let{it.body to it.version}
+                    when {
+                        current==null -> RecallContentPart.Deleted
+                        current.second>ref.version -> RecallContentPart.Text(current.first)
+                        else -> {
+                            val body=current.first
+                            check(ref.digest==ref.digestFor(body))
+                            RecallContentPart.Text(body.substring(ref.start,ref.start+ref.length))
+                        }
+                    }
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){RecallContentPart.Unavailable}
             }}
             else->listOf(RecallContentPart.Status(item.recallOutcome().label,if(item.recallOutcome()==RecallDisplayOutcome.ERROR)item.detail else ""))
