@@ -3405,10 +3405,15 @@ private fun MessageBubble(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     if (assistantNonStickerSegments.isNotEmpty()) {
+                                        // 文字部分仍是助手气泡：表情包拆出去后底色/描边必须保持
+                                        // 助手样式，否则 AI 回复会变成用户气泡的配色。
                                         Box(
                                             Modifier
-                                                .then(if (companionChat) Modifier.background(companionAssistantStyle.background, segShape)
-                                                    else Modifier.background(brush = userBrush, shape = segShape))
+                                                .then(
+                                                    if (companionChat) Modifier.background(companionAssistantStyle.background, segShape)
+                                                    else Modifier.background(color = bubbleAppearance.assistantColor, shape = segShape)
+                                                )
+                                                .then(if (companionChat) Modifier else Modifier.border(1.dp, aiBorder, segShape))
                                                 .padding(horizontal = 14.dp, vertical = 9.dp)
                                         ) {
                                             AssistantSegmentContent(
