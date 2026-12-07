@@ -397,6 +397,33 @@ internal fun PromptStack.addAgentGoalPrompt(goal: String?) {
 /** 规格任务注入项 key（/spec 命令设置，跨轮回灌上下文，防止多轮/压缩后失忆）。 */
 internal const val AGENT_SPEC_PROMPT_KEY = "agent.spec"
 
+/** 工作集说明注入项 key（工作集是多个 Agent 会话共用的工作区）。 */
+internal const val WORKSPACE_SET_PROMPT_KEY = "workspace.set"
+
+/**
+ * 注入工作集说明：同一工作集的多个会话共用一个工作区，
+ * 这段说明描述它们的共同背景（项目、约定、资料位置等），让 AI 理解上下文时有所依托。
+ *
+ * 说明为空时不注入；优先级低于用户人设，高于工具说明。
+ */
+internal fun PromptStack.addWorkspaceSetPrompt(workspaceSetName: String?, description: String?) {
+    val note = description?.trim().orEmpty()
+    if (note.isEmpty()) return
+    val title = workspaceSetName?.trim().orEmpty()
+    val content = buildString {
+        appendLine("## 工作集背景")
+        if (title.isNotEmpty()) appendLine("工作集：$title")
+        appendLine("本会话与同一工作集的其他会话共用一个工作区，以下是它们的共同说明，回答与操作时据此理解背景、约定与文件用途：")
+        append(note)
+    }
+    add(
+        key = WORKSPACE_SET_PROMPT_KEY,
+        content = content,
+        priority = PromptStack.Priority.AGENT_MEMORY + 1,
+        scope = "session"
+    )
+}
+
 /**
  * 把当前规格任务注入提示词（/spec 命令设置）。
  *

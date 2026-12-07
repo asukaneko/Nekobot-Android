@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nekobot.app.R
 import com.nekobot.app.ui.components.GlassCard
+import com.nekobot.app.ui.components.WorkspaceSetEntryRow
 
 /** 新 Agent 会话欢迎页的界面状态。 */
 data class AgentWelcomeState(
@@ -56,13 +57,22 @@ data class AgentWelcomeState(
  *
  * 替代原来的「开始新的对话」空态：头像 + 欢迎语 + 根据全局 Agent 记忆生成的四条候选，
  * 候选纵向排列，点击可直接作为第一条消息发送。
+ *
+ * 顶部还能选工作集：会话还没开始聊时同样可以把它移进某个工作集（工作区随之合并），
+ * 也能直接改成别的任意工作集或不加入工作集。
+ *
+ * @param workspaceSetName 当前工作集名称；null 表示无工作集
+ * @param showWorkspaceSet 本地模式才显示工作集入口
  */
 @Composable
 internal fun AgentWelcomePage(
     state: AgentWelcomeState,
     onSelect: (String) -> Unit,
     onRefresh: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    workspaceSetName: String? = null,
+    showWorkspaceSet: Boolean = false,
+    onPickWorkspaceSet: () -> Unit = {}
 ) {
     val sendLabel = stringResource(R.string.agent_welcome_send)
     val subtitle = if (state.memoryChars > 0) {
@@ -97,6 +107,13 @@ internal fun AgentWelcomePage(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+            if (showWorkspaceSet) {
+                Spacer(Modifier.height(14.dp))
+                WorkspaceSetEntryRow(
+                    currentName = workspaceSetName,
+                    onClick = onPickWorkspaceSet
+                )
+            }
             Spacer(Modifier.height(20.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

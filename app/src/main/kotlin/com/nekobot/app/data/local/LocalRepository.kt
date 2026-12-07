@@ -70,6 +70,7 @@ import com.nekobot.app.data.local.ai.addCharacterInheritanceBridgePrompt
 import com.nekobot.app.data.local.ai.addAgentEnvPrompt
 import com.nekobot.app.data.local.ai.addAgentImageCapabilityPrompt
 import com.nekobot.app.data.local.ai.addAgentTodosPrompt
+import com.nekobot.app.data.local.ai.addWorkspaceSetPrompt
 import com.nekobot.app.data.local.ai.addAgentGoalPrompt
 import com.nekobot.app.data.local.ai.addAgentSpecPrompt
 import com.nekobot.app.data.local.ai.addGlobalAgentMemory
@@ -137,6 +138,7 @@ import com.nekobot.app.data.local.db.LocalToolEntity
 import com.nekobot.app.data.local.db.LocalWorkflowEntity
 import com.nekobot.app.data.local.db.LocalWorldBookEntity
 import com.nekobot.app.data.local.db.LocalWorldBookEntryEntity
+import com.nekobot.app.data.local.db.LocalWorkspaceSetEntity
 import com.nekobot.app.data.local.db.NekobotDatabase
 import com.nekobot.app.data.model.ApiKey
 import com.nekobot.app.data.model.ApiKeyRequest
@@ -173,6 +175,7 @@ import com.nekobot.app.data.model.TaskItem
 import com.nekobot.app.data.model.TaskRequest
 import com.nekobot.app.data.model.ThinkingCard
 import com.nekobot.app.data.model.ThinkingStep
+import com.nekobot.app.data.model.WorkspaceSet
 import com.nekobot.app.data.model.TokenRankings
 import com.nekobot.app.data.model.TokenStats
 import com.nekobot.app.data.model.Tool
@@ -1693,6 +1696,186 @@ class LocalRepository(
         )
     }
 
+    // ==================== 工作集（多会话共享工作区） ====================
+
+    /** 列出全部工作集，附带成员会话数量。 */
+    suspend fun listWorkspaceSets(): List<WorkspaceSet> = withContext(Dispatchers.IO) {
+        val dao = db.workspaceSetDao()
+        val members = dao.listMembers()
+        // 自我修复：数据库里有成员关系但磁盘标记缺失（例如只恢复了数据库）时补齐标记，
+        // 否则该会话的工作区会退回自己的空目录。
+        appContext?.filesDir?.let { filesDir ->
+            members.forEach { member ->
+                if (LocalWorkspaceStorage.workspaceSetIdOfSession(filesDir, member.id) != member.workspaceSetId) {
+                    LocalWorkspaceStorage.bindSession(filesDir, member.id, member.workspaceSetId)
+                }
+            }
+        }
+        val counts = members.groupingBy { it.workspaceSetId }.eachCount()
+        dao.listAll().map { it.toWorkspaceSet(counts[it.id] ?: 0) }
+    }
+
+    /**
+     * 新建工作集（先命名再创建）。名称重复或为空时抛出 [IllegalArgumentException]，由上层提示。
+     *
+     * @param rawDescription 可选说明：非空时注入工作集内会话的提示词栈
+     */
+    suspend fun createWorkspaceSet(rawName: String, rawDescription: String? = null): WorkspaceSet =
+        withContext(Dispatchers.IO) {
+            val dao = db.workspaceSetDao()
+            val name = normalizeWorkspaceSetName(rawName)
+            require(dao.listAll().none { it.name.equals(name, ignoreCase = true) }) {
+                "已存在同名工作集"
+            }
+            val now = nowIso()
+            val entity = LocalWorkspaceSetEntity(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                description = normalizeWorkspaceSetDescription(rawDescription),
+                createdAt = now,
+                updatedAt = now
+            )
+            dao.upsert(entity)
+            // 共享目录随索引一起建好，后面的会话创建工作区时可以立刻落进去
+            appContext?.filesDir?.let { LocalWorkspaceStorage.resolveWorkspaceSet(it, entity.id) }
+            entity.toWorkspaceSet(0)
+        }
+
+    /** 更新工作集名称与说明；返回是否写入成功。 */
+    suspend fun updateWorkspaceSet(id: String, rawName: String, rawDescription: String?): Boolean =
+        withContext(Dispatchers.IO) {
+            val dao = db.workspaceSetDao()
+            dao.getById(id) ?: return@withContext false
+            val name = normalizeWorkspaceSetName(rawName)
+            require(dao.listAll().none { it.id != id && it.name.equals(name, ignoreCase = true) }) {
+                "已存在同名工作集"
+            }
+            dao.update(id, name, normalizeWorkspaceSetDescription(rawDescription), nowIso()) > 0
+        }
+
+    /**
+     * 删除工作集：解散成员关系，并把共享文件各复制一份到成员会话自己的工作区，
+     * 因此删除工作集不会让成员会话的已有文件凭空消失。返回是否删除成功。
+     */
+    suspend fun deleteWorkspaceSet(id: String): Boolean = withContext(Dispatchers.IO) {
+        val filesDir = appContext?.filesDir
+        val dao = db.workspaceSetDao()
+        dao.getById(id) ?: return@withContext false
+        val members = dao.listMembers().filter { it.workspaceSetId == id }.map { it.id }
+        if (filesDir != null) {
+            val shared = LocalWorkspaceStorage.resolveWorkspaceSet(filesDir, id)
+            if (shared != null && shared.isDirectory) {
+                members.forEach { sessionId ->
+                    // 回填到成员自己的目录（不能用 resolve：此时它还指向工作集目录）
+                    LocalWorkspaceStorage.ownWorkspace(filesDir, sessionId)?.let { own ->
+                        WorkspaceSetMerge.copyInto(shared, own)
+                    }
+                }
+            }
+            members.forEach { LocalWorkspaceStorage.bindSession(filesDir, it, null) }
+        }
+        db.withTransaction {
+            dao.clearSessionWorkspaceSet(id)
+            dao.deleteById(id)
+        }
+        if (filesDir != null) {
+            // 来源索引随工作集一起删除；文件已复制给成员，不再需要归属信息
+            WorkspaceSetProvenance.deleteIndex(filesDir, id)
+            LocalWorkspaceStorage.deleteWorkspaceSetDir(filesDir, id)
+        }
+        true
+    }
+
+    /**
+     * 把会话放到指定的工作集（`null` = 无工作集）。
+     *
+     * 文件的来源由 [WorkspaceSetProvenance] 记录，换绑时只搬该会话自己带来的文件：
+     * - 无工作集 → 工作集：会话自己的工作区文件合并进工作集（同名保留两者），并记下归属；
+     * - 工作集 → 无工作集：只把属于它的文件搬回自己的目录并解除共享；
+     * - 工作集 A → 工作集 B：只把属于它的文件搬回自己的目录，再合并进 B。
+     *
+     * 其他会话共享进同一工作集的文件原地不动，归属不明的文件（如沙箱命令行写入）视为工作集共有。
+     */
+    suspend fun setSessionWorkspaceSet(sessionId: String, workspaceSetId: String?) =
+        withContext(Dispatchers.IO) {
+            val filesDir = appContext?.filesDir
+                ?: throw IllegalStateException("应用上下文不可用")
+            val session = sessionDao.getById(sessionId)
+                ?: throw IllegalStateException("会话不存在")
+            require(session.sessionMode.equals("agent", ignoreCase = true)) {
+                "只有 Agent 会话可以加入工作集"
+            }
+            require(session.companionMode != true) {
+                "单角色会话不支持工作集"
+            }
+            val dao = db.workspaceSetDao()
+            val targetId = workspaceSetId?.trim()?.takeIf { it.isNotEmpty() }
+            if (targetId != null && dao.getById(targetId) == null) {
+                throw IllegalStateException("工作集不存在")
+            }
+            val currentId = session.workspaceSetId?.takeIf { it.isNotBlank() }
+            if (currentId == targetId) return@withContext
+
+            // 1) 先离开当前工作集：只带走属于它自己的文件（工作集里别人的文件原地不动）
+            if (currentId != null) {
+                val shared = LocalWorkspaceStorage.resolveWorkspaceSet(filesDir, currentId)
+                val own = LocalWorkspaceStorage.ownWorkspace(filesDir, sessionId)
+                if (shared != null && own != null) {
+                    val owned = WorkspaceSetProvenance.takeOwned(filesDir, currentId, sessionId)
+                    if (owned.isNotEmpty()) WorkspaceSetMerge.movePaths(shared, own, owned)
+                }
+                LocalWorkspaceStorage.bindSession(filesDir, sessionId, null)
+            }
+            // 2) 再加入目标工作集：会话自己的文件合并过去，并记下这些文件属于它
+            if (targetId != null) {
+                val own = LocalWorkspaceStorage.ownWorkspace(filesDir, sessionId)
+                    ?: throw IllegalStateException("会话工作区不可用")
+                val target = LocalWorkspaceStorage.resolveWorkspaceSet(filesDir, targetId)
+                    ?: throw IllegalStateException("工作集目录不可用")
+                val moved = WorkspaceSetMerge.moveInto(own, target)
+                WorkspaceSetProvenance.record(filesDir, targetId, sessionId, moved)
+                LocalWorkspaceStorage.bindSession(filesDir, sessionId, targetId)
+                dao.touch(targetId, nowIso())
+            }
+            dao.setSessionWorkspaceSet(sessionId, targetId)
+        }
+
+    /** 工作集名称校验：去掉首尾空白后不能为空，长度上限 40。 */
+    private fun normalizeWorkspaceSetName(rawName: String): String {
+        val name = rawName.trim().replace(Regex("\\s+"), " ")
+        require(name.isNotEmpty()) { "工作集名称不能为空" }
+        require(name.length <= 40) { "工作集名称不能超过 40 个字符" }
+        return name
+    }
+
+    /** 工作集说明校验：可选，最长 500 字；空白视为没有说明。 */
+    private fun normalizeWorkspaceSetDescription(rawDescription: String?): String? {
+        val description = rawDescription?.trim().orEmpty()
+        if (description.isEmpty()) return null
+        require(description.length <= 500) { "工作集说明不能超过 500 个字符" }
+        return description
+    }
+
+    private fun LocalWorkspaceSetEntity.toWorkspaceSet(sessionCount: Int) = WorkspaceSet(
+        id = id,
+        name = name,
+        description = description?.takeIf { it.isNotBlank() },
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        sessionCount = sessionCount
+    )
+
+    /**
+     * 工作集说明（注入提示词栈用）：没有加入工作集、或工作集没写说明时返回 null。
+     */
+    internal suspend fun workspaceSetPromptNote(session: LocalSessionEntity): Pair<String, String>? {
+        val id = session.workspaceSetId?.takeIf { it.isNotBlank() } ?: return null
+        val set = db.workspaceSetDao().getById(id) ?: return null
+        val note = set.description?.trim().orEmpty()
+        if (note.isEmpty()) return null
+        return set.name to note
+    }
+
     /** 读取指定范围的沙箱环境变量；null 表示全局。 */
     suspend fun sandboxEnvironment(sessionId: String?): Resource<Map<String, String>> = withContext(Dispatchers.IO) {
         val context = appContext ?: return@withContext Resource.Error("沙箱运行时不可用")
@@ -1979,6 +2162,11 @@ class LocalRepository(
         }
         val isGroup = req.sessionMode.equals("group", ignoreCase = true)
         val groupCharacterIds = req.characterIds.orEmpty().filter { it.isNotBlank() }.distinct()
+        // 工作集只对本地 Agent 会话生效；临时会话不落成员标记（进程结束就没了）。
+        val workspaceSetId = req.workspaceSetId
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !temporary && req.sessionMode.equals("agent", true) }
+            ?.takeIf { db.workspaceSetDao().getById(it) != null }
         val entity = LocalSessionEntity(
             id = id,
             name = req.name ?: character?.name ?: "新会话",
@@ -2006,7 +2194,8 @@ class LocalRepository(
             groupId = if (isGroup) "gc_${UUID.randomUUID().toString().replace("-", "").take(12)}" else null,
             characterIds = groupCharacterIds.takeIf { isGroup }
                 ?.let { gson.toJson(it) },
-            groupConfig = req.groupConfig?.takeIf { isGroup }?.toString()
+            groupConfig = req.groupConfig?.takeIf { isGroup }?.toString(),
+            workspaceSetId = workspaceSetId
         )
         db.withTransaction {
             com.nekobot.app.data.local.db.FusedCompanionSchema.installTriggers(db.openHelper.writableDatabase)
@@ -2025,6 +2214,13 @@ class LocalRepository(
             if (entity.companionMode) {
                 CompanionMemoryStore(db).ensureScope(entity)
                 db.companionExamplesDao().save(com.nekobot.app.data.local.db.CompanionExamplesEntity(entity.id, "waiting"))
+            }
+        }
+        // 成员标记写盘：新会话的工作区直接指向工作集共享目录
+        if (workspaceSetId != null) {
+            appContext?.filesDir?.let { filesDir ->
+                LocalWorkspaceStorage.resolveWorkspaceSet(filesDir, workspaceSetId)
+                LocalWorkspaceStorage.bindSession(filesDir, id, workspaceSetId)
             }
         }
 
@@ -2633,6 +2829,11 @@ class LocalRepository(
             }
         }
         localBrowserTools.remove(id)?.close()
+        // 会话退出工作集：只删成员标记与来源记录，共享目录里的文件属于整个工作集，不随会话删除
+        appContext?.filesDir?.let { filesDir ->
+            runCatching { LocalWorkspaceStorage.bindSession(filesDir, id, null) }
+            runCatching { WorkspaceSetProvenance.forgetSession(filesDir, id) }
+        }
         LocalLinuxSandboxCoordinator.stopSession(id)
         LocalLinuxSandboxCoordinator.stopTerminal(id)
         automationScheduler?.cancelProactive(id)
@@ -7427,6 +7628,10 @@ class LocalRepository(
             ctx.promptStack.addAgentSpecPrompt(
                 com.nekobot.app.data.model.AgentSessionSpec.fromJson(session.agentSpec)
             )
+            // 工作集说明：同一工作集的会话共用一个工作区，说明作为共同背景注入
+            workspaceSetPromptNote(session)?.let { (setName, note) ->
+                ctx.promptStack.addWorkspaceSetPrompt(setName, note)
+            }
             // 临时会话不使用全局 Agent 记忆：既不读取，也不注入。
             val temporarySession = TemporarySession.isTemporary(session)
             val globalAgentMemory = if (temporarySession || session.usesCompanionMemory()) "" else runCatching { ServiceContainer.globalAgentMemory.read().content }
@@ -8156,6 +8361,10 @@ class LocalRepository(
             ctx.promptStack.addAgentSpecPrompt(
                 com.nekobot.app.data.model.AgentSessionSpec.fromJson(promptSession.agentSpec)
             )
+            // 工作集说明：同一工作集的会话共用一个工作区，说明作为共同背景注入
+            workspaceSetPromptNote(promptSession)?.let { (setName, note) ->
+                ctx.promptStack.addWorkspaceSetPrompt(setName, note)
+            }
             // 临时会话不使用全局 Agent 记忆：既不读取，也不注入。
             val temporarySession = TemporarySession.isTemporary(session)
             val globalAgentMemory = if (temporarySession || session.usesCompanionMemory()) "" else runCatching { ServiceContainer.globalAgentMemory.read().content }

@@ -1613,3 +1613,38 @@ interface StickerDao {
     @Query("DELETE FROM local_stickers WHERE name = :name")
     suspend fun deleteByName(name: String)
 }
+
+/** 工作集 DAO：工作集本身 + 会话成员关系（会话表的 workspace_set_id 列）。 */
+@Dao
+interface WorkspaceSetDao {
+    @Query("SELECT * FROM local_workspace_sets ORDER BY created_at ASC, name ASC")
+    suspend fun listAll(): List<LocalWorkspaceSetEntity>
+
+    @Query("SELECT * FROM local_workspace_sets WHERE id = :id")
+    suspend fun getById(id: String): LocalWorkspaceSetEntity?
+
+    @Query("SELECT * FROM local_workspace_sets WHERE name = :name LIMIT 1")
+    suspend fun getByName(name: String): LocalWorkspaceSetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(workspaceSet: LocalWorkspaceSetEntity)
+
+    @Query("UPDATE local_workspace_sets SET name = :name, description = :description, updated_at = :updatedAt WHERE id = :id")
+    suspend fun update(id: String, name: String, description: String?, updatedAt: String): Int
+
+    @Query("UPDATE local_workspace_sets SET updated_at = :updatedAt WHERE id = :id")
+    suspend fun touch(id: String, updatedAt: String): Int
+
+    @Query("DELETE FROM local_workspace_sets WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    /** 全部会话 → 工作集 的成员关系（只返回已加入工作集的会话）。 */
+    @Query("SELECT id, workspace_set_id FROM local_sessions WHERE workspace_set_id IS NOT NULL AND workspace_set_id != ''")
+    suspend fun listMembers(): List<WorkspaceSetMemberRow>
+
+    @Query("UPDATE local_sessions SET workspace_set_id = :workspaceSetId WHERE id = :sessionId")
+    suspend fun setSessionWorkspaceSet(sessionId: String, workspaceSetId: String?)
+
+    @Query("UPDATE local_sessions SET workspace_set_id = NULL WHERE workspace_set_id = :workspaceSetId")
+    suspend fun clearSessionWorkspaceSet(workspaceSetId: String)
+}

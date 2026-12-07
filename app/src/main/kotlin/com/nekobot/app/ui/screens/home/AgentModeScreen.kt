@@ -75,19 +75,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nekobot.app.R
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.model.Skill
+import com.nekobot.app.data.model.WorkspaceSet
 import com.nekobot.app.data.repository.Resource
 import com.nekobot.app.ui.components.ErrorToast
 import com.nekobot.app.ui.components.NekoDetailTopBar
 import com.nekobot.app.ui.components.NekoIconAction
 import com.nekobot.app.ui.components.NekoSegmentedControl
+import com.nekobot.app.ui.components.WorkspaceSetEntryRow
+import com.nekobot.app.ui.components.WorkspaceSetGroupHeader
+import com.nekobot.app.ui.components.WorkspaceSetListModeToggle
+import com.nekobot.app.ui.components.WorkspaceSetPickerDialog
 import com.nekobot.app.ui.components.nekoCaptionStyle
 import com.nekobot.app.ui.components.nekoRowSubtitleStyle
 import com.nekobot.app.ui.components.nekoRowTitleStyle
 import com.nekobot.app.ui.components.nekoSectionLabelStyle
 import com.nekobot.app.ui.components.nekoTextSize
+import com.nekobot.app.ui.components.rememberWorkspaceSetController
+import com.nekobot.app.ui.components.workspaceSetNameOf
 import com.nekobot.app.ui.screens.chat.ChatCommandCandidate
 import com.nekobot.app.ui.screens.chat.CommandSuggestionPanel
 import com.nekobot.app.ui.screens.chat.MAX_CHAT_ATTACHMENT_PICK
@@ -96,6 +104,7 @@ import com.nekobot.app.ui.screens.chat.buildChatCommandCandidates
 import com.nekobot.app.ui.screens.chat.chatGuessAttachmentMime
 import com.nekobot.app.ui.screens.chat.chatReadUriFile
 import com.nekobot.app.ui.screens.sessions.SessionListRow
+import com.nekobot.app.ui.screens.sessions.buildWorkspaceSetSections
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -124,8 +133,12 @@ internal fun AgentModeScreen(
     onChatCreated: (String) -> Unit,
     onOpenSessions: () -> Unit,
     onSwitchMode: (HomeMode) -> Unit,
-    /** 建会话并把草稿附件上传到新会话；回调带回会话 id 与上传失败的附件数。 */
-    onCreateSession: (String, List<Map<String, Any>>, (String, Int) -> Unit) -> Unit
+    /** 工作集列表：新建会话时可选，侧栏按工作集折叠时用来取名称。 */
+    workspaceSets: List<WorkspaceSet>,
+    /** 工作集有变化（新建 / 重命名 / 删除）后刷新列表。 */
+    onWorkspaceSetsChanged: () -> Unit,
+    /** 建会话并把草稿附件上传到新会话；工作集为 null 表示不加入工作集。 */
+    onCreateSession: (String, List<Map<String, Any>>, String?, (String, Int) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -137,13 +150,24 @@ internal fun AgentModeScreen(
     // 选中命令后先收起面板，等输入变化再重新弹出（与聊天页一致）
     var dismissedCommandInput by rememberSaveable { mutableStateOf<String?>(null) }
     var enabledSkills by remember { mutableStateOf<List<Skill>>(emptyList()) }
+    // 新会话要加入的工作集：默认不加入，可在这里选择或在弹窗里新建
+    var selectedWorksetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showWorksetPicker by remember { mutableStateOf(false) }
+    val worksetController = rememberWorkspaceSetController()
     val busy = creating || fileBusy
     val canSend = (input.isNotBlank() || draftAttachments.isNotEmpty()) && !busy
+    val activeWorksetId = selectedWorksetId?.takeIf { id ->
+        worksetController.sets.any { it.id == id } || workspaceSets.any { it.id == id }
+    }
+    val activeWorksetName = workspaceSetNameOf(
+        worksetController.sets.ifEmpty { workspaceSets },
+        activeWorksetId
+    )
 
     // 真正落库建会话：草稿（可带附件）作为新会话的第一句话。
     // 抽屉里的「新建 Agent 会话」也走这里：草稿为空时就是直接开一段空白会话。
     val startSession: () -> Unit = {
-        onCreateSession(input.trim(), draftAttachments) { sessionId, failedAttachments ->
+        onCreateSession(input.trim(), draftAttachments, activeWorksetId) { sessionId, failedAttachments ->
             if (failedAttachments > 0) {
                 Toast.makeText(
                     context,
@@ -238,6 +262,7 @@ internal fun AgentModeScreen(
             ) {
                 AgentDrawerContent(
                     sessions = sessions,
+                    workspaceSets = workspaceSets,
                     creating = creating,
                     busy = busy,
                     onClose = { scope.launch { drawerState.close() } },
@@ -324,6 +349,14 @@ internal fun AgentModeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(20.dp))
+                    // 工作集：新会话可以加入某个工作集（多个会话共用一个工作区）
+                    if (ServiceContainer.prefs.isLocalMode) {
+                        WorkspaceSetEntryRow(
+                            currentName = activeWorksetName,
+                            onClick = { showWorksetPicker = true }
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
                     AgentConsolePanel(input = input, creating = creating)
                     Spacer(Modifier.height(22.dp))
                     Text(
@@ -395,6 +428,21 @@ internal fun AgentModeScreen(
     }
 
     ErrorToast(message = error, onShown = onErrorShown)
+    ErrorToast(message = worksetController.error, onShown = worksetController::clearError)
+
+    if (showWorksetPicker) {
+        WorkspaceSetPickerDialog(
+            controller = worksetController,
+            selectedId = activeWorksetId,
+            allowNone = true,
+            onPick = { picked ->
+                selectedWorksetId = picked
+                showWorksetPicker = false
+            },
+            onDismiss = { showWorksetPicker = false },
+            onDataChanged = onWorkspaceSetsChanged
+        )
+    }
 }
 
 /** 快照式终端面板：把「还没发出的那句话」和两条状态回显出来。 */
@@ -671,6 +719,7 @@ private fun AgentDraftAttachments(
 @Composable
 private fun AgentDrawerContent(
     sessions: List<SessionListRow>,
+    workspaceSets: List<WorkspaceSet>,
     /** 会话创建中：新建按钮转圈并禁用。 */
     creating: Boolean,
     /** 任一进行中（附件处理/会话创建）：按钮不可点。 */
@@ -682,6 +731,10 @@ private fun AgentDrawerContent(
     onSwitchMode: (HomeMode) -> Unit,
     onOpenChat: (String) -> Unit
 ) {
+    // 排列方式偏好与会话页共用：切换后两处同时生效
+    val groupBySet by ServiceContainer.prefs.agentSessionGroupByWorkspaceSetFlow.collectAsStateWithLifecycle()
+    // 折叠的分组（仅在当前抽屉存活期间有效）
+    var collapsedSections by remember { mutableStateOf(emptySet<String>()) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -815,6 +868,26 @@ private fun AgentDrawerContent(
                     .padding(horizontal = 6.dp, vertical = 4.dp)
             )
         }
+        // 排列方式：按时间列表 / 按工作集折叠（与会话页共用同一份偏好）
+        if (ServiceContainer.prefs.isLocalMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.workspace_set_list_mode),
+                    style = nekoCaptionStyle(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                WorkspaceSetListModeToggle(
+                    groupBySet = groupBySet,
+                    onToggle = { ServiceContainer.prefs.agentSessionGroupByWorkspaceSet = it }
+                )
+            }
+        }
         if (sessions.isEmpty()) {
             Text(
                 text = stringResource(R.string.home_agent_drawer_empty),
@@ -822,7 +895,7 @@ private fun AgentDrawerContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 18.dp, horizontal = 4.dp)
             )
-        } else {
+        } else if (!groupBySet) {
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(sessions, key = { it.key }) { row ->
                     val id = row.id ?: return@items
@@ -831,6 +904,39 @@ private fun AgentDrawerContent(
                         tint = MaterialTheme.colorScheme.tertiary,
                         onClick = { onOpenChat(id) }
                     )
+                }
+            }
+        } else {
+            val sections = remember(sessions, workspaceSets) {
+                buildWorkspaceSetSections(sessions, workspaceSets)
+            }
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                sections.forEach { section ->
+                    val sectionCollapsed = section.key in collapsedSections
+                    item(key = "section:${section.key}") {
+                        WorkspaceSetGroupHeader(
+                            title = section.title ?: stringResource(R.string.workspace_set_group_other),
+                            sessionCount = section.sessionCount,
+                            collapsed = sectionCollapsed,
+                            onToggle = {
+                                collapsedSections = if (sectionCollapsed) {
+                                    collapsedSections - section.key
+                                } else {
+                                    collapsedSections + section.key
+                                }
+                            }
+                        )
+                    }
+                    if (!sectionCollapsed) {
+                        items(section.rows, key = { it.key }) { row ->
+                            val id = row.id ?: return@items
+                            ModeSessionRow(
+                                row = row,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                onClick = { onOpenChat(id) }
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 工作集：多個 Agent 會話共用一個工作區。 -->
+<resources>
+    <string name="workspace_set_label">工作集</string>
+    <string name="workspace_set_none">無工作集</string>
+    <string name="workspace_set_picker_title">選擇工作集</string>
+    <string name="workspace_set_new">新增工作集</string>
+    <string name="workspace_set_name_title">工作集命名</string>
+    <string name="workspace_set_name_hint">例如：同一個專案的會話</string>
+    <string name="workspace_set_description_title">說明（選填）</string>
+    <string name="workspace_set_description_hint">共同背景，會注入組內會話的提示詞</string>
+    <string name="workspace_set_edit_title">編輯工作集</string>
+    <string name="workspace_set_delete">刪除工作集</string>
+    <string name="workspace_set_delete_confirm">刪除後不再共用檔案，成員會話各自保留一份工作區副本。</string>
+    <string name="workspace_set_moved">已切換工作集</string>
+    <string name="workspace_set_empty">還沒有工作集</string>
+    <string name="workspace_set_session_count">%1$d 個會話</string>
+    <string name="workspace_set_list_mode">排列方式</string>
+    <string name="workspace_set_list_by_time">依時間</string>
+    <string name="workspace_set_list_by_set">依工作集</string>
+    <string name="workspace_set_group_other">未加入工作集</string>
+</resources>

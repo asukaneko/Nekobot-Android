@@ -28,7 +28,8 @@ data class SessionSummaryRow(
     @ColumnInfo(name = "session_mode") val sessionMode: String,
     @ColumnInfo(name = "inherit_character") val inheritCharacter: Boolean,
     @ColumnInfo(name = "companion_mode") val companionMode: Boolean,
-    @ColumnInfo(name = "list_title_override") val listTitleOverride: String?
+    @ColumnInfo(name = "list_title_override") val listTitleOverride: String?,
+    @ColumnInfo(name = "workspace_set_id") val workspaceSetId: String? = null
 ) {
     fun toSession(): Session = Session(
         id = id, name = name, type = "local", characterId = characterId,
@@ -42,7 +43,7 @@ data class SessionSummaryRow(
         createdAt = createdAt, updatedAt = updatedAt, lastMessage = lastMessage,
         messageCount = messageCount, isPublic = isPublic, sessionMode = sessionMode,
         inheritCharacter = inheritCharacter, companionMode = companionMode,
-        listTitleOverride = listTitleOverride
+        listTitleOverride = listTitleOverride, workspaceSetId = workspaceSetId
     )
 
     private companion object {
@@ -50,3 +51,9 @@ data class SessionSummaryRow(
         val idsType = object : TypeToken<List<String>>() {}.type
     }
 }
+
+/** 会话 → 工作集 的成员关系投影。 */
+data class WorkspaceSetMemberRow(
+    val id: String,
+    @ColumnInfo(name = "workspace_set_id") val workspaceSetId: String
+)

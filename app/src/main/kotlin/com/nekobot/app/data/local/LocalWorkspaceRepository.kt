@@ -53,12 +53,21 @@ internal class LocalWorkspaceRepository(
     suspend fun uploadSessionFile(sessionId: String, bytes: ByteArray, fileName: String): JsonElement =
         withContext(Dispatchers.IO) {
             val root = sessionRoot(sessionId) ?: return@withContext unavailable("工作区目录不可用")
-            writeFile(root, bytes, fileName)
+            writeFile(root, bytes, fileName).also { result ->
+                // 工作集里记住这个文件是本会话带来的，换工作集时只带走自己的文件
+                if (result.get("success")?.asBoolean == true) {
+                    WorkspaceSetProvenance.recordForRoot(root, sessionId, result.get("path")?.asString)
+                }
+            }
         }
 
     suspend fun deleteSessionFile(sessionId: String, path: String): JsonElement = withContext(Dispatchers.IO) {
         val root = sessionRoot(sessionId)?.canonicalFile ?: return@withContext unavailable("工作区目录不可用")
-        deleteFile(root, path)
+        deleteFile(root, path).also { result ->
+            if (result.get("success")?.asBoolean == true) {
+                WorkspaceSetProvenance.forgetForRoot(root, sessionId, path)
+            }
+        }
     }
 
     suspend fun downloadSessionFile(sessionId: String, path: String): File? = withContext(Dispatchers.IO) {
@@ -91,7 +100,11 @@ internal class LocalWorkspaceRepository(
         val targetRoot = sharedRoot()?.canonicalFile
         if (sourceRoot == null || targetRoot == null) return@withContext unavailable("目录不可用")
         move(sourceRoot, targetRoot, path).apply {
-            if (get("success")?.asBoolean == true) addProperty("session_id", sessionId)
+            if (get("success")?.asBoolean == true) {
+                addProperty("session_id", sessionId)
+                // 文件已离开会话工作区（工作集），归属记录一并清掉
+                WorkspaceSetProvenance.forgetForRoot(sourceRoot, sessionId, path)
+            }
         }
     }
 
@@ -99,7 +112,13 @@ internal class LocalWorkspaceRepository(
         withContext(Dispatchers.IO) {
             val root = sessionRoot(sessionId)?.canonicalFile
                 ?: return@withContext unavailable("工作区目录不可用")
-            move(root, root, path, targetPath)
+            move(root, root, path, targetPath).also { result ->
+                if (result.get("success")?.asBoolean == true) {
+                    val name = result.get("filename")?.asString.orEmpty()
+                    val movedTo = normalize(if (targetPath.isBlank()) name else "$targetPath/$name")
+                    WorkspaceSetProvenance.renameForRoot(root, sessionId, path, movedTo)
+                }
+            }
         }
 
     suspend fun moveSharedFile(path: String, targetPath: String): JsonElement = withContext(Dispatchers.IO) {
@@ -112,7 +131,12 @@ internal class LocalWorkspaceRepository(
         val targetRoot = sessionRoot(sessionId)?.canonicalFile
         if (sourceRoot == null || targetRoot == null) return@withContext unavailable("目录不可用")
         move(sourceRoot, targetRoot, path).apply {
-            if (get("success")?.asBoolean == true) addProperty("session_id", sessionId)
+            if (get("success")?.asBoolean == true) {
+                addProperty("session_id", sessionId)
+                // 文件进入会话工作区：若该会话在工作集里，记成它带来的文件
+                val name = get("filename")?.asString.orEmpty()
+                WorkspaceSetProvenance.recordForRoot(targetRoot, sessionId, name)
+            }
         }
     }
 
@@ -159,6 +183,14 @@ internal class LocalWorkspaceRepository(
             target.writeBytes(bytes)
         }.isSuccess
         if (!written) return@withContext unavailable("写入文件失败", "write_failed")
+        if (sessionId != null) {
+            // 插件写进会话工作区的文件同样算该会话带来的（工作集换绑时跟着走）
+            WorkspaceSetProvenance.recordForRoot(
+                root,
+                sessionId,
+                "$PLUGIN_DIR_NAME/$pluginId/$normalized"
+            )
+        }
         JsonObject().apply {
             addProperty("success", true)
             addProperty("scope", scope)

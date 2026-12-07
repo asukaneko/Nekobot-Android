@@ -69,12 +69,14 @@ import com.nekobot.app.data.local.LocalLogger
         CompanionRelationshipAssessmentEntity::class,
         CompanionRelationshipEventEntity::class,
         CompanionTransferJobEntity::class,
-        PortableImportCommitEntity::class
+        PortableImportCommitEntity::class,
+        LocalWorkspaceSetEntity::class
     ],
-    version = 65,
+    version = 67,
     exportSchema = true
 )
 abstract class NekobotDatabase : RoomDatabase() {
+    abstract fun workspaceSetDao(): WorkspaceSetDao
     abstract fun companionRelationshipDao(): CompanionRelationshipDao
     abstract fun companionTransferDao(): CompanionTransferDao
     abstract fun companionExamplesDao(): CompanionExamplesDao
@@ -1344,6 +1346,35 @@ abstract class NekobotDatabase : RoomDatabase() {
         }
 
         /**
+         * 66：Agent 会话工作集。
+         *
+         * - local_workspace_sets：工作集（名称 + 创建/更新时间）；
+         * - local_sessions.workspace_set_id：会话所属工作集，可空（旧数据即"无工作集"）。
+         */
+        val MIGRATION_65_66 = object : Migration(65, 66) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_sessions ADD COLUMN workspace_set_id TEXT DEFAULT NULL")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `local_workspace_sets` (" +
+                        "`id` TEXT NOT NULL, `name` TEXT NOT NULL, " +
+                        "`created_at` TEXT NOT NULL, `updated_at` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`id`))"
+                )
+            }
+        }
+
+        /**
+         * 67：工作集说明。
+         *
+         * 用户可选填写；非空时会注入工作集内会话的提示词栈，作为共用项目的背景。
+         */
+        val MIGRATION_66_67 = object : Migration(66, 67) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_workspace_sets ADD COLUMN description TEXT")
+            }
+        }
+
+        /**
          * Direct upgrades to memory v2 must not run the historical 60→61 pruning.
          * Keep that released migration for its original destination, but preserve all
          * records here and classify history only after the v2 columns have been added.
@@ -1369,7 +1400,7 @@ abstract class NekobotDatabase : RoomDatabase() {
             MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40, MIGRATION_40_41,
             MIGRATION_41_42, MIGRATION_42_43, MIGRATION_43_44, MIGRATION_44_45,
             MIGRATION_45_46, MIGRATION_46_47, MIGRATION_47_48, MIGRATION_48_49,
-            MIGRATION_49_50, MIGRATION_50_51, MIGRATION_51_52, MIGRATION_52_53, MIGRATION_53_54, MIGRATION_54_55, MIGRATION_55_56, MIGRATION_56_57, MIGRATION_57_58, MIGRATION_58_59, MIGRATION_59_60, MIGRATION_60_61, MIGRATION_61_62, MIGRATION_62_63, MIGRATION_63_64, MIGRATION_64_65, MIGRATION_60_64
+            MIGRATION_49_50, MIGRATION_50_51, MIGRATION_51_52, MIGRATION_52_53, MIGRATION_53_54, MIGRATION_54_55, MIGRATION_55_56, MIGRATION_56_57, MIGRATION_57_58, MIGRATION_58_59, MIGRATION_59_60, MIGRATION_60_61, MIGRATION_61_62, MIGRATION_62_63, MIGRATION_63_64, MIGRATION_64_65, MIGRATION_65_66, MIGRATION_66_67, MIGRATION_60_64
         )
 
         fun get(context: Context): NekobotDatabase =

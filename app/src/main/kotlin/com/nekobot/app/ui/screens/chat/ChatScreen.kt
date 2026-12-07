@@ -271,7 +271,10 @@ import com.nekobot.app.ui.components.GlassCard
 import com.nekobot.app.ui.components.MarkdownText
 import com.nekobot.app.ui.components.NekoDialog
 import com.nekobot.app.ui.components.ThirdPartyPluginConsentContent
+import com.nekobot.app.ui.components.WorkspaceSetPickerDialog
 import com.nekobot.app.ui.components.builtinToolParameterEntries
+import com.nekobot.app.ui.components.rememberWorkspaceSetController
+import com.nekobot.app.ui.components.workspaceSetNameOf
 import com.nekobot.app.ui.components.resolveAvatarUrl
 import com.nekobot.app.ui.components.toolDescResId
 import com.nekobot.app.ui.components.toolNameResId
@@ -643,6 +646,39 @@ fun ChatScreen(
     }
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    // 工作集：欢迎页可以把还没开始聊的 Agent 会话放进任意工作集（也可以再改回无工作集）
+    val worksetController = rememberWorkspaceSetController()
+    var showWorksetPicker by remember { mutableStateOf(false) }
+    val currentWorksetId = session?.workspaceSetId?.takeIf { it.isNotBlank() }
+    val currentWorksetName = workspaceSetNameOf(worksetController.sets, currentWorksetId)
+    if (showWorksetPicker) {
+        WorkspaceSetPickerDialog(
+            controller = worksetController,
+            selectedId = currentWorksetId,
+            allowNone = true,
+            onPick = { picked ->
+                showWorksetPicker = false
+                if (picked != currentWorksetId) {
+                    scope.launch {
+                        when (val result = ServiceContainer.unified.setSessionWorkspaceSet(sessionId, picked)) {
+                            is Resource.Success -> {
+                                worksetController.load()
+                                viewModel.refreshSession(reloadMessages = false)
+                                snackbarHostState.showSnackbar(context.getString(R.string.workspace_set_moved))
+                            }
+                            is Resource.Error -> Toast.makeText(
+                                context,
+                                result.message ?: context.getString(R.string.common_unknown_error),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            is Resource.Loading -> Unit
+                        }
+                    }
+                }
+            },
+            onDismiss = { showWorksetPicker = false }
+        )
+    }
     // 文件选择模式：null=未选择, "send"=发送文件(上传+插入引用), "upload"=仅上传到工作区
     var filePickMode by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
     var fileBusy by remember { mutableStateOf(false) }
@@ -1385,7 +1421,10 @@ fun ChatScreen(
                                 input = suggestion
                             }
                         },
-                        onRefresh = { viewModel.refreshAgentWelcomeSuggestions() }
+                        onRefresh = { viewModel.refreshAgentWelcomeSuggestions() },
+                        workspaceSetName = currentWorksetName,
+                        showWorkspaceSet = ServiceContainer.prefs.isLocalMode,
+                        onPickWorkspaceSet = { showWorksetPicker = true }
                     )
                 } else if (showTemporaryStart) {
                     TemporarySessionStartPage()

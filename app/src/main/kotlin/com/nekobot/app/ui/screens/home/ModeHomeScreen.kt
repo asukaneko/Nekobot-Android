@@ -34,6 +34,7 @@ fun ModeHomeScreen(
     val context = LocalContext.current
     val rows by viewModel.rows.collectAsStateWithLifecycle()
     val characters by viewModel.characters.collectAsStateWithLifecycle()
+    val workspaceSets by viewModel.workspaceSets.collectAsStateWithLifecycle()
     val creating by viewModel.creating.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
 
@@ -51,8 +52,10 @@ fun ModeHomeScreen(
             onChatCreated = onOpenNewChat,
             onOpenSessions = { onOpenSessions(HomeMode.AGENT) },
             onSwitchMode = onSwitchMode,
-            onCreateSession = { text, attachments, onReady ->
-                viewModel.createAgentSession(context, text, attachments, onReady)
+            workspaceSets = workspaceSets,
+            onWorkspaceSetsChanged = viewModel::refreshWorkspaceSets,
+            onCreateSession = { text, attachments, workspaceSetId, onReady ->
+                viewModel.createAgentSession(context, text, attachments, workspaceSetId, onReady)
             }
         )
 

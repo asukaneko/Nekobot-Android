@@ -132,7 +132,9 @@ data class Session(
     @SerializedName(value = "delay_reply_delay_seconds", alternate = ["delayReplyDelaySeconds"])
     val delayReplyDelaySeconds: Int? = null,
     /** 仅本地使用的明确重命名标题，与角色名及自动生成的会话名分开。 */
-    @SerializedName("list_title_override") val listTitleOverride: String? = null
+    @SerializedName("list_title_override") val listTitleOverride: String? = null,
+    /** 所属工作集 ID（仅本地模式）；为空表示没有工作集。 */
+    @SerializedName("workspace_set_id") val workspaceSetId: String? = null
 ) {
     val displayName: String get() = listTitleOverride?.takeIf { it.isNotBlank() }
         ?: name?.takeIf { it.isNotBlank() } ?: "未命名会话"
@@ -160,7 +162,9 @@ data class CreateSessionRequest(
     val tags: List<String>? = null,
     @SerializedName("group_config") val groupConfig: com.google.gson.JsonElement? = null,
     /** 仅供本地模式创建角色会话时选择六维状态来源，不发送给远程服务。 */
-    @Transient val relationshipStateSource: String = RELATIONSHIP_STATE_SOURCE_INHERIT
+    @Transient val relationshipStateSource: String = RELATIONSHIP_STATE_SOURCE_INHERIT,
+    /** 仅供本地模式：新会话直接加入的工作集；服务器模式不支持工作集。 */
+    @Transient val workspaceSetId: String? = null
 )
 
 const val RELATIONSHIP_STATE_SOURCE_INITIAL = "initial"

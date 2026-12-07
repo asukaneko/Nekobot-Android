@@ -158,6 +158,7 @@ import com.nekobot.app.ui.navigation.HomeModeRoutes
 import com.nekobot.app.ui.navigation.rememberBottomBarClearance
 import com.nekobot.app.ui.components.ErrorToast
 import com.nekobot.app.ui.components.NekoDialog
+import com.nekobot.app.ui.components.WorkspaceSetGroupHeader
 import com.nekobot.app.ui.adaptive.listItemSemantics
 import com.nekobot.app.ui.adaptive.rememberShouldUseTwoPane
 import com.nekobot.app.ui.screens.chat.ModernChatScreen
@@ -432,6 +433,7 @@ fun SessionsScreen(
     val quickChatViewModel: HomeQuickChatViewModel = viewModel()
     val quickChatState by quickChatViewModel.state.collectAsStateWithLifecycle()
     val sessionRows by viewModel.displayedSessionRows.collectAsStateWithLifecycle()
+    val workspaceSets by viewModel.workspaceSets.collectAsStateWithLifecycle()
     val matchingSessionCount by viewModel.matchingSessionCount.collectAsStateWithLifecycle()
     // banner 用未过滤的会话行（最新会话 / 固定的那一个）
     val homeRows by viewModel.homeBannerRows.collectAsStateWithLifecycle()
@@ -451,6 +453,9 @@ fun SessionsScreen(
     val dashboardLoading by viewModel.dashboardLoading.collectAsStateWithLifecycle()
 
     val filter by viewModel.filter.collectAsStateWithLifecycle()
+    // 排列方式：按时间 / 按工作集折叠（与会话与模式侧栏共用同一份偏好）
+    val groupByWorksetPref by ServiceContainer.prefs.agentSessionGroupByWorkspaceSetFlow.collectAsStateWithLifecycle()
+    var collapsedGroups by remember { mutableStateOf(emptySet<String>()) }
     val channelFilterValue by viewModel.channelFilterValue.collectAsStateWithLifecycle()
     val availableChannels by viewModel.availableChannels.collectAsStateWithLifecycle()
     val characterFilterId by viewModel.characterFilterId.collectAsStateWithLifecycle()
@@ -589,6 +594,8 @@ fun SessionsScreen(
     LaunchedEffect(Unit) {
         ServiceContainer.sessionChanged.collect {
             viewModel.loadSessions()
+            // 会话可能刚被移入工作集：分组标题的会话数要跟着变
+            viewModel.refreshWorkspaceSets()
         }
     }
 
@@ -898,6 +905,13 @@ fun SessionsScreen(
                 )
             } else {
             // 首屏头部：加载态 / 空态 / 列表态共用同一段内容，三种状态样式一致
+            // 工作集折叠只在「Agent 会话」筛选 + 本地模式下有意义
+            val worksetGroupingAvailable = filter == SessionFilter.AGENT_SESSIONS &&
+                ServiceContainer.prefs.isLocalMode
+            val groupByWorkset = worksetGroupingAvailable && groupByWorksetPref
+            val listEntries = remember(sessionRows, workspaceSets, groupByWorkset, collapsedGroups) {
+                buildSessionListEntries(sessionRows, workspaceSets, groupByWorkset, collapsedGroups)
+            }
             val homeHeader: @Composable () -> Unit = {
                 SessionHomeHeaderContent(
                     characters = characters,
@@ -930,7 +944,12 @@ fun SessionsScreen(
                     // 首页保留欢迎区；独立会话列表不展示 banner，直接从筛选开始
                     showWelcome = asHome,
                     // 卡片首页只留欢迎卡：筛选与分段控件交给会话列表形态与独立列表
-                    showListControls = !deckHome
+                    showListControls = !deckHome,
+                    showWorksetToggle = worksetGroupingAvailable,
+                    groupByWorkset = groupByWorksetPref,
+                    onGroupByWorksetChange = {
+                        ServiceContainer.prefs.agentSessionGroupByWorkspaceSet = it
+                    }
                 )
             }
             if (deckHome) {
@@ -1035,11 +1054,32 @@ fun SessionsScreen(
                                     }
                                 )
                             }
-                            else -> itemsIndexed(
-                                items = sessionRows,
-                                key = { _, row -> row.key },
-                                contentType = { _, _ -> "session-row" }
-                            ) { index, row ->
+                            else -> items(
+                                items = listEntries,
+                                key = { entry -> entry.key },
+                                contentType = { entry ->
+                                    if (entry is SessionListEntry.GroupHeader) "group-header" else "session-row"
+                                }
+                            ) { entry ->
+                                if (entry is SessionListEntry.GroupHeader) {
+                                    WorkspaceSetGroupHeader(
+                                        title = entry.title
+                                            ?: stringResource(R.string.workspace_set_group_other),
+                                        sessionCount = entry.sessionCount,
+                                        collapsed = entry.collapsed,
+                                        onToggle = {
+                                            collapsedGroups = if (entry.collapsed) {
+                                                collapsedGroups - entry.groupKey
+                                            } else {
+                                                collapsedGroups + entry.groupKey
+                                            }
+                                        },
+                                        modifier = Modifier.padding(top = 10.dp)
+                                    )
+                                    return@items
+                                }
+                                val sessionEntry = entry as SessionListEntry.Row
+                                val row = sessionEntry.row
                                 val rowId = row.id
                                 val rowSelected = rowId != null && rowId in selectedSessionIds
                                 val swipeActions = listOf(
@@ -1076,14 +1116,14 @@ fun SessionsScreen(
                                     rowKey = row.key,
                                     openKey = openSwipeRowKey,
                                     onOpenKeyChange = { openSwipeRowKey = it },
-                                    shape = sessionItemShape(index == 0, index == sessionRows.lastIndex),
+                                    shape = sessionItemShape(sessionEntry.first, sessionEntry.last),
                                     enabled = !selectionMode,
                                     actions = swipeActions
                                 ) {
                                     SessionItem(
                                         row = row,
-                                        first = index == 0,
-                                        last = index == sessionRows.lastIndex,
+                                        first = sessionEntry.first,
+                                        last = sessionEntry.last,
                                         attention = sessionAttentionStatus(
                                             row.id?.let { attentionBySession[it] }.orEmpty()
                                         ),

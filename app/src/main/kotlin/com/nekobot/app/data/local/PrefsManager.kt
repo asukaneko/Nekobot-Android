@@ -1181,6 +1181,23 @@ class PrefsManager(context: Context) {
         }
 
     /**
+     * Agent 会话列表的展示方式：false = 按时间列表，true = 按工作集折叠分组。
+     *
+     * 会话页与「会话与模式」侧栏共用同一份偏好，切换后两处保持一致。
+     */
+    private val _agentSessionGroupByWorkspaceSet =
+        MutableStateFlow(prefs.getBoolean(KEY_AGENT_GROUP_BY_WORKSPACE_SET, false))
+    val agentSessionGroupByWorkspaceSetFlow: StateFlow<Boolean> =
+        _agentSessionGroupByWorkspaceSet.asStateFlow()
+
+    var agentSessionGroupByWorkspaceSet: Boolean
+        get() = _agentSessionGroupByWorkspaceSet.value
+        set(value) {
+            _agentSessionGroupByWorkspaceSet.value = value
+            prefs.edit().putBoolean(KEY_AGENT_GROUP_BY_WORKSPACE_SET, value).apply()
+        }
+
+    /**
      * 场景卡角色来源：
      * - AUTO：跟随最近一段会话的角色；
      * - CHARACTER：固定为 [homeWelcomeCharacterId] 指定的角色；
@@ -1860,6 +1877,7 @@ class PrefsManager(context: Context) {
         private const val KEY_OPEN_LATEST_SESSION_ON_LAUNCH = "open_latest_session_on_launch"
         private const val KEY_HOME_STYLE = "home_style"
         private const val KEY_HOME_STYLE_CHOSEN = "home_style_chosen"
+        private const val KEY_AGENT_GROUP_BY_WORKSPACE_SET = "agent_group_by_workspace_set"
         private const val KEY_MESSAGE_IMAGE_PROMPT_OPTIMIZE = "message_image_prompt_optimize_enabled"
         private const val KEY_SMART_ROUTING_ENABLED = "smart_routing_enabled"
         private const val KEY_REASONING_EFFORT_LEGACY = "reasoning_effort"

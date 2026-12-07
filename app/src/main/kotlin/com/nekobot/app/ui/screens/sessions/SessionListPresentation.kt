@@ -49,7 +49,9 @@ data class SessionListRow(
     /** 临时会话：仅当前进程保留，关闭后清除。 */
     val isTemporary: Boolean = false,
     /** 单角色会话头像兜底地址（列表无立绘时使用）。 */
-    val avatarFallbackUrl: String? = null
+    val avatarFallbackUrl: String? = null,
+    /** 所属工作集（仅本地 Agent 会话）；null 表示没有工作集。 */
+    val workspaceSetId: String? = null
 ) {
     /**
      * 列表标题：普通角色会话用会话名，同一角色的多段剧情才能靠标题区分；
@@ -294,7 +296,8 @@ fun buildSessionListRows(
             characterId = session.characterId?.takeIf {
                 it.isNotBlank() && (modeLabel == SessionModeLabel.CHARACTER || modeLabel == SessionModeLabel.COMPANION)
             },
-            isTemporary = com.nekobot.app.data.local.TemporarySession.isTemporary(sessionId)
+            isTemporary = com.nekobot.app.data.local.TemporarySession.isTemporary(sessionId),
+            workspaceSetId = session.workspaceSetId?.takeIf { it.isNotBlank() }
         )
     }
 }

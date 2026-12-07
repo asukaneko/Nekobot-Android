@@ -17,7 +17,7 @@ class SessionSummaryQueryTest {
                 archived INTEGER DEFAULT 0, created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '',
                 last_message TEXT, message_count INTEGER DEFAULT 0, is_public INTEGER DEFAULT 0,
                 session_mode TEXT DEFAULT 'character', inherit_character INTEGER DEFAULT 0,
-                companion_mode INTEGER DEFAULT 0, list_title_override TEXT
+                companion_mode INTEGER DEFAULT 0, list_title_override TEXT, workspace_set_id TEXT
             )
         """.trimIndent()) }
     }

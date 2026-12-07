@@ -51,6 +51,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.nekobot.app.R
+import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.local.ai.SANDBOX_SHARED_MOUNT
 import com.nekobot.app.data.local.ai.SANDBOX_WORKSPACE_MOUNT
 import com.nekobot.app.data.local.ai.terminal.LocalTerminalSession
@@ -67,7 +68,11 @@ import com.nekobot.app.ui.components.NekoPrimaryAction
 import com.nekobot.app.ui.components.NekoSheet
 import com.nekobot.app.ui.components.NekoSheetHeader
 import com.nekobot.app.ui.components.NekoSheetNote
+import com.nekobot.app.ui.components.WorkspaceSetEntryRow
+import com.nekobot.app.ui.components.WorkspaceSetPickerDialog
 import com.nekobot.app.ui.components.nekoRowTitleStyle
+import com.nekobot.app.ui.components.rememberWorkspaceSetController
+import com.nekobot.app.ui.components.workspaceSetNameOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
@@ -835,6 +840,19 @@ fun WorkspaceScreen(
     var terminalDir by remember { mutableStateOf("") }
     val snackbarHost = remember { SnackbarHostState() }
 
+    // 工作集：本会话当前所属的工作集（本地 Agent 会话才能移入），可在这里把已有会话合并进工作集
+    val worksetController = rememberWorkspaceSetController()
+    var sessionWorksetId by remember(sessionId) { mutableStateOf<String?>(null) }
+    var worksetEligible by remember(sessionId) { mutableStateOf(false) }
+    var showWorksetPicker by remember { mutableStateOf(false) }
+    LaunchedEffect(sessionId) {
+        val session = (ServiceContainer.unified.getSession(sessionId) as? Resource.Success)?.data
+        sessionWorksetId = session?.workspaceSetId?.takeIf { it.isNotBlank() }
+        // 只有普通 Agent 会话支持工作集（单角色会话自带记忆与工作区语义，不参与共享）
+        worksetEligible = session?.sessionMode.equals("agent", ignoreCase = true) &&
+            session?.companionMode != true
+    }
+
     // 全局搜索定位：列表滚动状态 + 命中行高亮
     val listState = rememberLazyListState()
     var highlightPath by remember(sessionId, focusPath) { mutableStateOf<String?>(null) }
@@ -1229,6 +1247,15 @@ fun WorkspaceScreen(
                 )
             }
 
+            // 工作集：会话的工作区与工作集共享；已绑定时可以换到别的工作集或移出（仅本地 Agent 会话）
+            if (!isSharedTab && worksetEligible && ServiceContainer.prefs.isLocalMode) {
+                WorkspaceSetEntryRow(
+                    currentName = workspaceSetNameOf(worksetController.sets, sessionWorksetId),
+                    onClick = { showWorksetPicker = true },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+
             Box(modifier = Modifier.fillMaxSize()) {
                 when {
                     displayFiles.isEmpty() && loading -> {
@@ -1294,6 +1321,37 @@ fun WorkspaceScreen(
                 }
             }
         }
+    }
+
+    // 工作集选择：把本会话放进某个工作集（或移出），会话工作区文件随之合并 / 复制回来
+    if (showWorksetPicker) {
+        WorkspaceSetPickerDialog(
+            controller = worksetController,
+            selectedId = sessionWorksetId,
+            allowNone = true,
+            onPick = { picked ->
+                showWorksetPicker = false
+                if (picked != sessionWorksetId) {
+                    scope.launch {
+                        when (val result = ServiceContainer.unified.setSessionWorkspaceSet(sessionId, picked)) {
+                            is Resource.Success -> {
+                                sessionWorksetId = picked
+                                worksetController.load()
+                                // 工作区根目录可能换成了工作集目录，重新列一遍文件
+                                viewModel.openDirectory("")
+                                snackbarHost.showSnackbar(context.getString(R.string.workspace_set_moved))
+                            }
+                            is Resource.Error -> snackbarHost.showSnackbar(
+                                result.message ?: context.getString(R.string.common_unknown_error)
+                            )
+                            is Resource.Loading -> Unit
+                        }
+                    }
+                }
+            },
+            onDismiss = { showWorksetPicker = false },
+            onDataChanged = { worksetController.load() }
+        )
     }
 
     // 删除确认：单项显示文件名，多选显示数量

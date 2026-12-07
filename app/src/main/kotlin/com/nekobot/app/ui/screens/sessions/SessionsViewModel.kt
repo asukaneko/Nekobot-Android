@@ -88,6 +88,9 @@ class SessionsViewModel : BaseViewModel() {
     private val _dashboardLoading = MutableStateFlow(false)
     private var dataSourceVersion = 0L
     private val _characters = MutableStateFlow<List<CharacterPreset>>(emptyList())
+    /** 工作集列表：会话页在 Agent 筛选下按工作集折叠展示时用。 */
+    private val _workspaceSets = MutableStateFlow<List<com.nekobot.app.data.model.WorkspaceSet>>(emptyList())
+    val workspaceSets: StateFlow<List<com.nekobot.app.data.model.WorkspaceSet>> = _workspaceSets.asStateFlow()
     private val _sessionCreationState = MutableStateFlow(SessionCreationUiState())
     private val _webDavStatus = MutableStateFlow<DashboardWebDavStatus?>(null)
     private val _localLogPreview = MutableStateFlow<List<DashboardLogEntry>>(emptyList())
@@ -375,6 +378,14 @@ class SessionsViewModel : BaseViewModel() {
         loadSessions(version)
         loadCharacters(version)
         loadSessionCreationCharacters(version)
+        refreshWorkspaceSets()
+    }
+
+    /** 刷新工作集列表（工作集增删改后调用）。 */
+    fun refreshWorkspaceSets() {
+        viewModelScope.launch {
+            _workspaceSets.value = runCatching { unified.listWorkspaceSets() }.getOrDefault(emptyList())
+        }
     }
 
     /** 下拉刷新独立管理进度，保留列表并等待全部请求完成，避免重复触发。 */

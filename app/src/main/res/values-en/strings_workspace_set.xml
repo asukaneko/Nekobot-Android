@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Worksets: several Agent sessions sharing one workspace. -->
+<resources>
+    <string name="workspace_set_label">Workset</string>
+    <string name="workspace_set_none">No workset</string>
+    <string name="workspace_set_picker_title">Choose a workset</string>
+    <string name="workspace_set_new">New workset</string>
+    <string name="workspace_set_name_title">Name</string>
+    <string name="workspace_set_name_hint">e.g. sessions of one project</string>
+    <string name="workspace_set_description_title">Note (optional)</string>
+    <string name="workspace_set_description_hint">Shared background, injected into member sessions</string>
+    <string name="workspace_set_edit_title">Edit workset</string>
+    <string name="workspace_set_delete">Delete workset</string>
+    <string name="workspace_set_delete_confirm">Files stop being shared; each member session keeps its own copy of the workspace.</string>
+    <string name="workspace_set_moved">Workset switched</string>
+    <string name="workspace_set_empty">No worksets yet</string>
+    <string name="workspace_set_session_count">%1$d sessions</string>
+    <string name="workspace_set_list_mode">Layout</string>
+    <string name="workspace_set_list_by_time">By time</string>
+    <string name="workspace_set_list_by_set">By workset</string>
+    <string name="workspace_set_group_other">Not in a workset</string>
+</resources>

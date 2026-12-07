@@ -1782,6 +1782,78 @@ class UnifiedRepository(
         }
     }
 
+    // ==================== 工作集（多会话共享工作区，仅本地模式） ====================
+
+    /** 列出工作集；服务器模式没有对应端点，返回空列表。 */
+    suspend fun listWorkspaceSets(): List<com.nekobot.app.data.model.WorkspaceSet> =
+        if (isLocal) local.listWorkspaceSets() else emptyList()
+
+    /** 新建工作集（先命名，说明可选）。名称非法时返回错误提示。 */
+    suspend fun createWorkspaceSet(
+        name: String,
+        description: String? = null
+    ): Resource<com.nekobot.app.data.model.WorkspaceSet> =
+        if (isLocal) {
+            runCatching { local.createWorkspaceSet(name, description) }
+                .fold(
+                    onSuccess = { Resource.Success(it) },
+                    onFailure = { Resource.Error(it.message ?: "创建工作集失败") }
+                )
+        } else {
+            Resource.Error("服务器模式暂不支持工作集")
+        }
+
+    /** 更新工作集名称与说明。 */
+    suspend fun updateWorkspaceSet(
+        id: String,
+        name: String,
+        description: String? = null
+    ): Resource<Unit> =
+        if (isLocal) {
+            runCatching { local.updateWorkspaceSet(id, name, description) }
+                .fold(
+                    onSuccess = { ok ->
+                        if (ok) Resource.Success(Unit) else Resource.Error("工作集不存在")
+                    },
+                    onFailure = { Resource.Error(it.message ?: "更新工作集失败") }
+                )
+        } else {
+            Resource.Error("服务器模式暂不支持工作集")
+        }
+
+    /** 删除工作集：成员会话各自保留一份工作区副本。 */
+    suspend fun deleteWorkspaceSet(id: String): Resource<Unit> =
+        if (isLocal) {
+            runCatching { local.deleteWorkspaceSet(id) }
+                .fold(
+                    onSuccess = { ok ->
+                        if (ok) Resource.Success(Unit) else Resource.Error("工作集不存在")
+                    },
+                    onFailure = { Resource.Error(it.message ?: "删除工作集失败") }
+                )
+        } else {
+            Resource.Error("服务器模式暂不支持工作集")
+        }
+
+    /**
+     * 把会话放到指定工作集（null = 无工作集）。
+     *
+     * 会话自己的文件会合并进目标工作集；离开旧工作集时把共享文件复制一份到会话自己的目录。
+     */
+    suspend fun setSessionWorkspaceSet(sessionId: String, workspaceSetId: String?): Resource<Unit> =
+        if (isLocal) {
+            runCatching { local.setSessionWorkspaceSet(sessionId, workspaceSetId) }
+                .fold(
+                    onSuccess = {
+                        ServiceContainer.notifySessionChanged(sessionId)
+                        Resource.Success(Unit)
+                    },
+                    onFailure = { Resource.Error(it.message ?: "切换工作集失败") }
+                )
+        } else {
+            Resource.Error("服务器模式暂不支持工作集")
+        }
+
     // ==================== Gateway 诊断（仅服务器模式） ====================
 
     suspend fun gatewayHealth(): Resource<JsonElement> =

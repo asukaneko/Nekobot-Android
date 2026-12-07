@@ -76,7 +76,7 @@ internal fun buildSessionSummaryQuery(
     }
     val sql = buildString {
         val preview = if (fullPreview) "last_message" else "substr(last_message, 1, 512) AS last_message"
-        append(if (countOnly) "SELECT COUNT(*) FROM local_sessions WHERE " else "SELECT id, name, character_id, character_ids, character_name, character_avatar, sender_name, sender_avatar, portrait, tags, favorite, pinned, archived, created_at, updated_at, $preview, message_count, is_public, session_mode, inherit_character, companion_mode, list_title_override FROM local_sessions WHERE ")
+        append(if (countOnly) "SELECT COUNT(*) FROM local_sessions WHERE " else "SELECT id, name, character_id, character_ids, character_name, character_avatar, sender_name, sender_avatar, portrait, tags, favorite, pinned, archived, created_at, updated_at, $preview, message_count, is_public, session_mode, inherit_character, companion_mode, list_title_override, workspace_set_id FROM local_sessions WHERE ")
         append(conditions.joinToString(" AND ") { "($it)" })
         if (!countOnly) append(" ORDER BY archived ASC, pinned DESC, updated_at DESC, id ASC")
         if (query != null && !countOnly) {

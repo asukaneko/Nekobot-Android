@@ -101,7 +101,9 @@ data class LocalSessionEntity(
     /** 延迟回复等待秒数。 */
     @ColumnInfo(name = "delay_reply_delay_seconds", defaultValue = "2") val delayReplyDelaySeconds: Int = 2,
     /** 用户明确重命名后的本会话展示标题；不改变绑定角色的身份。 */
-    @ColumnInfo(name = "list_title_override", defaultValue = "NULL") val listTitleOverride: String? = null
+    @ColumnInfo(name = "list_title_override", defaultValue = "NULL") val listTitleOverride: String? = null,
+    /** 所属工作集 ID；为空表示没有工作集（使用自己的独立工作区）。 */
+    @ColumnInfo(name = "workspace_set_id") val workspaceSetId: String? = null
 )
 
 /**
@@ -1148,4 +1150,21 @@ data class RoutingDecisionLogEntity(
     @ColumnInfo(name = "quality_score") val qualityScore: Int = 0,
     @ColumnInfo(name = "is_ab_test") val isAbTest: Boolean = false,
     @ColumnInfo(name = "ab_test_group") val abTestGroup: String? = null
+)
+
+/**
+ * 工作集：多个 Agent 会话共用同一个工作区目录。
+ *
+ * 成员关系记在 [LocalSessionEntity.workspaceSetId]；共享目录在磁盘上是
+ * `filesDir/worksets/<id>/`，成员标记在 `filesDir/worksets/.members/<会话 id>`，
+ * 因此 [com.nekobot.app.data.local.LocalWorkspaceStorage] 能同步解析出正确目录。
+ */
+@Entity(tableName = "local_workspace_sets")
+data class LocalWorkspaceSetEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    /** 用户可选的工作集说明；非空时注入工作集内会话的提示词栈。 */
+    val description: String? = null,
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: String
 )

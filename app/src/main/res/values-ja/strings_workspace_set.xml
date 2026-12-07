@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ワークセット：複数の Agent セッションが 1 つのワークスペースを共有します。 -->
+<resources>
+    <string name="workspace_set_label">ワークセット</string>
+    <string name="workspace_set_none">ワークセットなし</string>
+    <string name="workspace_set_picker_title">ワークセットを選択</string>
+    <string name="workspace_set_new">ワークセットを作成</string>
+    <string name="workspace_set_name_title">名前</string>
+    <string name="workspace_set_name_hint">例：同じプロジェクトのセッション</string>
+    <string name="workspace_set_description_title">説明（任意）</string>
+    <string name="workspace_set_description_hint">共通の背景としてメンバーのプロンプトに注入されます</string>
+    <string name="workspace_set_edit_title">ワークセットを編集</string>
+    <string name="workspace_set_delete">ワークセットを削除</string>
+    <string name="workspace_set_delete_confirm">削除すると共有は解除され、各セッションはワークスペースの複製を保持します。</string>
+    <string name="workspace_set_moved">ワークセットを切り替えました</string>
+    <string name="workspace_set_empty">ワークセットはまだありません</string>
+    <string name="workspace_set_session_count">%1$d 件のセッション</string>
+    <string name="workspace_set_list_mode">並び順</string>
+    <string name="workspace_set_list_by_time">時系列</string>
+    <string name="workspace_set_list_by_set">ワークセット別</string>
+    <string name="workspace_set_group_other">ワークセット未参加</string>
+</resources>

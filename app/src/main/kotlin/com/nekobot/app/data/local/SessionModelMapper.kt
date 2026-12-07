@@ -63,5 +63,6 @@ internal fun LocalSessionEntity.toSession(): Session = Session(
     longConversationEnabled = longConversationEnabled,
     companionMode = companionMode,
     delayReplyEnabled = delayReplyEnabled,
-    delayReplyDelaySeconds = delayReplyDelaySeconds
+    delayReplyDelaySeconds = delayReplyDelaySeconds,
+    workspaceSetId = workspaceSetId
 )

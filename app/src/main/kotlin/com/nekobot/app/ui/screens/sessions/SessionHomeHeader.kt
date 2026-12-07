@@ -76,6 +76,7 @@ import com.nekobot.app.ui.components.NekoSegmentedControl
 import com.nekobot.app.ui.components.NekoSheet
 import com.nekobot.app.ui.components.NekoSheetHeader
 import com.nekobot.app.ui.components.NekoSheetNote
+import com.nekobot.app.ui.components.WorkspaceSetListModeToggle
 import com.nekobot.app.ui.components.FramedPortraitImage
 import com.nekobot.app.ui.components.PortraitFramingDialog
 import com.nekobot.app.ui.components.rememberPortraitFraming
@@ -115,7 +116,12 @@ fun SessionHomeHeaderContent(
     /** false = 不展示欢迎区（独立会话列表页）。 */
     showWelcome: Boolean = true,
     /** false = 首页导航形态：只保留欢迎卡，不要筛选胶囊与分段控件。 */
-    showListControls: Boolean = true
+    showListControls: Boolean = true,
+    /** 是否显示「按时间 / 按工作集」切换（Agent 会话筛选下才显示）。 */
+    showWorksetToggle: Boolean = false,
+    /** 当前是否为按工作集折叠展示。 */
+    groupByWorkset: Boolean = false,
+    onGroupByWorksetChange: (Boolean) -> Unit = {}
 ) {
     val prefs = ServiceContainer.prefs
     // prefs 不是可观察状态：这里另存一份局部状态，选择后 banner 立刻刷新
@@ -450,6 +456,25 @@ fun SessionHomeHeaderContent(
             selectedIndex = sessionSegmentFilters.indexOf(filter),
             onSelect = { index -> onSelectFilter(sessionSegmentFilters[index]) }
         )
+        // Agent 会话支持工作集：这里切换"按时间列表"还是"按工作集折叠"
+        if (showWorksetToggle && ServiceContainer.prefs.isLocalMode) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.workspace_set_list_mode),
+                    style = nekoCaptionStyle(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                WorkspaceSetListModeToggle(
+                    groupBySet = groupByWorkset,
+                    onToggle = onGroupByWorksetChange
+                )
+            }
+        }
         Spacer(Modifier.size(12.dp))
         }
     }

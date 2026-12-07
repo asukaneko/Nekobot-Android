@@ -1819,7 +1819,14 @@ internal class LocalAgentToolExecutor(
     /** 记录一次成功变更的相对路径（去重保序）。 */
     private fun recordChangedPath(relativePath: String) {
         if (relativePath.isNotBlank() && relativePath != ".") {
-            changedPaths.add(relativePath.removePrefix("/workspace/"))
+            val normalized = relativePath.removePrefix("/workspace/")
+            changedPaths.add(normalized)
+            // 工作集里记下这些文件归属本会话：换工作集时只带走自己的文件
+            com.nekobot.app.data.local.WorkspaceSetProvenance.recordForRoot(
+                workspace,
+                sessionId,
+                normalized
+            )
         }
     }
 
