@@ -59,6 +59,7 @@
     <string name="home_agent_send">發送</string>
     <string name="home_agent_attach">新增附件</string>
     <string name="home_agent_drawer_title">會話與模式</string>
+    <string name="home_agent_drawer_new">新建 Agent 會話</string>
     <string name="home_agent_drawer_home">返回主頁</string>
     <string name="home_agent_drawer_modes">切換模式</string>
     <string name="home_agent_drawer_sessions">Agent 會話</string>

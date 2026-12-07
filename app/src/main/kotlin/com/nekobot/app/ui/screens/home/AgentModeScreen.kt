@@ -140,24 +140,26 @@ internal fun AgentModeScreen(
     val busy = creating || fileBusy
     val canSend = (input.isNotBlank() || draftAttachments.isNotEmpty()) && !busy
 
-    val submit: () -> Unit = {
-        val text = input.trim()
-        if (canSend) {
-            onCreateSession(text, draftAttachments) { sessionId, failedAttachments ->
-                if (failedAttachments > 0) {
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.chat_attachments_failed, failedAttachments),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                // 暂存副本已上传到新会话工作区，这里清掉，避免留下孤儿文件
-                PendingAttachmentStore.discard(context, PendingAttachmentStore.DRAFT_STAGING_KEY)
-                input = ""
-                draftAttachments = emptyList()
-                onChatCreated(sessionId)
+    // 真正落库建会话：草稿（可带附件）作为新会话的第一句话。
+    // 抽屉里的「新建 Agent 会话」也走这里：草稿为空时就是直接开一段空白会话。
+    val startSession: () -> Unit = {
+        onCreateSession(input.trim(), draftAttachments) { sessionId, failedAttachments ->
+            if (failedAttachments > 0) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.chat_attachments_failed, failedAttachments),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
+            // 暂存副本已上传到新会话工作区，这里清掉，避免留下孤儿文件
+            PendingAttachmentStore.discard(context, PendingAttachmentStore.DRAFT_STAGING_KEY)
+            input = ""
+            draftAttachments = emptyList()
+            onChatCreated(sessionId)
         }
+    }
+    val submit: () -> Unit = {
+        if (canSend) startSession()
     }
 
     // 上次没发出去就退出页面时残留的草稿暂存，在进入页面时清掉
@@ -236,7 +238,14 @@ internal fun AgentModeScreen(
             ) {
                 AgentDrawerContent(
                     sessions = sessions,
+                    creating = creating,
+                    busy = busy,
                     onClose = { scope.launch { drawerState.close() } },
+                    onNewSession = {
+                        // 先收起抽屉再建会话：成功后这一页会被退掉，直接进聊天
+                        scope.launch { drawerState.close() }
+                        startSession()
+                    },
                     onHome = onHome,
                     onOpenSessions = onOpenSessions,
                     onSwitchMode = onSwitchMode,
@@ -658,11 +667,16 @@ private fun AgentDraftAttachments(
     }
 }
 
-/** 左侧抽屉：返回主页 + 快速切模式 + 会话列表。 */
+/** 左侧抽屉：新建会话 + 返回主页 + 快速切模式 + 会话列表。 */
 @Composable
 private fun AgentDrawerContent(
     sessions: List<SessionListRow>,
+    /** 会话创建中：新建按钮转圈并禁用。 */
+    creating: Boolean,
+    /** 任一进行中（附件处理/会话创建）：按钮不可点。 */
+    busy: Boolean,
     onClose: () -> Unit,
+    onNewSession: () -> Unit,
     onHome: () -> Unit,
     onOpenSessions: () -> Unit,
     onSwitchMode: (HomeMode) -> Unit,
@@ -696,6 +710,47 @@ private fun AgentDrawerContent(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 onClick = onClose
             )
+        }
+        // 新建 Agent 会话：不等输入，直接开一段新会话（草稿有内容会一并带过去）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 4.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .clickable(enabled = !busy, onClick = onNewSession)
+                .heightIn(min = 44.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.home_agent_drawer_new),
+                style = nekoRowTitleStyle(),
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (creating) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
         // 返回主页
         Row(

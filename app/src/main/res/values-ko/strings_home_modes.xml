@@ -59,6 +59,7 @@
     <string name="home_agent_send">보내기</string>
     <string name="home_agent_attach">첨부 추가</string>
     <string name="home_agent_drawer_title">세션과 모드</string>
+    <string name="home_agent_drawer_new">새 Agent 세션</string>
     <string name="home_agent_drawer_home">홈으로</string>
     <string name="home_agent_drawer_modes">모드 전환</string>
     <string name="home_agent_drawer_sessions">Agent 세션</string>

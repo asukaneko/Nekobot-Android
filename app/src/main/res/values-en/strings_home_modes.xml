@@ -59,6 +59,7 @@
     <string name="home_agent_send">Send</string>
     <string name="home_agent_attach">Add attachment</string>
     <string name="home_agent_drawer_title">Sessions and modes</string>
+    <string name="home_agent_drawer_new">New Agent session</string>
     <string name="home_agent_drawer_home">Back to home</string>
     <string name="home_agent_drawer_modes">Switch mode</string>
     <string name="home_agent_drawer_sessions">Agent sessions</string>
