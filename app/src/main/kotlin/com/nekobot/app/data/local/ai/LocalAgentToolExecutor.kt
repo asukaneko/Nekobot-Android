@@ -1541,9 +1541,10 @@ internal class LocalAgentToolExecutor(
     private fun writeWorkspaceFile(args: Map<String, Any>): Map<String, Any> {
         val target = resolveWorkspacePath(args.workspacePath())
             ?: return failure("路径为空或超出会话工作区")
+        val created = !target.exists()
         target.parentFile?.mkdirs()
         target.writeText(args.string("content"), Charsets.UTF_8)
-        recordChangedPath(relativeWorkspacePath(target))
+        recordChangedPath(relativeWorkspacePath(target), created = created)
         return success(
             "path" to relativeWorkspacePath(target),
             "absolute_path" to target.canonicalPath,
@@ -1591,6 +1592,7 @@ internal class LocalAgentToolExecutor(
         val target = resolveWorkspacePath(args.workspacePath())
             ?: return failure("路径为空或超出 /workspace")
         if (!args.containsKey("content")) return failure("file_write 缺少 content")
+        val created = !target.exists()
         target.parentFile?.mkdirs()
         val content = args.string("content")
         if (args.boolean("append")) {
@@ -1598,7 +1600,7 @@ internal class LocalAgentToolExecutor(
         } else {
             target.writeText(content, Charsets.UTF_8)
         }
-        recordChangedPath(relativeWorkspacePath(target))
+        recordChangedPath(relativeWorkspacePath(target), created = created)
         return success(
             "path" to "/workspace/${relativeWorkspacePath(target)}",
             "absolute_path" to target.canonicalPath,
@@ -1715,6 +1717,7 @@ internal class LocalAgentToolExecutor(
         val absolutePath = target.canonicalPath
         return if (target.delete()) {
             recordChangedPath(relativePath)
+            com.nekobot.app.data.local.WorkspaceSetProvenance.forgetForRoot(workspace, relativePath)
             success("path" to relativePath, "absolute_path" to absolutePath)
         }
         else failure("删除失败")
@@ -1771,8 +1774,9 @@ internal class LocalAgentToolExecutor(
             return failure("输出文件必须使用 .txt 扩展名")
         }
 
+        val created = !output.exists()
         val result = EpubTextExtractor.extract(source, output)
-        recordChangedPath(relativeWorkspacePath(output))
+        recordChangedPath(relativeWorkspacePath(output), created = created)
         return success(
             "source_path" to relativeWorkspacePath(source),
             "source_absolute_path" to source.canonicalPath,
@@ -1817,11 +1821,12 @@ internal class LocalAgentToolExecutor(
     private fun relativeWorkspacePath(file: File): String = workspacePaths.relative(file)
 
     /** 记录一次成功变更的相对路径（去重保序）。 */
-    private fun recordChangedPath(relativePath: String) {
+    private fun recordChangedPath(relativePath: String, created: Boolean = false) {
         if (relativePath.isNotBlank() && relativePath != ".") {
             val normalized = relativePath.removePrefix("/workspace/")
             changedPaths.add(normalized)
-            // 工作集里记下这些文件归属本会话：换工作集时只带走自己的文件
+            if (!created) return
+            // 只登记新文件。修改共享文件不转移归属。
             com.nekobot.app.data.local.WorkspaceSetProvenance.recordForRoot(
                 workspace,
                 sessionId,
@@ -1873,6 +1878,9 @@ internal class LocalAgentToolExecutor(
             val next = after[rel]
             if (prev == next) continue // 均不存在或完全一致
             recordChangedPath(rel)
+            if (next == null && !rel.startsWith("shared://")) {
+                com.nekobot.app.data.local.WorkspaceSetProvenance.forgetForRoot(workspace, rel)
+            }
         }
     }
 

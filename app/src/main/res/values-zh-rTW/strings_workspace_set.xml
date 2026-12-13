@@ -19,4 +19,6 @@
     <string name="workspace_set_list_by_time">依時間</string>
     <string name="workspace_set_list_by_set">依工作集</string>
     <string name="workspace_set_group_other">未加入工作集</string>
+    <string name="portability_detail_worksets">工作集檔案</string>
+    <string name="portability_detail_workset_provenance">工作集檔案歸屬</string>
 </resources>

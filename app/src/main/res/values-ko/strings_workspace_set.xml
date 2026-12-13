@@ -19,4 +19,6 @@
     <string name="workspace_set_list_by_time">시간순</string>
     <string name="workspace_set_list_by_set">세트별</string>
     <string name="workspace_set_group_other">세트 없음</string>
+    <string name="portability_detail_worksets">작업 세트 파일</string>
+    <string name="portability_detail_workset_provenance">작업 세트 파일 소유 정보</string>
 </resources>

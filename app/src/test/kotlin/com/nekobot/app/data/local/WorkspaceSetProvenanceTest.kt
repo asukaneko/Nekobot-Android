@@ -12,6 +12,23 @@ import java.nio.file.Files
 class WorkspaceSetProvenanceTest {
 
     @Test
+    fun aSecondSessionCannotClaimAnotherSessionsFile() {
+        val files = Files.createTempDirectory("workset-owner").toFile()
+        try {
+            val index = WorkspaceSetProvenance
+            index.record(files, "demo-set", "demo-a", listOf("draft.txt"))
+            index.record(files, "demo-set", "demo-b", listOf("draft.txt"))
+            index.rename(files, "demo-set", "draft.txt", "final.txt")
+            assertTrue(index.ownedPaths(files, "demo-set", "demo-b").isEmpty())
+            assertEquals(listOf("final.txt"), index.ownedPaths(files, "demo-set", "demo-a"))
+            index.forget(files, "demo-set", "final.txt")
+            assertTrue(index.ownedPaths(files, "demo-set", "demo-a").isEmpty())
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun recordsAndTakesOwnedPaths() {
         val filesDir = Files.createTempDirectory("nekobot-provenance").toFile()
         try {
@@ -38,7 +55,7 @@ class WorkspaceSetProvenanceTest {
                 listOf("docs/a.md", "docs/b.md", "keep.txt")
             )
 
-            WorkspaceSetProvenance.rename(filesDir, "set-a", "session-1", "docs", "notes")
+            WorkspaceSetProvenance.rename(filesDir, "set-a", "docs", "notes")
 
             assertEquals(
                 listOf("keep.txt", "notes/a.md", "notes/b.md"),

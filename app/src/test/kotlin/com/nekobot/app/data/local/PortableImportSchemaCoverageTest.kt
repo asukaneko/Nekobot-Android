@@ -12,13 +12,16 @@ import java.sql.DriverManager
 /** SQL/storage coverage of the actual public Room schema; not a substitute for Android UI checks. */
 class PortableImportSchemaCoverageTest {
     @Test fun allPortableTablesRoundTripWithoutRecreatingRecords() {
-        val schemaRelative = "schemas/com.nekobot.app.data.local.db.NekobotDatabase/65.json"
-        val schemaFile = listOf(File(schemaRelative), File("app/$schemaRelative"),
-            File(System.getProperty("nekobot.import.repo", "."), "app/$schemaRelative")).first { it.isFile }
+        val schemaRelative = "schemas/com.nekobot.app.data.local.db.NekobotDatabase"
+        val schemaDir = listOf(File(schemaRelative), File("app/$schemaRelative"),
+            File(System.getProperty("nekobot.import.repo", "."), "app/$schemaRelative")).first { it.isDirectory }
+        val schemaFile = schemaDir.listFiles().orEmpty().filter { it.nameWithoutExtension.toIntOrNull() != null }
+            .maxBy { it.nameWithoutExtension.toInt() }
         val database = JsonParser.parseString(schemaFile.readText()).asJsonObject.getAsJsonObject("database")
         val entities = database.getAsJsonArray("entities").associate { it.asJsonObject["tableName"].asString to it.asJsonObject }
         val portableTables = PortableDataCategory.entries.flatMap { it.tables }
-        assertEquals(51, portableTables.size)
+        assertEquals(portableTables.size, portableTables.distinct().size)
+        assertEquals(entities.keys - LocalDataCatalog.INTERNAL_DATABASE_TABLES, portableTables.toSet())
         DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
             val sql = JdbcPortableImportSql(connection)
             sql.execute("PRAGMA foreign_keys=ON")
@@ -54,7 +57,10 @@ class PortableImportSchemaCoverageTest {
             val character = fixtures.getValue("local_characters")["id"]
             val session = fixtures.getValue("local_sessions")["id"]
             val scope = fixtures.getValue("companion_scopes")["id"]
-            fixtures.getValue("local_sessions").add("character_id", character)
+            fixtures.getValue("local_sessions").apply {
+                add("character_id", character)
+                add("workspace_set_id", fixtures.getValue("local_workspace_sets")["id"])
+            }
             fixtures.getValue("companion_scopes").apply { add("sessionId", session); add("characterId", character) }
             fixtures.getValue("local_character_memories").add("character_id", character)
             fixtures.filterKeys { it.startsWith("companion_") }.forEach { (_, row) ->
@@ -88,12 +94,12 @@ class PortableImportSchemaCoverageTest {
             val planner = PortableImportPlanner(sql, "synthetic.db")
             val first = planner.preview(visitor, PortableImportChoices())
             assertEquals(emptyList<String>(), first.issues)
-            assertEquals(51, first.counts.added)
+            assertEquals(portableTables.size, first.counts.added)
             connection.autoCommit = false
-            assertEquals(51, planner.apply(visitor, PortableImportChoices()))
+            assertEquals(portableTables.size, planner.apply(visitor, PortableImportChoices()))
             connection.commit()
             val repeat = planner.preview(visitor, PortableImportChoices())
-            assertEquals(51, repeat.counts.same)
+            assertEquals(portableTables.size, repeat.counts.same)
             assertEquals(0, planner.apply(visitor, PortableImportChoices()))
             val exported = portableTables.flatMap { table -> sql.query("SELECT * FROM `$table`").map { PortableIncomingRow(table, it) } }
             val exportedVisitor: PortableRowVisitor = { consume -> exported.forEach(consume) }

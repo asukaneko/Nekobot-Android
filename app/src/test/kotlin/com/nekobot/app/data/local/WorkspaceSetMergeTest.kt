@@ -10,6 +10,40 @@ import java.nio.file.Files
 class WorkspaceSetMergeTest {
 
     @Test
+    fun failedCopyForSecondMemberCanRollBackTheWholeBatch() {
+        val root = Files.createTempDirectory("workset-copy-failure").toFile()
+        try {
+            val shared = root.resolve("shared").apply { mkdirs() }
+            shared.resolve("docs").mkdirs()
+            shared.resolve("docs/data.txt").writeText("data")
+            val first = root.resolve("first").apply { mkdirs() }
+            val second = root.resolve("second").apply { mkdirs() }
+            second.resolve("docs").writeText("existing file")
+            val batch = WorkspaceSetMerge.CopyBatch()
+            batch.copyInto(shared, first)
+            org.junit.Assert.assertThrows(IllegalStateException::class.java) { batch.copyInto(shared, second) }
+            batch.rollback()
+            assertFalse(first.resolve("docs").exists())
+            assertEquals("existing file", second.resolve("docs").readText())
+            assertEquals("data", shared.resolve("docs/data.txt").readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun archiveScopeIncludesOnlyCurrentWorksetsAndTheirIndexes() {
+        val scope = WorkspaceArchiveScope(setOf("demo-session"), setOf("demo-set"))
+        assertTrue(scope.includes("workspace", "demo-session/file.txt"))
+        assertTrue(scope.includes("workspace", "shared/file.txt"))
+        assertTrue(scope.includes(WorkspaceArchiveScope.SETS_ROOT, "demo-set/file.txt"))
+        assertTrue(scope.includes(WorkspaceArchiveScope.PROVENANCE_ROOT, "demo-set.json"))
+        assertFalse(scope.includes(WorkspaceArchiveScope.SETS_ROOT, ".members/demo-session"))
+        assertFalse(scope.includes(WorkspaceArchiveScope.SETS_ROOT, "other-set/file.txt"))
+        assertFalse(scope.includes(WorkspaceArchiveScope.PROVENANCE_ROOT, "other-set.json"))
+    }
+
+    @Test
     fun movesFilesAndKeepsBothOnNameConflict() {
         val root = Files.createTempDirectory("nekobot-merge").toFile()
         try {

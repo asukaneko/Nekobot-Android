@@ -19,4 +19,6 @@
     <string name="workspace_set_list_by_time">By time</string>
     <string name="workspace_set_list_by_set">By workset</string>
     <string name="workspace_set_group_other">Not in a workset</string>
+    <string name="portability_detail_worksets">Workspace set files</string>
+    <string name="portability_detail_workset_provenance">Workspace set file ownership</string>
 </resources>

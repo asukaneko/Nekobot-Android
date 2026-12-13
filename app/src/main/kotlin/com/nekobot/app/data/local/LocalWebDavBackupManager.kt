@@ -2020,7 +2020,7 @@ class LocalWebDavBackupManager(
     private suspend fun collectIncrementalFiles(db: NekobotDatabase): List<WebDavSyncRecord> {
         val result = mutableListOf<WebDavSyncRecord>()
         val profileName = prefs.activeDbName
-        val allowedSessions = db.sessionDao().listAll().mapTo(linkedSetOf()) { it.id }
+        val workspaceScope = WorkspaceArchiveScope.from(db)
         LocalDataCatalog.descriptors.forEach { descriptor ->
             descriptor.category.let { category ->
                 LocalDataCatalog.fileRoots(appContext, category).forEach { (rootId, root) ->
@@ -2029,9 +2029,8 @@ class LocalWebDavBackupManager(
                     val canonicalRoot = root.canonicalFile
                     root.walkTopDown().onEnter { directory ->
                         !java.nio.file.Files.isSymbolicLink(directory.toPath()) &&
-                            (category != PortableDataCategory.WORKSPACE || directory == root ||
-                                directory.relativeTo(root).invariantSeparatorsPath.substringBefore('/') in
-                                allowedSessions + LocalWorkspaceStorage.SHARED_DIR_NAME) &&
+                            (rootId != WorkspaceArchiveScope.SETS_ROOT || directory == root ||
+                                directory.relativeTo(root).invariantSeparatorsPath.substringBefore('/') in workspaceScope.setIds) &&
                             !(category == PortableDataCategory.EXTENSIONS && rootId == "plugin_packages" &&
                                 directory.name.startsWith(".staging-"))
                     }.filter { file ->
@@ -2042,6 +2041,7 @@ class LocalWebDavBackupManager(
                                 file.toPath().any { it.toString().startsWith(".") })
                     }.forEach { file ->
                         val relative = file.canonicalFile.relativeTo(canonicalRoot).invariantSeparatorsPath
+                        if (category == PortableDataCategory.WORKSPACE && !workspaceScope.includes(rootId, relative)) return@forEach
                         require(isSafeRelativePath(relative)) { "同步文件路径无效：$relative" }
                         require(file.length() <= MAX_INCREMENTAL_FILE_BYTES) {
                             "增量同步文件超过 64 MB：${file.name}"
@@ -2267,7 +2267,10 @@ class LocalWebDavBackupManager(
             }
         }
         val fileRecords = records.filter { it.type == TYPE_FILE }
-        fileRecords.forEach { applyIncrementalFileRecord(db, it) }
+        val workspaceScope = WorkspaceArchiveScope.from(db)
+        fileRecords.forEach { applyIncrementalFileRecord(workspaceScope, it) }
+        LocalWorkspaceStorage.refreshBindings(appContext.filesDir, db,
+            records.filter { it.deleted && it.type == TYPE_SESSION }.map { it.id })
         val changedPlugins = fileRecords.mapNotNull(::pluginIdFromFileRecord).toSet()
         changedPlugins.forEach { pluginId ->
             val state = File(appContext.filesDir, "plugins/$pluginId/$PLUGIN_STATE_ENTRY")
@@ -2427,8 +2430,8 @@ class LocalWebDavBackupManager(
         }
     }
 
-    private suspend fun applyIncrementalFileRecord(db: NekobotDatabase, record: WebDavSyncRecord) {
-        val target = resolveIncrementalFileTarget(db, record.id)
+    private fun applyIncrementalFileRecord(workspaceScope: WorkspaceArchiveScope, record: WebDavSyncRecord) {
+        val target = resolveIncrementalFileTarget(workspaceScope, record.id, record.deleted) ?: return
         if (record.deleted) {
             if (target.isFile && !target.delete()) error("无法删除已同步文件：${target.name}")
             return
@@ -2461,7 +2464,7 @@ class LocalWebDavBackupManager(
         return pluginId.takeIf { it.isNotBlank() && it != parts.third && !it.startsWith('.') }
     }
 
-    private suspend fun resolveIncrementalFileTarget(db: NekobotDatabase, recordId: String): File {
+    private fun resolveIncrementalFileTarget(workspaceScope: WorkspaceArchiveScope, recordId: String, deleted: Boolean): File? {
         val (categoryId, rootId, relative) = decodeFileRecordId(recordId)
         require(isSafeRelativePath(relative)) { "同步文件路径无效" }
         if (categoryId == PortableDataCategory.GLOBAL_MEMORY.id && rootId == "memory") {
@@ -2473,10 +2476,9 @@ class LocalWebDavBackupManager(
             .firstOrNull { it.first == rootId }?.second?.canonicalFile
             ?: error("同步文件根目录无效：$categoryId/$rootId")
         if (category == PortableDataCategory.WORKSPACE) {
-            val currentSessionIds = db.sessionDao()
-                .listAll().mapTo(linkedSetOf()) { it.id }
-            require(relative.substringBefore('/') in currentSessionIds + LocalWorkspaceStorage.SHARED_DIR_NAME) {
-                "同步文件不属于当前档案工作区"
+            if (!workspaceScope.includes(rootId, relative)) {
+                if (deleted) return null
+                error("同步文件不属于当前档案工作区")
             }
         }
         if (category == PortableDataCategory.EXTENSIONS && rootId == "plugin_packages") {
@@ -3354,8 +3356,7 @@ class LocalWebDavBackupManager(
                     val globalMemory = GlobalAgentMemoryStore.memoryFileFor(appContext, profileName)
                     if (globalMemory.isFile) putZipEntry(zip, ENTRY_GLOBAL_MEMORY, globalMemory)
                 }
-                val currentSessionIds = db.sessionDao().listAll().mapTo(linkedSetOf()) { it.id }
-                val catalogArchive = writeCatalogFiles(zip, profileName, currentSessionIds, sections)
+                val catalogArchive = writeCatalogFiles(zip, profileName, WorkspaceArchiveScope.from(db), sections)
 
                 val metadata = JsonObject().apply {
                     addProperty("version", 3)
@@ -3486,7 +3487,7 @@ class LocalWebDavBackupManager(
     private fun writeCatalogFiles(
         zip: ZipOutputStream,
         profileName: String,
-        currentSessionIds: Set<String>,
+        workspaceScope: WorkspaceArchiveScope,
         sections: Set<WebDavBackupSection>
     ): Pair<List<String>, JsonArray> {
         var totalBytes = 0L
@@ -3520,7 +3521,7 @@ class LocalWebDavBackupManager(
                     }
                     val relative = canonicalFile.relativeTo(canonicalRoot).invariantSeparatorsPath
                     if (categoryId == PortableDataCategory.WORKSPACE.id &&
-                        relative.substringBefore('/') !in currentSessionIds + LocalWorkspaceStorage.SHARED_DIR_NAME
+                        !workspaceScope.includes(rootId, relative)
                     ) return@forEach
                     if (rootId == "cached_portraits" && relative.substringBefore('/') != profileName) {
                         return@forEach
@@ -3575,7 +3576,7 @@ class LocalWebDavBackupManager(
     private fun restoreCatalogFiles(
         entries: Map<String, File>,
         profileName: String,
-        currentSessionIds: Set<String>,
+        workspaceScope: WorkspaceArchiveScope,
         sections: Set<WebDavBackupSection>
     ) {
         val roots = CATALOG_BACKUP_ROOTS
@@ -3594,7 +3595,7 @@ class LocalWebDavBackupManager(
             if (!isSafeRelativePath(relative)) return@forEach
             val (categoryId, rootId, root) = matching.value
             if (categoryId == PortableDataCategory.WORKSPACE.id &&
-                relative.substringBefore('/') !in currentSessionIds + LocalWorkspaceStorage.SHARED_DIR_NAME
+                !workspaceScope.includes(rootId, relative)
             ) return@forEach
             if (categoryId == PortableDataCategory.EXTENSIONS.id && rootId == "plugin_packages" &&
                 relative.split('/').any { it.startsWith(".staging-") }
@@ -3644,12 +3645,13 @@ class LocalWebDavBackupManager(
             val dbName = "$profileName.db"
             val destination = appContext.getDatabasePath(dbName)
             destination.parentFile?.mkdirs()
+            val oldSessionIds = NekobotDatabase.get(appContext, profileName).sessionDao().listIds()
             val restoreJournal = createFullRestoreJournal(
                 profileName = profileName,
                 dbName = dbName,
                 includePortraits = includePortraits,
                 entries = entries,
-                restoredSessionIds = readArchiveSessionIds(databaseFile)
+                workspaceScope = readArchiveWorkspaceScope(databaseFile)
             )
             val databaseStaging = File(
                 destination.parentFile,
@@ -3793,7 +3795,7 @@ class LocalWebDavBackupManager(
                 restoreCatalogFiles(
                     entries = entries,
                     profileName = profileName,
-                    currentSessionIds = restoredDb.sessionDao().listAll().mapTo(linkedSetOf()) { it.id },
+                    workspaceScope = WorkspaceArchiveScope.from(restoredDb),
                     sections = sections
                 )
                 if (WebDavBackupSection.GLOBAL_MEMORY in sections) entries[ENTRY_GLOBAL_MEMORY]?.let { source ->
@@ -3858,6 +3860,7 @@ class LocalWebDavBackupManager(
             }
 
             markFullRestoreCommitted(appContext, restoreJournal)
+            LocalWorkspaceStorage.refreshBindings(appContext.filesDir, NekobotDatabase.get(appContext, profileName), oldSessionIds)
             restoreJournal.directory.deleteRecursively()
             databaseStaging.delete()
         } finally {
@@ -3870,16 +3873,20 @@ class LocalWebDavBackupManager(
         var journal: FullRestoreJournal
     )
 
-    private fun readArchiveSessionIds(databaseFile: File): Set<String> {
+    private fun readArchiveWorkspaceScope(databaseFile: File): WorkspaceArchiveScope {
         val database = android.database.sqlite.SQLiteDatabase.openDatabase(
             databaseFile.absolutePath,
             null,
             android.database.sqlite.SQLiteDatabase.OPEN_READONLY
         )
         return try {
-            database.rawQuery("SELECT id FROM local_sessions", null).use { cursor ->
+            fun ids(table: String) = database.rawQuery("SELECT id FROM ${safeSqlIdentifier(table)}", null).use { cursor ->
                 buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
             }
+            val hasSets = database.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_workspace_sets'", null
+            ).use { it.moveToFirst() }
+            WorkspaceArchiveScope(ids("local_sessions"), if (hasSets) ids("local_workspace_sets") else emptySet())
         } finally {
             database.close()
         }
@@ -3890,7 +3897,7 @@ class LocalWebDavBackupManager(
         dbName: String,
         includePortraits: Boolean,
         entries: Map<String, File>,
-        restoredSessionIds: Set<String>
+        workspaceScope: WorkspaceArchiveScope
     ): FullRestoreTransaction {
         val targets = linkedSetOf<File>()
         fun addTarget(file: File) {
@@ -3942,7 +3949,7 @@ class LocalWebDavBackupManager(
             if (!isSafeRelativePath(relative)) return@forEach
             val (categoryId, rootId, root) = descriptor
             if (categoryId == PortableDataCategory.WORKSPACE.id &&
-                relative.substringBefore('/') !in restoredSessionIds + LocalWorkspaceStorage.SHARED_DIR_NAME
+                !workspaceScope.includes(rootId, relative)
             ) return@forEach
             if (categoryId == PortableDataCategory.EXTENSIONS.id && rootId == "plugin_packages" &&
                 (relative.split('/').any { it.startsWith(".staging-") } || relative == PLUGIN_STATE_ENTRY)
@@ -4646,6 +4653,8 @@ class LocalWebDavBackupManager(
         private const val MAX_CATALOG_FILE_BYTES = 256L * 1024L * 1024L
         private val CATALOG_BACKUP_ROOTS = listOf(
             PortableDataCategory.WORKSPACE.id to "workspace",
+            PortableDataCategory.WORKSPACE.id to WorkspaceArchiveScope.SETS_ROOT,
+            PortableDataCategory.WORKSPACE.id to WorkspaceArchiveScope.PROVENANCE_ROOT,
             PortableDataCategory.EXTENSIONS.id to "skills",
             PortableDataCategory.EXTENSIONS.id to "plugin_packages",
             PortableDataCategory.EXTENSIONS.id to "plugin_files",

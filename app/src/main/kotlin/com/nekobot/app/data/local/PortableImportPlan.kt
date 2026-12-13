@@ -402,7 +402,7 @@ internal class PortableImportPlanner(private val sql: PortableImportSql, private
             }
         }
         val logical = when {
-            table == "local_sessions" -> listOf("character_id" to "local_characters")
+            table == "local_sessions" -> listOf("character_id" to "local_characters", "workspace_set_id" to "local_workspace_sets")
             table == "companion_sources" -> listOf("memoryId" to "companion_memories", "messageId" to "local_messages")
             table == "companion_locked_reviews" -> listOf("scopeId" to "companion_scopes", "sessionId" to "local_sessions")
             table == "companion_scopes" || table == "companion_owners" -> listOf("sessionId" to "local_sessions", "characterId" to "local_characters")

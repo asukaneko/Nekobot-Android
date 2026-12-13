@@ -119,8 +119,9 @@ class PortableImportContentTest {
         }
         val result = PortableImportContentInspector.inspect(completeCatalog, data, files)
         assertEquals(14, result.categoryIds.size)
-        assertEquals(51, result.contents.count { it.detailKey.startsWith("table:") })
-        assertEquals(52, result.contents.sumOf { it.rows }) // 51张表及设置对象。
+        val expectedTables = completeCatalog.flatMap { it.tables }.map { "table:$it" }.toSet()
+        assertEquals(expectedTables, result.contents.map { it.detailKey }.filter { it.startsWith("table:") }.toSet())
+        assertEquals(expectedTables.size + 1, result.contents.sumOf { it.rows })
     }
 
     private fun assertRejected(block: () -> Unit) {

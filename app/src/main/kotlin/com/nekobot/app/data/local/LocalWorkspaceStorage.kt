@@ -1,5 +1,6 @@
 package com.nekobot.app.data.local
 
+import com.nekobot.app.data.local.db.NekobotDatabase
 import java.io.File
 
 /**
@@ -72,12 +73,12 @@ internal object LocalWorkspaceStorage {
     fun resolveWorkspaceSet(filesDir: File, workspaceSetId: String): File? =
         synchronized(migrationLock) {
             val safeId = workspaceSetId.trim()
-            if (!isSafeName(safeId)) return@synchronized null
+            if (!isSafeName(safeId) || safeId.startsWith('.')) return@synchronized null
             runCatching {
                 val base = File(filesDir, WORKSPACE_SET_DIR_NAME).canonicalFile
                 val dir = File(base, safeId).canonicalFile
-                if (!dir.isSameOrChildOf(base)) return@runCatching null
-                dir.mkdirs()
+                if (dir.parentFile != base || dir.name != safeId) return@runCatching null
+                check(dir.isDirectory || dir.mkdirs())
                 dir
             }.getOrNull()
         }
@@ -124,6 +125,19 @@ internal object LocalWorkspaceStorage {
             }.getOrDefault(false)
         }
 
+    /** 数据库恢复后重建本地路由标记，标记不进入归档。 */
+    suspend fun refreshBindings(filesDir: File, db: NekobotDatabase, removedCandidates: Collection<String> = emptyList()) {
+        val sets = db.workspaceSetDao().listAll().mapTo(hashSetOf()) { it.id }
+        val members = db.workspaceSetDao().listMembers().associate { it.id to it.workspaceSetId }
+        val activeIds = db.sessionDao().listIds()
+        (activeIds + removedCandidates).distinct().forEach { sessionId ->
+            val expected = members[sessionId]?.takeIf { it in sets }
+            if (workspaceSetIdOfSession(filesDir, sessionId) != expected) {
+                bindSession(filesDir, sessionId, expected)
+            }
+        }
+    }
+
     /** 工作集根目录 filesDir/worksets/。 */
     fun workspaceSetBase(filesDir: File): File = File(filesDir, WORKSPACE_SET_DIR_NAME)
 
@@ -149,7 +163,7 @@ internal object LocalWorkspaceStorage {
     internal fun deleteWorkspaceSetDir(filesDir: File, workspaceSetId: String): Boolean =
         synchronized(migrationLock) {
             val dir = resolveWorkspaceSet(filesDir, workspaceSetId) ?: return@synchronized false
-            runCatching { dir.deleteRecursively() }.getOrDefault(false)
+            runCatching { deleteTreeWithoutFollowingLinks(dir) }.isSuccess
         }
 
     private fun workspaceSetRootForSession(filesDir: File, sessionId: String): File? {

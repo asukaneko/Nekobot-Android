@@ -527,14 +527,6 @@ fun SessionsScreen(
     // 滚动状态由 ViewModel 持有：进入聊天/详情再返回时仍停在原位置；
     // LazyListState 会按会话 key 记住首个可见项，列表因聊天更新排序后也不会跳回顶部。
     val sessionListState = viewModel.listScrollState
-    LaunchedEffect(sessionListState, sessionRows.size) {
-        snapshotFlow { sessionListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
-            .collect { lastVisible ->
-                if (sessionRows.isNotEmpty() && lastVisible != null && lastVisible >= sessionRows.size - 12) {
-                    viewModel.loadMoreSessions()
-                }
-            }
-    }
     // 多选模式：进入后点击会话行即勾选，顶栏与底栏换成批量操作
     var selectionMode by remember { mutableStateOf(false) }
     var selectedSessionIds by remember { mutableStateOf(emptySet<String>()) }
@@ -911,6 +903,16 @@ fun SessionsScreen(
             val groupByWorkset = worksetGroupingAvailable && groupByWorksetPref
             val listEntries = remember(sessionRows, workspaceSets, groupByWorkset, collapsedGroups) {
                 buildSessionListEntries(sessionRows, workspaceSets, groupByWorkset, collapsedGroups)
+            }
+            LaunchedEffect(sessionListState, sessionRows.size, listEntries.size, selectionMode) {
+                val itemCount = listEntries.size + if (selectionMode) 0 else 1
+                snapshotFlow {
+                    val layout = sessionListState.layoutInfo
+                    layout.totalItemsCount == itemCount &&
+                        (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= (itemCount - 12).coerceAtLeast(0)
+                }.collect { nearEnd ->
+                    if (listEntries.isNotEmpty() && nearEnd) viewModel.loadMoreSessions()
+                }
             }
             val homeHeader: @Composable () -> Unit = {
                 SessionHomeHeaderContent(

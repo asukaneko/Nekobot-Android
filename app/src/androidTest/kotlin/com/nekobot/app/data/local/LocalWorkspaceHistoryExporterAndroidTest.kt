@@ -61,6 +61,32 @@ class LocalWorkspaceHistoryExporterAndroidTest {
         }
     }
 
+    @Test
+    fun sharedWorkspaceKeepsEachSessionsHistorySeparate() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val files = File(context.cacheDir, "workset-history-${UUID.randomUUID()}")
+        val db = Room.inMemoryDatabaseBuilder(context, NekobotDatabase::class.java).build()
+        try {
+            val setId = "demo-set"
+            listOf("demo-a", "demo-b").forEach { id ->
+                db.sessionDao().upsert(LocalSessionEntity(id, id, createdAt = "now", updatedAt = "now",
+                    sessionMode = "agent", workspaceSetId = setId))
+                db.messageDao().upsert(message("$id-message", id, "user", "Sample message"))
+            }
+            val exporter = LocalWorkspaceHistoryExporter(files, db.sessionDao(), db.messageDao())
+            val first = exporter.rebuild("demo-a")
+            val second = exporter.rebuild("demo-b")
+            assertEquals(1L, first.messageCount)
+            assertEquals(first.indexFile.parentFile.parentFile, second.indexFile.parentFile.parentFile)
+            assertTrue(exporter.invalidate("demo-a"))
+            assertFalse(first.indexFile.exists())
+            assertTrue(second.indexFile.isFile)
+        } finally {
+            db.close()
+            files.deleteRecursively()
+        }
+    }
+
     private fun message(id: String, sessionId: String, role: String, content: String) =
         LocalMessageEntity(
             id = id, sessionId = sessionId, role = role, content = content,

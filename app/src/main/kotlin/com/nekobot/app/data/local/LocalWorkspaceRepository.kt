@@ -53,7 +53,8 @@ internal class LocalWorkspaceRepository(
     suspend fun uploadSessionFile(sessionId: String, bytes: ByteArray, fileName: String): JsonElement =
         withContext(Dispatchers.IO) {
             val root = sessionRoot(sessionId) ?: return@withContext unavailable("工作区目录不可用")
-            writeFile(root, bytes, fileName).also { result ->
+            val workset = LocalWorkspaceStorage.workspaceSetIdOfSession(requireNotNull(context).filesDir, sessionId)
+            writeFile(root, bytes, fileName, keepExisting = workset != null).also { result ->
                 // 工作集里记住这个文件是本会话带来的，换工作集时只带走自己的文件
                 if (result.get("success")?.asBoolean == true) {
                     WorkspaceSetProvenance.recordForRoot(root, sessionId, result.get("path")?.asString)
@@ -65,7 +66,7 @@ internal class LocalWorkspaceRepository(
         val root = sessionRoot(sessionId)?.canonicalFile ?: return@withContext unavailable("工作区目录不可用")
         deleteFile(root, path).also { result ->
             if (result.get("success")?.asBoolean == true) {
-                WorkspaceSetProvenance.forgetForRoot(root, sessionId, path)
+                WorkspaceSetProvenance.forgetForRoot(root, path)
             }
         }
     }
@@ -103,7 +104,7 @@ internal class LocalWorkspaceRepository(
             if (get("success")?.asBoolean == true) {
                 addProperty("session_id", sessionId)
                 // 文件已离开会话工作区（工作集），归属记录一并清掉
-                WorkspaceSetProvenance.forgetForRoot(sourceRoot, sessionId, path)
+                WorkspaceSetProvenance.forgetForRoot(sourceRoot, path)
             }
         }
     }
@@ -116,7 +117,7 @@ internal class LocalWorkspaceRepository(
                 if (result.get("success")?.asBoolean == true) {
                     val name = result.get("filename")?.asString.orEmpty()
                     val movedTo = normalize(if (targetPath.isBlank()) name else "$targetPath/$name")
-                    WorkspaceSetProvenance.renameForRoot(root, sessionId, path, movedTo)
+                    WorkspaceSetProvenance.renameForRoot(root, path, movedTo)
                 }
             }
         }
@@ -135,7 +136,11 @@ internal class LocalWorkspaceRepository(
                 addProperty("session_id", sessionId)
                 // 文件进入会话工作区：若该会话在工作集里，记成它带来的文件
                 val name = get("filename")?.asString.orEmpty()
-                WorkspaceSetProvenance.recordForRoot(targetRoot, sessionId, name)
+                val moved = targetRoot.resolve(name)
+                val paths = if (moved.isFile) listOf(name) else moved.walkTopDown()
+                    .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                    .map { it.relativeTo(targetRoot).invariantSeparatorsPath }.toList()
+                paths.forEach { WorkspaceSetProvenance.recordForRoot(targetRoot, sessionId, it) }
             }
         }
     }
@@ -178,12 +183,13 @@ internal class LocalWorkspaceRepository(
             return@withContext unavailable("单个文件最多 ${MAX_PLUGIN_FILE_BYTES / 1024} KiB", "too_large")
         }
         quotaViolation(folder, target, bytes.size.toLong())?.let { return@withContext it }
+        val created = !target.exists()
         val written = runCatching {
             target.parentFile?.mkdirs()
             target.writeBytes(bytes)
         }.isSuccess
         if (!written) return@withContext unavailable("写入文件失败", "write_failed")
-        if (sessionId != null) {
+        if (sessionId != null && created) {
             // 插件写进会话工作区的文件同样算该会话带来的（工作集换绑时跟着走）
             WorkspaceSetProvenance.recordForRoot(
                 root,
@@ -266,6 +272,7 @@ internal class LocalWorkspaceRepository(
                 ?: return@withContext unavailable("文件路径无效", "invalid_argument")
             if (!target.exists()) return@withContext unavailable("文件不存在：$normalized", "not_found")
             val deleted = target.deleteRecursively()
+            if (deleted) WorkspaceSetProvenance.forgetForRoot(root, "$PLUGIN_DIR_NAME/$pluginId/$normalized")
             JsonObject().apply {
                 addProperty("success", deleted)
                 addProperty("path", normalized)
@@ -341,19 +348,24 @@ internal class LocalWorkspaceRepository(
         return maxOf(file.lastModified(), latestInside)
     }
 
-    private fun writeFile(root: File, bytes: ByteArray, originalName: String): JsonObject {
+    private fun writeFile(root: File, bytes: ByteArray, originalName: String, keepExisting: Boolean = false): JsonObject {
         val safeName = originalName.substringAfterLast('/').substringAfterLast('\\')
             .ifBlank { UUID.randomUUID().toString() }
         val file = resolve(root.canonicalFile, safeName, allowRoot = false)
             ?: return unavailable("文件路径无效")
-        file.parentFile?.mkdirs()
-        file.writeBytes(bytes)
+        val destination = if (keepExisting && file.exists()) WorkspaceSetMerge.uniqueFile(root, safeName) else file
+        destination.parentFile?.mkdirs()
+        if (keepExisting) {
+            java.nio.file.Files.write(destination.toPath(), bytes, java.nio.file.StandardOpenOption.CREATE_NEW)
+        } else {
+            destination.writeBytes(bytes)
+        }
         return JsonObject().apply {
             addProperty("success", true)
-            addProperty("name", safeName)
+            addProperty("name", destination.name)
             addProperty("size", bytes.size)
-            addProperty("path", safeName)
-            addProperty("mime_type", mimeType(safeName))
+            addProperty("path", destination.name)
+            addProperty("mime_type", mimeType(destination.name))
         }
     }
 
@@ -375,13 +387,17 @@ internal class LocalWorkspaceRepository(
         if (targetDirectory == source || targetDirectory.path.startsWith(source.path + File.separator)) {
             return unavailable("不能移动到自身或子文件夹")
         }
-        val target = File(targetDirectory, source.name).canonicalFile
+        val candidate = File(targetDirectory, source.name).canonicalFile
+        if (candidate == source) return unavailable("文件已在目标位置")
+        val worksetBase = context?.filesDir?.let(LocalWorkspaceStorage::workspaceSetBase)?.canonicalFile
+        val keepExisting = targetRoot.parentFile == worksetBase
+        val target = if (keepExisting && candidate.exists()) WorkspaceSetMerge.uniqueFile(targetDirectory, source.name) else candidate
         if (!target.path.startsWith(targetRoot.path + File.separator)) return unavailable("目标路径无效")
-        source.copyRecursively(target, overwrite = true)
+        source.copyRecursively(target, overwrite = !keepExisting)
         val removed = source.deleteRecursively()
         return JsonObject().apply {
             addProperty("success", removed)
-            addProperty("filename", source.name)
+            addProperty("filename", target.name)
         }
     }
 

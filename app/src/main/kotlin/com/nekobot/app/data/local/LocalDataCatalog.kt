@@ -111,7 +111,9 @@ internal object LocalDataCatalog {
                 "fonts" to File(files, "fonts")
             )
             PortableDataCategory.WORKSPACE -> listOf(
-                "workspace" to File(files, "workspace")
+                "workspace" to File(files, "workspace"),
+                WorkspaceArchiveScope.SETS_ROOT to LocalWorkspaceStorage.workspaceSetBase(files),
+                WorkspaceArchiveScope.PROVENANCE_ROOT to WorkspaceSetProvenance.indexDirectory(files)
             )
             PortableDataCategory.EXTENSIONS -> listOf(
                 "skills" to File(files, "skills"),
@@ -177,7 +179,7 @@ internal object LocalDataCatalog {
     }
 
     // Request context is derived from this device's history/configuration and must be rebuilt after restore.
-    private val INTERNAL_DATABASE_TABLES = setOf(
+    internal val INTERNAL_DATABASE_TABLES = setOf(
         "android_metadata",
         "room_master_table",
         "companion_context_materials",

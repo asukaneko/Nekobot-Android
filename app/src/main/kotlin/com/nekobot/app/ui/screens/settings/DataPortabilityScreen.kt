@@ -489,6 +489,9 @@ private fun categoryDescription(category: PortableDataCategory): String = string
 internal fun portableDetailLabel(detail: PortableCategoryDetail): String {
     val key = detail.key.substringAfter(':')
     val resourceId = when (key) {
+        "local_workspace_sets" -> R.string.workspace_set_label
+        "worksets" -> R.string.portability_detail_worksets
+        "workset_provenance" -> R.string.portability_detail_workset_provenance
         "local_sessions" -> R.string.portability_detail_local_sessions
         "local_messages" -> R.string.portability_detail_local_messages
         "local_agent_runs" -> R.string.portability_detail_local_agent_runs

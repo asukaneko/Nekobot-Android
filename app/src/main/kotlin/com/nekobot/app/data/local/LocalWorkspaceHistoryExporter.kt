@@ -30,6 +30,17 @@ internal class LocalWorkspaceHistoryExporter(
 ) {
     companion object {
         private const val PAGE_SIZE = 64
+        internal const val SHARED_HISTORY_DIR = ".nekobot-history"
+
+        fun isSharedHistoryPath(path: String): Boolean = path.substringBefore('/') == SHARED_HISTORY_DIR
+
+        fun hasPrivateCopy(workspace: File): Boolean {
+            val index = workspace.resolve("history/index.json")
+            return !Files.isSymbolicLink(index.parentFile.toPath()) && !Files.isSymbolicLink(index.toPath()) &&
+                index.isFile && index.length() <= 128 * 1024 && runCatching {
+                JsonParser.parseString(index.readText()).asJsonObject.get("format")?.asString == "nekobot-history-copy-v1"
+            }.getOrDefault(false)
+        }
         // 同进程的手动重建串行化，避免两个重建同时替换索引并误清理彼此的分块。
         private val rebuildMutex = Mutex()
     }
@@ -39,14 +50,14 @@ internal class LocalWorkspaceHistoryExporter(
         onProgress: ((Long) -> Unit)? = null
     ): HistoryExportResult = rebuildMutex.withLock {
         withContext(Dispatchers.IO) {
-            val expectedWorkspace = checkedWorkspacePath(sessionId)
-            require(sessionDao.getById(sessionId) != null) { "会话不存在" }
-            val workspace = LocalWorkspaceStorage.resolve(filesDir, sessionId)
-                ?: error("无法解析当前会话工作区")
-            require(workspace.canonicalFile == expectedWorkspace) { "会话工作区路径越界" }
-            require(!Files.isSymbolicLink(File(workspace, "history").toPath())) { "历史副本不能是链接" }
-            val history = File(workspace, "history").canonicalFile
-            require(history.parentFile == workspace.canonicalFile) { "历史副本路径越界" }
+            val session = checkNotNull(sessionDao.getById(sessionId)) { "会话不存在" }
+            val history = session.workspaceSetId?.takeIf(String::isNotBlank)?.let { setId ->
+                checkedSharedHistory(sessionId, setId)
+            } ?: run {
+                val workspace = checkedWorkspacePath(sessionId)
+                require(LocalWorkspaceStorage.ownWorkspace(filesDir, sessionId) == workspace) { "会话工作区路径越界" }
+                checkedChild(workspace, "history")
+            }
 
             val writer = WorkspaceHistoryChunkWriter(history, sessionId)
             try {
@@ -80,19 +91,39 @@ internal class LocalWorkspaceHistoryExporter(
         }
     }
 
-    /** 原话被编辑、删除、清空或会话已删除时调用；只清当前会话的 history 子目录。 */
+    /** 原话被编辑、删除或清空时，只清理该会话发布的副本。 */
     suspend fun invalidate(sessionId: String): Boolean = rebuildMutex.withLock {
         withContext(Dispatchers.IO) {
             val workspace = checkedWorkspacePath(sessionId)
-            val rawHistory = File(workspace, "history")
-            require(!Files.isSymbolicLink(rawHistory.toPath())) { "历史副本不能是链接" }
-            val history = rawHistory.canonicalFile
-            require(history.parentFile == workspace && history.name == "history") { "历史副本路径越界" }
-            if (!history.exists()) false else {
-                deleteTreeWithoutFollowingLinks(history)
-                true
-            }
+            val privateCopy = hasPrivateCopy(workspace) && deleteHistory(checkedChild(workspace, "history"))
+            val setId = sessionDao.getById(sessionId)?.workspaceSetId?.takeIf(String::isNotBlank)
+            val groupCopy = setId != null && deleteHistory(checkedSharedHistory(sessionId, setId))
+            privateCopy || groupCopy
         }
+    }
+
+    suspend fun invalidateShared(sessionId: String, setId: String): Boolean = rebuildMutex.withLock {
+        withContext(Dispatchers.IO) { deleteHistory(checkedSharedHistory(sessionId, setId)) }
+    }
+
+    private fun deleteHistory(history: File): Boolean {
+        if (!history.exists()) return false
+        deleteTreeWithoutFollowingLinks(history)
+        return true
+    }
+
+    private fun checkedSharedHistory(sessionId: String, setId: String): File {
+        require(isSingleSessionName(sessionId) && isSingleSessionName(setId) && !setId.startsWith('.')) { "无效的工作集成员" }
+        val base = checkedChild(filesDir.canonicalFile, LocalWorkspaceStorage.WORKSPACE_SET_DIR_NAME)
+        val workspace = checkedChild(base, setId)
+        return checkedChild(checkedChild(workspace, SHARED_HISTORY_DIR), sessionId)
+    }
+
+    private fun checkedChild(parent: File, name: String): File {
+        val raw = File(parent, name)
+        val child = raw.canonicalFile
+        require(!Files.isSymbolicLink(raw.toPath()) && child.parentFile == parent && child.name == name) { "历史副本路径越界" }
+        return child
     }
 
     private fun checkedWorkspacePath(sessionId: String): File {

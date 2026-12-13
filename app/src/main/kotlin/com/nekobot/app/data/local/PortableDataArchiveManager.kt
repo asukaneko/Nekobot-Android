@@ -40,6 +40,7 @@ enum class PortableDataCategory(
     CONVERSATIONS(
         "conversations",
         listOf(
+            "local_workspace_sets",
             "local_sessions",
             "local_messages",
             "local_message_variants",
@@ -162,18 +163,16 @@ class PortableDataArchiveManager(private val context: Context) {
     suspend fun scanCurrent(): List<PortableCategorySummary> = withContext(Dispatchers.IO) {
         val db = activeDatabase()
         requirePortableTableCoverage(db)
-        val currentSessionIds = db.sessionDao().listAll().mapTo(linkedSetOf()) { it.id }
+        val workspaceScope = WorkspaceArchiveScope.from(db)
         PortableDataCategory.entries.map { category ->
             val tableDetails = category.tables.map { table ->
                 PortableCategoryDetail("table:$table", countRows(db, table))
             }
             val fileDetails = attachmentRoots(category).map { (rootId, root) ->
-                val allowedWorkspaceRoots = if (category == PortableDataCategory.WORKSPACE) {
-                    currentSessionIds + LocalWorkspaceStorage.SHARED_DIR_NAME
-                } else null
+                val allowedWorkspaceRoots = if (category == PortableDataCategory.WORKSPACE) workspaceScope else null
                 PortableCategoryDetail(
                     "root:$rootId",
-                    countFiles(root, allowedWorkspaceRoots),
+                    countFiles(root, rootId, allowedWorkspaceRoots),
                     isFile = true
                 )
             }
@@ -187,7 +186,7 @@ class PortableDataArchiveManager(private val context: Context) {
                 listOf(PortableCategoryDetail("credentials_bundle", 1))
             } else emptyList()
             val plotStory = if (
-                category == PortableDataCategory.CONVERSATIONS && currentSessionIds.isNotEmpty()
+                category == PortableDataCategory.CONVERSATIONS && workspaceScope.sessionIds.isNotEmpty()
             ) listOf(PortableCategoryDetail(PLOT_STORY_DETAIL, 1)) else emptyList()
             val details = tableDetails + fileDetails + settings + globalMemory + credentialBundle + plotStory
             PortableCategorySummary(
@@ -215,7 +214,7 @@ class PortableDataArchiveManager(private val context: Context) {
         try {
             val db = activeDatabase()
             requirePortableTableCoverage(db)
-            val currentSessionIds = db.sessionDao().listAll().mapTo(linkedSetOf()) { it.id }
+            val workspaceScope = WorkspaceArchiveScope.from(db)
             val summaries = mutableListOf<PortableCategorySummary>()
             val fileInventory = com.google.gson.JsonArray()
             val exportedAt = OffsetDateTime.now().toString()
@@ -260,9 +259,7 @@ class PortableDataArchiveManager(private val context: Context) {
                         rowCount = 1
                     }
                     selectedRoots.forEach { (rootId, root) ->
-                        val allowedWorkspaceRoots = if (category == PortableDataCategory.WORKSPACE) {
-                            currentSessionIds + LocalWorkspaceStorage.SHARED_DIR_NAME
-                        } else null
+                        val allowedWorkspaceRoots = if (category == PortableDataCategory.WORKSPACE) workspaceScope else null
                         fileCount += writeDirectory(
                             zip,
                             category,
@@ -974,7 +971,7 @@ class PortableDataArchiveManager(private val context: Context) {
         category: PortableDataCategory,
         rootId: String,
         root: File,
-        allowedTopLevelDirectories: Set<String>? = null,
+        workspaceScope: WorkspaceArchiveScope? = null,
         fileInventory: JsonArray? = null
     ): Int {
         if (!root.isDirectory) return 0
@@ -982,7 +979,10 @@ class PortableDataArchiveManager(private val context: Context) {
         var count = 0
         root.walkTopDown()
             .onEnter { directory ->
-                !(category == PortableDataCategory.EXTENSIONS && rootId == "plugin_packages" &&
+                !Files.isSymbolicLink(directory.toPath()) &&
+                    (rootId != WorkspaceArchiveScope.SETS_ROOT || directory == root ||
+                        directory.relativeTo(root).invariantSeparatorsPath.substringBefore('/') in workspaceScope?.setIds.orEmpty()) &&
+                    !(category == PortableDataCategory.EXTENSIONS && rootId == "plugin_packages" &&
                     directory != root && directory.name.startsWith(".staging-"))
             }
             .forEach { file ->
@@ -991,13 +991,9 @@ class PortableDataArchiveManager(private val context: Context) {
                 file.name.startsWith(".")) return@forEach
             val canonical = file.canonicalFile
             require(canonical.path.startsWith(canonicalRoot.path + File.separator)) { "文件路径越界" }
-            require(file.length() <= MAX_ATTACHMENT_BYTES) { "文件 ${file.name} 超过 64 MB 限制" }
             val relative = canonical.relativeTo(canonicalRoot).invariantSeparatorsPath
-            if (
-                category == PortableDataCategory.WORKSPACE &&
-                allowedTopLevelDirectories != null &&
-                relative.substringBefore('/') !in allowedTopLevelDirectories
-            ) return@forEach
+            if (workspaceScope?.includes(rootId, relative) == false) return@forEach
+            require(file.length() <= MAX_ATTACHMENT_BYTES) { "文件 ${file.name} 超过 64 MB 限制" }
             val entryName = "files/${category.id}/$rootId/$relative"
             if (category == PortableDataCategory.EXTENSIONS && rootId == "plugin_packages" &&
                 file.name == PLUGIN_STATE_ENTRY
@@ -1151,14 +1147,12 @@ class PortableDataArchiveManager(private val context: Context) {
         return count
     }
 
-    private fun countFiles(root: File, allowedTopLevelDirectories: Set<String>? = null): Int =
+    private fun countFiles(root: File, rootId: String, workspaceScope: WorkspaceArchiveScope? = null): Int =
         if (!root.isDirectory) 0 else root.walkTopDown()
             .onEnter { !Files.isSymbolicLink(it.toPath()) }
             .count { file ->
                 file.isFile && !Files.isSymbolicLink(file.toPath()) &&
-                    (allowedTopLevelDirectories == null ||
-                        file.canonicalFile.relativeTo(root.canonicalFile).invariantSeparatorsPath
-                            .substringBefore('/') in allowedTopLevelDirectories)
+                    (workspaceScope?.includes(rootId, file.relativeTo(root).invariantSeparatorsPath) != false)
             }
 
     /** 当前 Profile 的全局 Agent 记忆文件；记忆按数据库 Profile 隔离存放。 */

@@ -206,8 +206,25 @@ suspend fun PortableDataArchiveManager.previewImport(prepared: PreparedPortableI
         it.key.removePrefix("table:") in rowPlan.requiredTables && it.key !in selected[summary.category].orEmpty()
     }.forEach { dependencyOptions += PortableImportDependencyOption(summary.category, it) } }
     if (ServiceContainer.generatingSessions.value.isNotEmpty()) issues += "还有会话正在生成，请先结束当前任务再导入"
+    val workspaceScope = WorkspaceArchiveScope.from(db)
+    val incomingSetIds = hashSetOf<String>()
+    val worksetTableKey = "table:local_workspace_sets"
+    if (worksetTableKey in selected[PortableDataCategory.CONVERSATIONS].orEmpty()) {
+        prepared.entries["data/conversations.json"]?.let { raw ->
+            forEachPortableRow(raw, "local_workspace_sets") { row -> incomingSetIds += row["id"].asString }
+        }
+    }
+    val restoredWorkspaceScope = workspaceScope.copy(setIds = workspaceScope.setIds + incomingSetIds)
     prepared.stagedFiles.filter { "root:${it.root}" in selected[it.category].orEmpty() }.forEach { file ->
         job.ensureActive()
+        if (file.root in setOf(WorkspaceArchiveScope.SETS_ROOT, WorkspaceArchiveScope.PROVENANCE_ROOT) &&
+            !restoredWorkspaceScope.includes(file.root, file.relative)
+        ) {
+            issues += "共享工作区文件缺少对应工作集，请补选工作集或取消相关文件"
+            prepared.preview.categories.firstOrNull { it.category == PortableDataCategory.CONVERSATIONS }
+                ?.details?.firstOrNull { it.key == worksetTableKey && it.key !in selected[PortableDataCategory.CONVERSATIONS].orEmpty() }
+                ?.let { dependencyOptions += PortableImportDependencyOption(PortableDataCategory.CONVERSATIONS, it) }
+        }
         val target = portableJournal(appContext).checked(file.target)
         require(!target.exists() || target.isFile) { "附件目标不是普通文件" }
         val old = target.takeIf(File::isFile)?.let(PortableImportJournal::hash)
@@ -409,6 +426,12 @@ suspend fun PortableDataArchiveManager.commitImport(prepared: PreparedPortableIm
                 changedBodies.forEach { (scope, id) -> db.openHelper.writableDatabase.execSQL("DELETE FROM companion_vectors WHERE scopeId=? AND itemId=? AND itemType IN ('memory','fact')", arrayOf(scope, id)) }
                 restoredArchives.forEach { archive -> invalidatePortableExperiences(db.openHelper.writableDatabase, archive) }
                 checkpoint()
+                val installedScope = WorkspaceArchiveScope.from(db)
+                prepared.stagedFiles.filter { file ->
+                    file.key in preview.fileBefore && file.root in setOf(WorkspaceArchiveScope.SETS_ROOT, WorkspaceArchiveScope.PROVENANCE_ROOT)
+                }.forEach { file ->
+                    require(installedScope.includes(file.root, file.relative)) { "共享工作区文件缺少对应工作集" }
+                }
                 journal.install(tx, checkpoint)
                 onProgress("正在提交设置")
                 if (preview.settingsIncoming != null && state.has("settings")) {
@@ -478,6 +501,7 @@ suspend fun PortableDataArchiveManager.commitImport(prepared: PreparedPortableIm
             withContext(NonCancellable) {
                 try {
                     if (repositoryClosed && ServiceContainer.prefs.activeDbName == prepared.profile) {
+                        LocalWorkspaceStorage.refreshBindings(appContext.filesDir, db)
                         ServiceContainer.switchLocalDb(prepared.profile, portableImportOwner = true)
                         ServiceContainer.pluginManager.reload()
                     }

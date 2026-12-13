@@ -194,6 +194,42 @@ class PortableDataArchiveManagerTest {
     }
 
     @Test
+    fun worksetRoundTripRestoresMembershipFilesAndOwnership() = runBlocking {
+        val db = manager.activeDatabase()
+        val setId = "portable-workset-${UUID.randomUUID()}"
+        val shared = requireNotNull(LocalWorkspaceStorage.resolveWorkspaceSet(context.filesDir, setId))
+        val ownership = WorkspaceSetProvenance
+        try {
+            db.workspaceSetDao().upsert(com.nekobot.app.data.local.db.LocalWorkspaceSetEntity(
+                setId, "Synthetic workset", description = "Sample notes", createdAt = "now", updatedAt = "now"))
+            db.sessionDao().upsert(LocalSessionEntity(mergeSessionId, "Synthetic session", createdAt = "now",
+                updatedAt = "now", sessionMode = "agent", workspaceSetId = setId))
+            assertTrue(LocalWorkspaceStorage.bindSession(context.filesDir, mergeSessionId, setId))
+            shared.resolve("notes.txt").writeText("sample")
+            ownership.record(context.filesDir, setId, mergeSessionId, listOf("notes.txt"))
+            val categories = setOf(PortableDataCategory.CONVERSATIONS, PortableDataCategory.WORKSPACE)
+            val output = ByteArrayOutputStream()
+            manager.export(categories, "", output, "test")
+            shared.deleteRecursively()
+            ownership.deleteIndex(context.filesDir, setId)
+            LocalWorkspaceStorage.bindSession(context.filesDir, mergeSessionId, null)
+            db.sessionDao().deleteById(mergeSessionId)
+            db.workspaceSetDao().deleteById(setId)
+
+            manager.import(ByteArrayInputStream(output.toByteArray()), "", categories)
+            assertEquals(setId, manager.activeDatabase().sessionDao().getById(mergeSessionId)?.workspaceSetId)
+            assertEquals("Sample notes", manager.activeDatabase().workspaceSetDao().getById(setId)?.description)
+            assertEquals(shared, LocalWorkspaceStorage.resolve(context.filesDir, mergeSessionId))
+            assertEquals("sample", shared.resolve("notes.txt").readText())
+            assertEquals(listOf("notes.txt"), ownership.ownedPaths(context.filesDir, setId, mergeSessionId))
+        } finally {
+            LocalWorkspaceStorage.bindSession(context.filesDir, mergeSessionId, null)
+            ownership.deleteIndex(context.filesDir, setId)
+            shared.deleteRecursively()
+        }
+    }
+
+    @Test
     fun encryptedArchiveCanPreviewAndSelectivelyRestoreFiles() = runBlocking {
         // v0.8.3 exports only workspaces belonging to this profile's sessions.
         val db = NekobotDatabase.get(context, com.nekobot.app.ServiceContainer.prefs.activeDbName)

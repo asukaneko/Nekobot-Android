@@ -42,9 +42,8 @@ internal object WorkspaceSetProvenance {
             val index = read(filesDir, workspaceSetId)
             val owned = index.owners[sessionId].orEmpty().toList()
             if (owned.isEmpty()) return@synchronized emptyList()
-            val remaining = index.owners.filterKeys { it != sessionId }
-            write(filesDir, workspaceSetId, Index(owners = remaining))
-            owned.mapNotNull(WorkspaceSetMerge::normalizeRelative).distinct()
+            write(filesDir, workspaceSetId, Index(owners = index.owners.filterKeys { it != sessionId }))
+            owned
         }
 
     /** 记录若干文件属于该会话。 */
@@ -59,7 +58,8 @@ internal object WorkspaceSetProvenance {
         synchronized(lock) {
             val index = read(filesDir, workspaceSetId)
             val current = index.owners[sessionId].orEmpty().toMutableSet()
-            if (!current.addAll(normalized)) return@synchronized
+            val alreadyOwned = index.owners.values.flatten().toHashSet()
+            if (!current.addAll(normalized.filterNot(alreadyOwned::contains))) return@synchronized
             write(
                 filesDir,
                 workspaceSetId,
@@ -68,47 +68,40 @@ internal object WorkspaceSetProvenance {
         }
     }
 
-    /** 删除一条归属（文件被删除时）。 */
-    fun forget(filesDir: File, workspaceSetId: String, sessionId: String, path: String) {
-        val normalized = WorkspaceSetMerge.normalizeRelative(path) ?: return
-        synchronized(lock) {
-            val index = read(filesDir, workspaceSetId)
-            val current = index.owners[sessionId]?.toMutableSet() ?: return@synchronized
-            if (!current.remove(normalized)) return@synchronized
-            write(
-                filesDir,
-                workspaceSetId,
-                Index(owners = index.owners + (sessionId to current.toList()))
-            )
-        }
+    /** 删除或移动路径时，按文件原有的归属更新索引。 */
+    fun forget(filesDir: File, workspaceSetId: String, path: String) =
+        updatePaths(filesDir, workspaceSetId, path, null)
+
+    fun rename(filesDir: File, workspaceSetId: String, fromPath: String, toPath: String) {
+        val destination = WorkspaceSetMerge.normalizeRelative(toPath) ?: return
+        updatePaths(filesDir, workspaceSetId, fromPath, destination)
     }
 
-    /** 文件/文件夹被改名或移动：把归属从旧路径改到新路径（含其子路径）。 */
-    fun rename(
-        filesDir: File,
-        workspaceSetId: String,
-        sessionId: String,
-        fromPath: String,
-        toPath: String
-    ) {
+    private fun updatePaths(filesDir: File, workspaceSetId: String, fromPath: String, destination: String?) {
         val from = WorkspaceSetMerge.normalizeRelative(fromPath) ?: return
-        val to = WorkspaceSetMerge.normalizeRelative(toPath) ?: return
         synchronized(lock) {
             val index = read(filesDir, workspaceSetId)
-            val current = index.owners[sessionId]?.toMutableSet() ?: return@synchronized
-            val affected = current.filter { it == from || it.startsWith("$from/") }
-            if (affected.isEmpty()) return@synchronized
-            current.removeAll(affected.toSet())
-            affected.forEach { path ->
-                val suffix = path.removePrefix(from)
-                current += to + suffix
+            val owners = index.owners.mapValues { (_, paths) ->
+                paths.mapNotNull { path ->
+                    if (path == from || path.startsWith("$from/")) {
+                        destination?.plus(path.removePrefix(from))
+                    } else {
+                        path
+                    }
+                }
             }
-            write(
-                filesDir,
-                workspaceSetId,
-                Index(owners = index.owners + (sessionId to current.toList()))
-            )
+            if (owners != index.owners) write(filesDir, workspaceSetId, Index(owners = owners))
         }
+    }
+
+    fun ownedPaths(filesDir: File, workspaceSetId: String, sessionId: String): List<String> =
+        synchronized(lock) {
+            val owners = read(filesDir, workspaceSetId).owners
+            owners[sessionId].orEmpty()
+        }
+
+    fun clearOwner(filesDir: File, workspaceSetId: String, sessionId: String) {
+        takeOwned(filesDir, workspaceSetId, sessionId)
     }
 
     /** 会话被删除：丢掉它名下的归属记录（文件本身留在工作集里，视为共有）。 */
@@ -148,23 +141,22 @@ internal object WorkspaceSetProvenance {
     }
 
     /** 从根目录推断归属并删除记录。 */
-    fun forgetForRoot(workspaceRoot: File?, sessionId: String, relativePath: String?) {
+    fun forgetForRoot(workspaceRoot: File?, relativePath: String?) {
         val target = resolveRoot(workspaceRoot) ?: return
         val path = WorkspaceSetMerge.normalizeRelative(relativePath) ?: return
-        forget(target.filesDir, target.workspaceSetId, sessionId, path)
+        forget(target.filesDir, target.workspaceSetId, path)
     }
 
     /** 从根目录推断归属并改名。 */
     fun renameForRoot(
         workspaceRoot: File?,
-        sessionId: String,
         fromPath: String?,
         toPath: String?
     ) {
         val target = resolveRoot(workspaceRoot) ?: return
         val from = WorkspaceSetMerge.normalizeRelative(fromPath) ?: return
         val to = WorkspaceSetMerge.normalizeRelative(toPath) ?: return
-        rename(target.filesDir, target.workspaceSetId, sessionId, from, to)
+        rename(target.filesDir, target.workspaceSetId, from, to)
     }
 
     private data class ResolvedRoot(val filesDir: File, val workspaceSetId: String)
@@ -179,8 +171,10 @@ internal object WorkspaceSetProvenance {
 
     // ==================== 索引读写 ====================
 
+    fun indexDirectory(filesDir: File) = File(LocalWorkspaceStorage.workspaceSetBase(filesDir), META_DIR_NAME)
+
     private fun metaDirectory(filesDir: File): File? = runCatching {
-        File(LocalWorkspaceStorage.workspaceSetBase(filesDir).canonicalFile, META_DIR_NAME)
+        indexDirectory(filesDir)
             .canonicalFile
             .also { it.mkdirs() }
     }.getOrNull()
@@ -198,7 +192,12 @@ internal object WorkspaceSetProvenance {
     private fun readFile(file: File): Index {
         if (!file.isFile) return Index()
         return runCatching {
-            gson.fromJson(file.readText(Charsets.UTF_8), Index::class.java) ?: Index()
+            val parsed = gson.fromJson(file.readText(Charsets.UTF_8), Index::class.java) ?: Index()
+            val pathsByOwner = parsed.owners.mapValues { (_, paths) ->
+                paths.mapNotNull(WorkspaceSetMerge::normalizeRelative).distinct()
+            }
+            val ambiguous = pathsByOwner.values.flatten().groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+            Index(owners = pathsByOwner.mapValues { (_, paths) -> paths - ambiguous })
         }.getOrDefault(Index())
     }
 
