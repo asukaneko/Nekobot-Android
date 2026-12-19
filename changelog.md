@@ -2,6 +2,27 @@
 
 本文件记录 Nekobot Android 应用的版本变更。
 
+## v0.9.4 - 2026-12-19
+
+### 新增
+
+- 聊天气泡支持长按选择文本并复制，含双手柄拖选、「全选」与选区下的返回键处理。
+- 新增项目管理中心：项目共享记忆、任务、默认模型与默认工具集、工作区文件版本记录与恢复。
+- 新增工作集：多个 Agent 会话共用一个工作区，同名文件自动改名合并，按会话归属迁移文件并按工作集分组展示。
+- Agent 模式页侧边栏新增新建会话按钮，已有草稿会一并带入。
+
+### 修复
+
+- 修复工作集相关的备份、文件迁移及会话展示问题。
+
+### English
+
+- Chat bubbles now support long-press text selection and copying, with dual-handle dragging, Select all, and back-key handling while selecting.
+- Added a project management center with shared project memory, tasks, default model and toolset settings, and workspace file version history and restore.
+- Added workspace sets so multiple Agent sessions share one workspace, merging name conflicts with auto-rename, migrating files by session ownership, and grouping sessions by workspace set.
+- Added a New session button to the sidebar on the Agent mode page; existing draft text is carried into the new session.
+- Fixed workspace set backup, file migration, and session display issues.
+
 ## v0.9.3 - 2026-12-05
 
 ### 新增
