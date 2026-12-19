@@ -178,6 +178,7 @@ internal fun MessageActionPopup(
     anchor: IntRect?,
     actions: List<MessageMenuAction>,
     moreActions: List<MessageMenuAction>,
+    textSelection: Boolean,
     onDismiss: () -> Unit
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -191,12 +192,16 @@ internal fun MessageActionPopup(
         MessageMenuPositionProvider(anchor, gap, margin, topInset, bottomInset)
     }
     var moreOpen by remember { mutableStateOf(false) }
-    // 保持 focusable，点外部和返回键仍能关闭。键盘收起后的错位靠锚点持续更新解决。
+    // 选字时让手柄窗口继续接收触摸。外部点击和返回键由聊天页处理。
     Popup(
         popupPositionProvider = provider,
         onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false)
+        properties = PopupProperties(
+            focusable = !textSelection,
+            dismissOnBackPress = !textSelection,
+            dismissOnClickOutside = !textSelection,
+            usePlatformDefaultWidth = false
+        )
     ) {
         // Popup 的实际窗口约束包含分屏/旋转后的可用宽度；先扣除两侧各 12dp。
         SubcomposeLayout { constraints ->

@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -1149,17 +1150,17 @@ fun RenderContentSegments(
                     processParens = processParens,
                     isStreaming = isStreaming
                 )
-                SegmentType.IMAGE -> ImageRenderer(url = segment.url)
-                SegmentType.VIDEO -> VideoRenderer(url = segment.url)
-                SegmentType.AUDIO -> AudioRenderer(url = segment.url)
+                SegmentType.IMAGE -> DisableSelection { ImageRenderer(url = segment.url) }
+                SegmentType.VIDEO -> DisableSelection { VideoRenderer(url = segment.url) }
+                SegmentType.AUDIO -> DisableSelection { AudioRenderer(url = segment.url) }
                 SegmentType.LINK -> UrlLinkChip(
                     url = segment.url,
                     linkColor = linkColor,
                     onClick = { previewUrl = segment.url }
                 )
-                SegmentType.HTML -> HtmlRenderer(html = segment.text, url = segment.url)
-                SegmentType.FILE -> FileCardRenderer(fileName = segment.fileName, sessionId = sessionId)
-                SegmentType.STICKER -> StickerRenderer(url = segment.url)
+                SegmentType.HTML -> DisableSelection { HtmlRenderer(html = segment.text, url = segment.url) }
+                SegmentType.FILE -> DisableSelection { FileCardRenderer(fileName = segment.fileName, sessionId = sessionId) }
+                SegmentType.STICKER -> DisableSelection { StickerRenderer(url = segment.url) }
             }
             if (idx != segments.lastIndex) {
                 // 文件卡片自带圆角与描边，相邻时留出明显的间隔，否则多文件会糊成一整块。
@@ -1175,7 +1176,7 @@ fun RenderContentSegments(
         }
     }
     previewUrl?.let { url ->
-        UrlPreviewDialog(url = url, onDismiss = { previewUrl = null })
+        DisableSelection { UrlPreviewDialog(url = url, onDismiss = { previewUrl = null }) }
     }
 }
 

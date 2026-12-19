@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -241,11 +242,20 @@ private fun CompanionMonologueFooter(
 
 /**
  * 聊天设置「显示内心独白」：false 时聊天气泡完全跳过 `（内心：...）` 段，不留灰色块。
- * 仅影响渲染；消息原文、复制与搜索不变。默认 true 保持原行为。
+ * 仅影响渲染；消息原文、整条复制与搜索不变。默认 true 保持原行为。
  */
 val LocalShowInnerMonologue = staticCompositionLocalOf { true }
 /** 单会话气泡采用紧凑淡灰独白条；正文和复制仍使用原文。 */
 val LocalCompactInnerMonologue = staticCompositionLocalOf { false }
+
+/** 气泡统一处理长按选字和消息多选，避免代码和表格创建嵌套选区。 */
+internal val LocalBubbleHandlesSelection = staticCompositionLocalOf { false }
+
+@Composable
+private fun MarkdownBlockSelection(modifier: Modifier, content: @Composable () -> Unit) {
+    if (LocalBubbleHandlesSelection.current) Box(modifier) { content() }
+    else SelectionContainer(modifier, content)
+}
 
 /** 仅由单会话角色气泡提供；用户消息及其他 Markdown 页面继续沿用原配色。 */
 internal data class MarkdownBubbleColors(
@@ -888,7 +898,7 @@ private fun CodeBlockContent(
                 contentColor = colors?.onSurface ?: MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        SelectionContainer(
+        MarkdownBlockSelection(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
@@ -923,11 +933,13 @@ private fun ListRenderer(
     Column(modifier = modifier.fillMaxWidth()) {
         block.items.forEachIndexed { idx, item ->
             Row(modifier = Modifier.padding(vertical = 3.dp)) {
-                Text(
-                    text = if (block.ordered) "${idx + 1}. " else "• ",
-                    style = style.copy(lineHeight = markdownBodyLineHeight(style)),
-                    color = color
-                )
+                DisableSelection {
+                    Text(
+                        text = if (block.ordered) "${idx + 1}. " else "• ",
+                        style = style.copy(lineHeight = markdownBodyLineHeight(style)),
+                        color = color
+                    )
+                }
                 MarkdownInlineText(
                     text = parseRenderedInline(item, color, style, styleParentheses),
                     style = style.copy(lineHeight = markdownBodyLineHeight(style)),
@@ -1106,7 +1118,7 @@ private fun androidx.compose.foundation.layout.RowScope.TableCell(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+        MarkdownBlockSelection(modifier = Modifier.fillMaxWidth()) {
             MarkdownInlineText(
                 text = parseRenderedInline(text, color, style),
                 style = style.copy(textAlign = TextAlign.Center),
@@ -1131,13 +1143,15 @@ private fun MarkdownBlockToolbar(
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = contentColor,
-            modifier = Modifier.weight(1f),
-            maxLines = 1
-        )
+        DisableSelection {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor,
+                modifier = Modifier.weight(1f),
+                maxLines = 1
+            )
+        }
         IconButton(onClick = onCopy, modifier = Modifier.size(24.dp)) {
             Icon(
                 Icons.Filled.ContentCopy,
@@ -1169,55 +1183,58 @@ private fun MarkdownFullscreenDialog(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
+    DisableSelection {
+        Dialog(
+            onDismissRequest = onDismissRequest,
+            properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
             ) {
-                Row(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1
-                    )
-                    IconButton(
-                        onClick = { copyMarkdownText(context, clipboard, copyText) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Filled.ContentCopy,
-                            contentDescription = stringResource(R.string.common_copy),
-                            tint = MaterialTheme.colorScheme.onBackground
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
                         )
+                        IconButton(
+                            onClick = { copyMarkdownText(context, clipboard, copyText) }
+                        ) {
+                            Icon(
+                                Icons.Filled.ContentCopy,
+                                contentDescription = stringResource(R.string.common_copy),
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        IconButton(onClick = onDismissRequest) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.markdown_exit_fullscreen),
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
                     }
-                    IconButton(onClick = onDismissRequest) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.markdown_exit_fullscreen),
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
+                    CompositionLocalProvider(
+                        LocalMarkdownBubbleColors provides null,
+                        LocalMarkdownBubbleLinkColor provides null,
+                        LocalBubbleHandlesSelection provides false
+                    ) {
+                        content(Modifier.weight(1f).fillMaxWidth())
                     }
-                }
-                CompositionLocalProvider(
-                    LocalMarkdownBubbleColors provides null,
-                    LocalMarkdownBubbleLinkColor provides null
-                ) {
-                    content(Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
@@ -1268,12 +1285,14 @@ private fun InnerMonologueRenderer(
             .padding(horizontal = if (compact) 10.dp else 8.dp, vertical = if (compact) 8.dp else 4.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = stringResource(R.string.markdown_inner_monologue),
-                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall,
-                color = stripInk,
-                modifier = Modifier.weight(1f)
-            )
+            DisableSelection {
+                Text(
+                    text = stringResource(R.string.markdown_inner_monologue),
+                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall,
+                    color = stripInk,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             Icon(
                 if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                 contentDescription = if (expanded) stringResource(R.string.markdown_collapse) else stringResource(R.string.markdown_expand),

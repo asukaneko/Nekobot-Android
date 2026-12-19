@@ -4,8 +4,8 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.ui.platform.LocalResources
 
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.ui.platform.testTag
 import android.Manifest
@@ -75,6 +75,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -183,7 +184,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -531,9 +531,8 @@ fun ChatScreen(
     var menuExpanded by rememberSaveable(sessionId) { mutableStateOf(false) }
     var deletingMessage by remember { mutableStateOf<Message?>(null) }
     var editingMessage by remember(sessionId) { mutableStateOf<Message?>(null) }
-    var messageActionTarget by remember(sessionId) { mutableStateOf<Message?>(null) }
-    var messageActionAnchor by remember(sessionId) { mutableStateOf<androidx.compose.ui.unit.IntRect?>(null) }
-    var messageActionSegmentKey by remember(sessionId) { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
+    val messageMenu = remember(sessionId, focusManager) { MessageMenuState(focusManager) }
     var messageDetailsTarget by remember(sessionId) { mutableStateOf<Message?>(null) }
     var previewGeneratedImage by remember(sessionId) {
         mutableStateOf<LocalMessageImageEntity?>(null)
@@ -644,7 +643,6 @@ fun ChatScreen(
             ).show()
         }
     }
-    val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
     // 工作集：欢迎页可以把还没开始聊的 Agent 会话放进任意工作集（也可以再改回无工作集）
     val worksetController = rememberWorkspaceSetController()
@@ -1076,6 +1074,7 @@ fun ChatScreen(
     val chatBackgroundOpacity = ServiceContainer.prefs.chatBackgroundOpacity
 
     Scaffold(
+        modifier = messageMenu.dismissOnChatTouch(),
         containerColor = if (companionChat) companionChatPalette().background else MaterialTheme.colorScheme.background,
         topBar = {
             // 顶栏融入聊天背景，底部以发丝分割线区分内容区
@@ -1634,23 +1633,7 @@ fun ChatScreen(
                                         senderName = groupIdentity.name,
                                         showAiAvatar = if (companionChat) companionShowsAvatar(target, previousMessage, startsTimeSection) else showAiAvatar,
                                         fillAiWidth = fillAiWidth,
-                                        onLongClick = {
-                                            if (selectionMode) {
-                                                target.id?.let(viewModel::toggleSelection)
-                                            } else {
-                                                messageActionTarget = target
-                                            }
-                                        },
-                                        menuAnchorKey = messageActionSegmentKey,
-                                        onLongPressAnchor = { key, bounds ->
-                                            if (!selectionMode) {
-                                                messageActionSegmentKey = key
-                                                messageActionAnchor = bounds
-                                            }
-                                        },
-                                        onAnchorMoved = { key, bounds ->
-                                            if (messageActionSegmentKey == key) messageActionAnchor = bounds
-                                        },
+                                        menuState = messageMenu,
                                         onRegenerate = {
                                             // 首条 AI 消息（开场白）使用专用开场白重新生成
                                             if (index == 0 && !target.isUser) {
@@ -1866,20 +1849,19 @@ fun ChatScreen(
     }
 
     // 长按消息后的悬浮操作菜单（微信式，锚定在被按气泡上方/下方）
-    messageActionTarget?.let { target ->
+    messageMenu.current?.let { menu ->
+        val target = menu.target
+        val copy = menu.copy
+        val selectAll = menu.selectAll
         val targetId = target.id?.takeIf {
             it.isNotBlank() && it != ChatViewModel.STREAMING_ID
         }
-        val dismissMenu = {
-            messageActionTarget = null
-            messageActionAnchor = null
-            messageActionSegmentKey = null
-        }
+        val dismissMenu = messageMenu::close
+        BackHandler(enabled = menu.hasSelection, onBack = dismissMenu)
         val actions = buildList {
             add(MessageMenuAction(stringResource(R.string.common_copy), Icons.Filled.ContentCopy,
-                testTag = "message-action-copy", showInCompactToolbar = true) {
-                clipboard.setText(AnnotatedString(target.displayContent))
-                dismissMenu()
+                enabled = copy != null, testTag = "message-action-copy", showInCompactToolbar = true) {
+                copy?.onClick?.invoke(messageMenu)
             })
             if (companionChat && !target.isUser && !target.isLocalCommandMessage()) {
                 add(MessageMenuAction(stringResource(R.string.chat_menu_regenerate), Icons.Filled.Refresh,
@@ -1926,7 +1908,17 @@ fun ChatScreen(
         val diagnosticAction = if (!target.isUser && targetId != null && ServiceContainer.prefs.isLocalMode)
             listOf(MessageMenuAction(stringResource(R.string.problem_diag_export), Icons.Filled.BugReport,
                 testTag = "message-action-diagnostic") { dismissMenu(); problemDiagnosticReply = targetId }) else emptyList()
-        MessageActionPopup(anchor = messageActionAnchor, actions = actions, moreActions = moreActions + diagnosticAction, onDismiss = dismissMenu)
+        val selectionActions = if (selectAll != null) listOf(
+            MessageMenuAction(stringResource(R.string.common_select_all), Icons.Filled.SelectAll,
+                testTag = "message-action-select-all") { selectAll.onClick(messageMenu) }
+        ) else emptyList()
+        MessageActionPopup(
+            anchor = menu.anchor,
+            actions = actions,
+            moreActions = selectionActions + moreActions + diagnosticAction,
+            textSelection = menu.hasSelection,
+            onDismiss = dismissMenu
+        )
     }
 
     problemDiagnosticReply?.let { replyId ->
@@ -2886,7 +2878,6 @@ private fun StreamingAssistantBubble(
                     portraitUrl = portraitUrl,
                     showAiAvatar = showAiAvatar,
                     fillAiWidth = fillAiWidth,
-                    onLongClick = {},
                     sessionId = sessionId
                 )
             }
@@ -2916,7 +2907,6 @@ private fun StreamingAssistantBubble(
         portraitUrl = portraitUrl,
         showAiAvatar = showAiAvatar,
         fillAiWidth = fillAiWidth,
-        onLongClick = {},
         sessionId = sessionId
     )
 }
@@ -2935,19 +2925,17 @@ private fun SafePlainMessageText(
         text.take(visibleChars)
     }
     Column(modifier = modifier) {
-        SelectionContainer {
-            Text(
-                text = visibleText,
-                color = color,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
+        Text(
+            text = visibleText,
+            color = color,
+            style = MaterialTheme.typography.bodyMedium
+        )
         if (visibleChars < text.length) {
             TextButton(
                 onClick = { visibleChars = (visibleChars + pageSize).coerceAtMost(text.length) },
                 modifier = Modifier.align(Alignment.End)
             ) {
-                Text(stringResource(R.string.chat_continue_remaining, text.length - visibleChars))
+                DisableSelection { Text(stringResource(R.string.chat_continue_remaining, text.length - visibleChars)) }
             }
         }
     }
@@ -2980,13 +2968,7 @@ private fun MessageBubble(
     senderName: String? = null,
     showAiAvatar: Boolean = true,
     fillAiWidth: Boolean = false,
-    onLongClick: () -> Unit,
-    /** 当前打开菜单的气泡段；只有这一段在移动时回写坐标。 */
-    menuAnchorKey: String? = null,
-    /** 长按选中这一段，并记下当时的窗口坐标。 */
-    onLongPressAnchor: (String, androidx.compose.ui.unit.IntRect?) -> Unit = { _, _ -> },
-    /** 菜单打开期间，气泡在窗口中的位置变化（例如键盘收起后布局下移）。 */
-    onAnchorMoved: (String, androidx.compose.ui.unit.IntRect) -> Unit = { _, _ -> },
+    menuState: MessageMenuState? = null,
     onRegenerate: () -> Unit = {},
     onRegenerateTts: () -> Unit = {},
     onFork: () -> Unit = {},
@@ -3333,8 +3315,14 @@ private fun MessageBubble(
                         "${message.timestamp}:${message.isUser}:${message.content.hashCode()}",
                         idx
                     )
-                    val segBounds = remember(idx) { arrayOfNulls<androidx.compose.ui.unit.IntRect>(1) }
-                    Box(
+                    MessageBubbleSegment(
+                        message = message,
+                        segmentKey = segmentKey,
+                        menuState = menuState,
+                        selectionMode = selectionMode,
+                        onToggleSelection = onToggleSelection,
+                        padding = if (standaloneSticker || segHasUserImage || assistantStickerSplit) Modifier
+                            else Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         modifier = Modifier
                             .then(messageEntranceModifier(motionRegistry, motionKey, idx, message.timestamp,
                                 ServiceContainer.prefs.dynamicMessages, isUser))
@@ -3366,25 +3354,6 @@ private fun MessageBubble(
                                     !standaloneSticker && !isUser && !assistantStickerSplit -> Modifier.border(1.dp, aiBorder, segShape)
                                     else -> Modifier
                                 }
-                            )
-                            .onGloballyPositioned { coords ->
-                                val r = coords.boundsInWindow()
-                                val rect = androidx.compose.ui.unit.IntRect(
-                                    r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt()
-                                )
-                                segBounds[0] = rect
-                                if (menuAnchorKey == segmentKey) onAnchorMoved(segmentKey, rect)
-                            }
-                            .combinedClickable(
-                                onClick = { if (selectionMode) onToggleSelection() },
-                                onLongClick = {
-                                    onLongPressAnchor(segmentKey, segBounds[0])
-                                    onLongClick()
-                                }
-                            )
-                            .then(
-                                if (standaloneSticker || segHasUserImage || assistantStickerSplit) Modifier
-                                else Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                             )
                     ) {
                         if (segHasUserImage) {
@@ -3496,7 +3465,7 @@ private fun MessageBubble(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                CommandCapsuleChip(kind = commandStyle.kind, translucent = true)
+                                DisableSelection { CommandCapsuleChip(kind = commandStyle.kind, translucent = true) }
                                 val rest = segment.removePrefix(commandStyle.token).trim()
                                 if (rest.isNotEmpty()) {
                                     Spacer(Modifier.width(8.dp))
