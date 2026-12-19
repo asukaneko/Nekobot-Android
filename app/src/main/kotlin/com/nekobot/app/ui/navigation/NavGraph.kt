@@ -571,6 +571,7 @@ fun NekobotNavGraph() {
                 arguments = listOf(navArgument("mode") { type = NavType.StringType })
             ) { entry ->
                 ModeHomeScreen(
+                    onProjects = { id -> navController.navigate(id?.let(Routes::project) ?: Routes.PROJECTS) },
                     modeValue = entry.arguments?.getString("mode").orEmpty(),
                     onBack = { navController.popBackStack() },
                     onHome = {
@@ -948,11 +949,25 @@ fun NekobotNavGraph() {
             composable(Routes.RELATIONSHIP_BACKGROUND) {
                 com.nekobot.app.ui.screens.settings.RelationshipBackgroundScreen(onBack = { navController.popBackStack() })
             }
+            composable(Routes.PROJECTS) {
+                com.nekobot.app.ui.screens.projects.ProjectCenterScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigate = { navController.navigate(it) }
+                )
+            }
+            composable(Routes.PROJECT, arguments = listOf(navArgument("projectId") { type = NavType.StringType })) { entry ->
+                com.nekobot.app.ui.screens.projects.ProjectScreen(
+                    id = entry.arguments?.getString("projectId").orEmpty(),
+                    onBack = { navController.popBackStack() },
+                    onNavigate = { navController.navigate(it) }
+                )
+            }
             composable(
                 route = Routes.WORKSPACE,
                 arguments = listOf(navArgument("sessionId") { type = NavType.StringType })
             ) { entry ->
                 WorkspaceScreen(
+                    onOpenProject = { navController.navigate(Routes.project(it)) },
                     sessionId = entry.arguments?.getString("sessionId").orEmpty(),
                     onBack = { navController.popBackStack() }
                 )
@@ -966,6 +981,7 @@ fun NekobotNavGraph() {
                 )
             ) { entry ->
                 WorkspaceScreen(
+                    onOpenProject = { navController.navigate(Routes.project(it)) },
                     sessionId = entry.arguments?.getString("sessionId").orEmpty(),
                     focusPath = entry.arguments?.getString("path"),
                     focusIsDirectory = entry.arguments?.getBoolean("dir") == true,

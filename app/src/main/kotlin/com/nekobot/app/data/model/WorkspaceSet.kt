@@ -14,7 +14,8 @@ data class WorkspaceSet(
     val createdAt: String? = null,
     val updatedAt: String? = null,
     /** 当前已加入工作集的会话数量（列表/选择器展示用）。 */
-    val sessionCount: Int = 0
+    val sessionCount: Int = 0,
+    val memberIds: Set<String> = emptySet()
 ) {
     /** 选择器里的一行文案：名称 + 会话数。 */
     val displayName: String get() = name.trim().ifBlank { id }

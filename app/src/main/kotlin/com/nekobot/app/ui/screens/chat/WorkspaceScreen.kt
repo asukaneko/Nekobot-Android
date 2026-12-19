@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Close
@@ -803,7 +804,8 @@ fun WorkspaceScreen(
     onBack: () -> Unit,
     /** 全局搜索跳转时携带的工作区相对路径。 */
     focusPath: String? = null,
-    focusIsDirectory: Boolean = false
+    focusIsDirectory: Boolean = false,
+    onOpenProject: (String) -> Unit = {}
 ) {
     val viewModel: WorkspaceViewModel = viewModel()
     val files by viewModel.files.collectAsStateWithLifecycle()
@@ -1249,11 +1251,18 @@ fun WorkspaceScreen(
 
             // 工作集：会话的工作区与工作集共享；已绑定时可以换到别的工作集或移出（仅本地 Agent 会话）
             if (!isSharedTab && worksetEligible && ServiceContainer.prefs.isLocalMode) {
-                WorkspaceSetEntryRow(
-                    currentName = workspaceSetNameOf(worksetController.sets, sessionWorksetId),
-                    onClick = { showWorksetPicker = true },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    WorkspaceSetEntryRow(
+                        currentName = workspaceSetNameOf(worksetController.sets, sessionWorksetId),
+                        onClick = { showWorksetPicker = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    sessionWorksetId?.let { id ->
+                        IconButton(onClick = { onOpenProject(id) }) {
+                            Icon(Icons.Default.FolderOpen, stringResource(R.string.project_open))
+                        }
+                    }
+                }
             }
 
             Box(modifier = Modifier.fillMaxSize()) {

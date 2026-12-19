@@ -230,6 +230,124 @@ class PortableDataArchiveManagerTest {
     }
 
     @Test
+    fun projectMembershipUpdatesDefaultsAndRestoresDeletedUploads() = runBlocking {
+        val db = manager.activeDatabase()
+        val repo = com.nekobot.app.ServiceContainer.localRepository
+        val set = repo.createWorkspaceSet("Demo")
+        val original = repo.projectOverview(set.id).project
+        val config = original.copy(memory = "demo-shared", tools = repo.toolSetModes().first { it.id == "minimal" })
+        val session = LocalSessionEntity(mergeSessionId, "Example", createdAt = "now", updatedAt = "now", sessionMode = "agent")
+        try {
+            db.sessionDao().upsert(session)
+            repo.saveProject(set.id, original, config)
+            assertTrue(runCatching { repo.saveProject(set.id, original, original) }.isFailure)
+            assertTrue(repo.projectOverview(set.id).candidates.any { it.id == session.id })
+            repo.setSessionWorkspaceSet(session.id, set.id)
+            assertEquals(config.tools, repo.projectToolMode(session.id))
+            assertEquals(session.id, repo.projectOverview(set.id).members.single().id)
+            repo.uploadWorkspaceFile(session.id, "demo".toByteArray(), "demo.txt")
+            repo.deleteWorkspaceFile(session.id, "demo.txt")
+            val history = repo.projectVersions(set.id)
+            assertTrue(history.first().deleted)
+            repo.projectVersions(set.id, history.last().id)
+            assertEquals("demo", repo.downloadWorkspaceFile(session.id, "demo.txt")?.readText())
+            repo.setSessionWorkspaceSet(session.id, null)
+            assertEquals(null, repo.projectToolMode(session.id))
+            assertEquals(null, repo.workspaceSetPromptNote(requireNotNull(db.sessionDao().getById(session.id))))
+            assertTrue(repo.projectOverview(set.id).members.isEmpty())
+        } finally {
+            repo.deleteWorkspaceSet(set.id)
+            LocalWorkspaceStorage.bindSession(context.filesDir, session.id, null)
+        }
+    }
+
+    @Test
+    fun projectExportIsScopedAndRestoresSettingsVersionsAndDefaults() = runBlocking {
+        val db = manager.activeDatabase()
+        val repo = com.nekobot.app.ServiceContainer.localRepository
+        val project = repo.createWorkspaceSet("Demo A")
+        val excluded = repo.createWorkspaceSet("Demo B")
+        val root = requireNotNull(LocalWorkspaceStorage.resolveWorkspaceSet(context.filesDir, project.id))
+        val otherRoot = requireNotNull(LocalWorkspaceStorage.resolveWorkspaceSet(context.filesDir, excluded.id))
+        val file = root.resolve("sample.txt")
+        val otherId = UUID.randomUUID().toString()
+        val model = com.nekobot.app.data.local.db.LocalAiModelEntity("model-a", "Demo A", "openai_chat",
+            apiKey = "", baseUrl = "https://example.com", model = "sample", createdAt = "now")
+        val config = com.nekobot.app.data.model.WorkspaceProject(
+            memory = "demo-memory", modelId = "model-b",
+            tools = com.nekobot.app.data.local.ai.ToolSetModeCatalog.builtinModes().first(),
+            tasks = listOf(com.nekobot.app.data.model.ProjectTask("task", "demo-task", com.nekobot.app.data.model.ProjectTaskStatus.DOING))
+        )
+        try {
+            db.aiModelDao().upsert(model)
+            db.aiModelDao().upsert(model.copy(id = "model-b", priority = 2))
+            db.sessionDao().upsert(LocalSessionEntity(mergeSessionId, "Demo", createdAt = "now",
+                updatedAt = "now", sessionMode = "agent", workspaceSetId = project.id))
+            db.sessionDao().upsert(LocalSessionEntity(otherId, "Other", createdAt = "now",
+                updatedAt = "now", sessionMode = "agent", workspaceSetId = excluded.id))
+            db.messageDao().upsert(LocalMessageEntity("demo-message", mergeSessionId, "user", "sample", timestamp = "now", createdAt = "now"))
+            db.messageDao().upsert(LocalMessageEntity("other-message", otherId, "user", "other", timestamp = "now", createdAt = "now"))
+            LocalWorkspaceStorage.bindSession(context.filesDir, mergeSessionId, project.id)
+            val data = repo.projectOverview(project.id)
+            assertEquals(listOf(mergeSessionId), data.members.map { it.id })
+            assertTrue(data.candidates.none { it.id == otherId })
+            repo.saveProject(project.id, data.project, config)
+            assertFalse(repo.isSessionToolEnabled(mergeSessionId, "file_write"))
+            assertEquals("model-b", repo.getRoutedModel(mergeSessionId, "demo")?.id)
+            repo.setSessionChatModel(mergeSessionId, "model-a")
+            assertEquals("model-a", repo.getRoutedModel(mergeSessionId, "demo")?.id)
+            repo.setSessionChatModel(mergeSessionId, null)
+            assertEquals("model-b", repo.getSessionChatModels(mergeSessionId).models.first().id)
+            val prompt = repo.workspaceSetPromptNote(requireNotNull(db.sessionDao().getById(mergeSessionId)))
+            assertTrue(prompt!!.second.contains("demo-memory"))
+            assertTrue(prompt.second.contains("demo-task"))
+            file.writeText("v1")
+            ProjectFileHistory.capture(root, file)
+            file.writeText("v2")
+            otherRoot.resolve("excluded.txt").writeText("other")
+            ProjectFileHistory.capture(otherRoot, otherRoot.resolve("excluded.txt"))
+            WorkspaceSetProvenance.record(context.filesDir, project.id, mergeSessionId, listOf(file.name))
+            val bytes = ByteArrayOutputStream()
+            repo.exportProject(project.id, bytes, "")
+            val entries = mutableListOf<String>()
+            java.util.zip.ZipInputStream(ByteArrayInputStream(bytes.toByteArray())).use { zip ->
+                while (true) {
+                    val item = zip.nextEntry ?: break
+                    entries += item.name
+                    if (item.name == "data/conversations.json") {
+                        val contents = zip.readBytes().decodeToString()
+                        assertFalse(contents.contains(excluded.id))
+                        assertFalse(contents.contains(otherId))
+                        assertTrue(contents.contains("demo-message"))
+                    }
+                }
+            }
+            assertFalse(entries.any { it.contains(excluded.id) || it.contains("ai_config") })
+            LocalWorkspaceStorage.bindSession(context.filesDir, mergeSessionId, null)
+            root.deleteRecursively()
+            ProjectFileHistory.clear(root)
+            WorkspaceSetProvenance.deleteIndex(context.filesDir, project.id)
+            db.sessionDao().deleteById(mergeSessionId)
+            db.workspaceSetDao().deleteById(project.id)
+            manager.import(ByteArrayInputStream(bytes.toByteArray()), "", ProjectArchiveScope.categories)
+            val restored = manager.activeDatabase()
+            assertEquals(config, restored.workspaceSetDao().getById(project.id)?.projectData())
+            assertEquals("sample", restored.messageDao().getById("demo-message")?.content)
+            assertEquals("v2", file.readText())
+            ProjectFileHistory.restore(root, ProjectFileHistory.list(root).single().id)
+            assertEquals("v1", file.readText())
+            assertEquals(listOf(file.name), WorkspaceSetProvenance.ownedPaths(context.filesDir, project.id, mergeSessionId))
+        } finally {
+            listOf(mergeSessionId, otherId).forEach { LocalWorkspaceStorage.bindSession(context.filesDir, it, null) }
+            listOf(root, otherRoot).forEach {
+                WorkspaceSetProvenance.deleteIndex(context.filesDir, it.name)
+                ProjectFileHistory.clear(it)
+                it.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
     fun encryptedArchiveCanPreviewAndSelectivelyRestoreFiles() = runBlocking {
         // v0.8.3 exports only workspaces belonging to this profile's sessions.
         val db = NekobotDatabase.get(context, com.nekobot.app.ServiceContainer.prefs.activeDbName)

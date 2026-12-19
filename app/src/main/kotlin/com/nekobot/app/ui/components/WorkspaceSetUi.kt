@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -35,7 +36,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -138,7 +138,7 @@ class WorkspaceSetController internal constructor(private val scope: CoroutineSc
 fun rememberWorkspaceSetController(): WorkspaceSetController {
     val scope = rememberCoroutineScope()
     val controller = remember { WorkspaceSetController(scope) }
-    LaunchedEffect(controller) { controller.load() }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { controller.load() }
     return controller
 }
 
@@ -278,6 +278,7 @@ fun WorkspaceSetGroupHeader(
     sessionCount: Int,
     collapsed: Boolean,
     onToggle: () -> Unit,
+    onOpenProject: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -309,7 +310,7 @@ fun WorkspaceSetGroupHeader(
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
+            modifier = Modifier.weight(1f, fill = onOpenProject != null)
         )
         Spacer(Modifier.width(8.dp))
         Text(
@@ -318,6 +319,12 @@ fun WorkspaceSetGroupHeader(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1
         )
+        if (onOpenProject != null) {
+            IconButton(onClick = onOpenProject, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.FolderOpen, stringResource(R.string.project_open),
+                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
+            }
+        }
     }
 }
 

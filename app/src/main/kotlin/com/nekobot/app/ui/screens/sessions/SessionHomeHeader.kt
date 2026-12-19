@@ -119,6 +119,7 @@ fun SessionHomeHeaderContent(
     showListControls: Boolean = true,
     /** 是否显示「按时间 / 按工作集」切换（Agent 会话筛选下才显示）。 */
     showWorksetToggle: Boolean = false,
+    onProjects: () -> Unit = {},
     /** 当前是否为按工作集折叠展示。 */
     groupByWorkset: Boolean = false,
     onGroupByWorksetChange: (Boolean) -> Unit = {}
@@ -464,10 +465,10 @@ fun SessionHomeHeaderContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.workspace_set_list_mode),
-                    style = nekoCaptionStyle(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
+                    text = stringResource(R.string.project_center),
+                    style = nekoRowTitleStyle(),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f).clickable(onClick = onProjects).padding(vertical = 10.dp)
                 )
                 WorkspaceSetListModeToggle(
                     groupBySet = groupByWorkset,

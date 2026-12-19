@@ -3337,7 +3337,8 @@ private fun rememberToolSetSummary(sessionId: String, revision: Int): String {
     }
     // 已套用某个模式时直接显示模式名，用户一眼能看出当前会话在用哪套工具
     val matchedMode = remember(sessionId, revision) {
-        ServiceContainer.unified.sessionToolSetModeId(sessionId)?.let { modeId ->
+        if (!customized) ServiceContainer.unified.projectToolMode(sessionId)
+        else ServiceContainer.unified.sessionToolSetModeId(sessionId)?.let { modeId ->
             ServiceContainer.unified.toolSetModes().firstOrNull { it.id == modeId }
         }
     }
@@ -3372,7 +3373,9 @@ private fun resolveSessionModeId(sessionId: String): String? =
     if (ServiceContainer.unified.isSessionToolSetCustomized(sessionId)) {
         ServiceContainer.unified.sessionToolSetModeId(sessionId)
     } else {
-        ServiceContainer.unified.defaultToolSetModeId()
+        val projectMode = ServiceContainer.unified.projectToolMode(sessionId)
+        if (projectMode == null) ServiceContainer.unified.defaultToolSetModeId()
+        else projectMode.takeIf { it in ServiceContainer.unified.toolSetModes() }?.id
     }
 
 /**
@@ -3389,7 +3392,9 @@ private fun AgentToolSetDialog(
     val categories = remember { ServiceContainer.unified.toolCategories() }
     val modes = remember { ServiceContainer.unified.toolSetModes() }
     // 设置了「新会话默认工具集」时，恢复动作的语义是“恢复为默认”而非“全部启用”。
-    val hasDefault = remember { ServiceContainer.unified.defaultSessionToolIds() != null }
+    val hasDefault = remember(sessionId) {
+        ServiceContainer.unified.projectToolMode(sessionId) != null || ServiceContainer.unified.defaultSessionToolIds() != null
+    }
     var enabled by remember(sessionId) {
         mutableStateOf(ServiceContainer.unified.effectiveSessionToolIds(sessionId))
     }

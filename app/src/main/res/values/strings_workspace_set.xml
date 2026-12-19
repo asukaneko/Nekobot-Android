@@ -11,7 +11,7 @@
     <string name="workspace_set_description_hint">共同背景，会注入组内会话的提示词</string>
     <string name="workspace_set_edit_title">编辑工作集</string>
     <string name="workspace_set_delete">删除工作集</string>
-    <string name="workspace_set_delete_confirm">删除后不再共享文件，成员会话各自保留一份工作区副本。</string>
+    <string name="workspace_set_delete_confirm">将删除项目记忆、任务和文件版本。各成员会话保留一份当前文件。没有成员时，文件也会删除。</string>
     <string name="workspace_set_moved">已切换工作集</string>
     <string name="workspace_set_empty">还没有工作集</string>
     <string name="workspace_set_session_count">%1$d 个会话</string>

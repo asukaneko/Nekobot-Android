@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="project_center">프로젝트 관리</string>
+    <string name="project_open">프로젝트 열기</string>
+    <string name="project_new">새 프로젝트</string>
+    <string name="project_import">프로젝트 가져오기</string>
+    <string name="project_export">프로젝트 내보내기</string>
+    <string name="project_export_hint">설정, 메모리, 작업, 대화, 연결된 캐릭터, 파일 및 버전을 포함합니다.</string>
+    <string name="project_empty">프로젝트를 만들어 Agent 대화 간에 파일과 메모리를 공유하세요.</string>
+    <string name="project_members">대화</string>
+    <string name="project_add_member">기존 대화 추가</string>
+    <string name="project_join_hint">작업 공간을 병합하며 이름이 같은 파일은 모두 유지합니다.</string>
+    <string name="project_leave">프로젝트에서 제외</string>
+    <string name="project_leave_hint">“%1$s”에서 만들거나 가져온 파일도 함께 이동합니다.</string>
+    <string name="project_no_members">Agent 대화를 만들거나 추가하세요</string>
+    <string name="project_no_candidates">추가할 대화가 없습니다</string>
+    <string name="project_idle">대기 중</string>
+    <string name="project_tasks">작업</string>
+    <string name="project_new_task">작업 추가</string>
+    <string name="project_edit_task">작업 편집</string>
+    <string name="project_task_title">작업 내용</string>
+    <string name="project_task_count">%1$d / %2$d 완료</string>
+    <string name="project_todo">할 일</string>
+    <string name="project_doing">진행 중</string>
+    <string name="project_done">완료</string>
+    <string name="project_memory">공유 메모리</string>
+    <string name="project_memory_hint">모든 멤버 대화에서 이 메모와 결정 사항을 읽을 수 있습니다.</string>
+    <string name="project_settings">설정</string>
+    <string name="project_model">기본 모델</string>
+    <string name="project_tools">기본 도구 모음</string>
+    <string name="project_inherit">전역 설정 따르기</string>
+    <string name="project_missing_model">사용 불가, 대체 모델 사용 중</string>
+    <string name="project_defaults_hint">개별 대화 설정이 우선합니다.</string>
+    <string name="project_files">파일</string>
+    <string name="project_history">파일 변경</string>
+    <string name="project_history_hint">최근 100건, 최대 32 MiB. 4 MiB 초과 파일은 변경만 기록합니다.</string>
+    <string name="project_deleted">삭제됨</string>
+    <string name="project_restore">버전 복원</string>
+    <string name="project_restore_hint">“%1$s”을 복원할까요? 현재 파일을 먼저 저장합니다.</string>
+    <string name="project_restored">파일 복원 완료</string>
+    <string name="project_changed">프로젝트가 변경되었습니다. 다시 편집하세요.</string>
+    <string name="project_busy">프로젝트 실행을 먼저 중지하세요</string>
+    <string name="project_restore_error">복원할 수 없습니다. 파일 크기와 경로를 확인하세요</string>
+</resources>

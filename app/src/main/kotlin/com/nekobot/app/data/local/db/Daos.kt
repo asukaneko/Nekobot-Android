@@ -1635,6 +1635,18 @@ interface WorkspaceSetDao {
     @Query("UPDATE local_workspace_sets SET name = :name, description = :description, updated_at = :updatedAt WHERE id = :id")
     suspend fun update(id: String, name: String, description: String?, updatedAt: String): Int
 
+    @Query("UPDATE local_workspace_sets SET project_json = :json, updated_at = :updatedAt WHERE id = :id")
+    suspend fun updateProject(id: String, json: String, updatedAt: String): Int
+
+    @Query("""
+        SELECT id, COALESCE(NULLIF(list_title_override, ''), name) AS title, workspace_set_id AS projectId
+        FROM local_sessions
+        WHERE session_mode = 'agent' COLLATE NOCASE AND companion_mode = 0 AND id NOT GLOB 'temp_*'
+            AND (workspace_set_id = :id OR workspace_set_id IS NULL OR workspace_set_id = '')
+        ORDER BY updated_at DESC, id
+    """)
+    suspend fun projectSessions(id: String): List<com.nekobot.app.data.model.ProjectSession>
+
     @Query("UPDATE local_workspace_sets SET updated_at = :updatedAt WHERE id = :id")
     suspend fun touch(id: String, updatedAt: String): Int
 

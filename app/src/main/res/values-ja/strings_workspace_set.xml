@@ -11,7 +11,7 @@
     <string name="workspace_set_description_hint">共通の背景としてメンバーのプロンプトに注入されます</string>
     <string name="workspace_set_edit_title">ワークセットを編集</string>
     <string name="workspace_set_delete">ワークセットを削除</string>
-    <string name="workspace_set_delete_confirm">削除すると共有は解除され、各セッションはワークスペースの複製を保持します。</string>
+    <string name="workspace_set_delete_confirm">プロジェクトの記憶、タスク、履歴を削除します。現在のファイルは各会話に残ります。会話がない場合はファイルも削除されます。</string>
     <string name="workspace_set_moved">ワークセットを切り替えました</string>
     <string name="workspace_set_empty">ワークセットはまだありません</string>
     <string name="workspace_set_session_count">%1$d 件のセッション</string>

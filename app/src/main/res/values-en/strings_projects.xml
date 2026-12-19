@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="project_center">Project center</string>
+    <string name="project_open">Open project</string>
+    <string name="project_new">New project</string>
+    <string name="project_import">Import project</string>
+    <string name="project_export">Export project</string>
+    <string name="project_export_hint">Includes settings, memory, tasks, chats, linked characters, files and versions.</string>
+    <string name="project_empty">Create a project to share files and memory across Agent chats.</string>
+    <string name="project_members">Chats</string>
+    <string name="project_add_member">Add existing chat</string>
+    <string name="project_join_hint">Workspace files will be merged. Both copies of matching names are kept.</string>
+    <string name="project_leave">Remove from project</string>
+    <string name="project_leave_hint">“%1$s” will take its own files with it.</string>
+    <string name="project_no_members">Create or add an Agent chat</string>
+    <string name="project_no_candidates">No available chats</string>
+    <string name="project_idle">Idle</string>
+    <string name="project_tasks">Tasks</string>
+    <string name="project_new_task">Add task</string>
+    <string name="project_edit_task">Edit task</string>
+    <string name="project_task_title">Task</string>
+    <string name="project_task_count">%1$d of %2$d done</string>
+    <string name="project_todo">To do</string>
+    <string name="project_doing">In progress</string>
+    <string name="project_done">Done</string>
+    <string name="project_memory">Shared memory</string>
+    <string name="project_memory_hint">All member chats can read these notes and decisions.</string>
+    <string name="project_settings">Settings</string>
+    <string name="project_model">Default model</string>
+    <string name="project_tools">Default tools</string>
+    <string name="project_inherit">Use global default</string>
+    <string name="project_missing_model">Unavailable, using fallback</string>
+    <string name="project_defaults_hint">Chat overrides take priority.</string>
+    <string name="project_files">Files</string>
+    <string name="project_history">File changes</string>
+    <string name="project_history_hint">Up to 100 changes or 32 MiB. Files over 4 MiB have no snapshot.</string>
+    <string name="project_deleted">Deleted</string>
+    <string name="project_restore">Restore version</string>
+    <string name="project_restore_hint">Restore “%1$s”? The current file will be saved first.</string>
+    <string name="project_restored">File restored</string>
+    <string name="project_changed">Project changed. Edit again.</string>
+    <string name="project_busy">Stop active project runs first</string>
+    <string name="project_restore_error">Cannot restore. Check file size and path.</string>
+</resources>

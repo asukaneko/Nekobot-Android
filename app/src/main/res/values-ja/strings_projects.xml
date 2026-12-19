@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="project_center">プロジェクト管理</string>
+    <string name="project_open">プロジェクトを開く</string>
+    <string name="project_new">新規プロジェクト</string>
+    <string name="project_import">プロジェクトを読み込む</string>
+    <string name="project_export">プロジェクトを書き出す</string>
+    <string name="project_export_hint">設定、記憶、タスク、会話、関連キャラクター、ファイル、履歴を含みます。</string>
+    <string name="project_empty">プロジェクトを作成して Agent 間でファイルと記憶を共有できます。</string>
+    <string name="project_members">会話</string>
+    <string name="project_add_member">既存の会話を追加</string>
+    <string name="project_join_hint">作業ファイルを統合します。同名のファイルは両方残ります。</string>
+    <string name="project_leave">プロジェクトから外す</string>
+    <string name="project_leave_hint">「%1$s」が作成・追加したファイルも移動します。</string>
+    <string name="project_no_members">Agent の会話を作成または追加してください</string>
+    <string name="project_no_candidates">追加できる会話はありません</string>
+    <string name="project_idle">待機中</string>
+    <string name="project_tasks">タスク</string>
+    <string name="project_new_task">タスクを追加</string>
+    <string name="project_edit_task">タスクを編集</string>
+    <string name="project_task_title">タスク内容</string>
+    <string name="project_task_count">%1$d / %2$d 件完了</string>
+    <string name="project_todo">未着手</string>
+    <string name="project_doing">進行中</string>
+    <string name="project_done">完了</string>
+    <string name="project_memory">共有メモリ</string>
+    <string name="project_memory_hint">メンバー全員が参照できる方針や決定事項です。</string>
+    <string name="project_settings">設定</string>
+    <string name="project_model">既定のモデル</string>
+    <string name="project_tools">既定のツールセット</string>
+    <string name="project_inherit">全体設定に従う</string>
+    <string name="project_missing_model">利用不可、代替モデルを使用中</string>
+    <string name="project_defaults_hint">会話ごとの設定が優先されます。</string>
+    <string name="project_files">ファイル</string>
+    <string name="project_history">ファイルの変更</string>
+    <string name="project_history_hint">直近 100 件、計 32 MiB まで。4 MiB 超は変更のみ記録。</string>
+    <string name="project_deleted">削除済み</string>
+    <string name="project_restore">この版に戻す</string>
+    <string name="project_restore_hint">「%1$s」を復元しますか？現在の内容も保存されます。</string>
+    <string name="project_restored">ファイルを復元しました</string>
+    <string name="project_changed">プロジェクトが更新されました。再編集してください。</string>
+    <string name="project_busy">先にプロジェクトの実行を停止してください</string>
+    <string name="project_restore_error">復元できません。サイズとパスを確認してください</string>
+</resources>

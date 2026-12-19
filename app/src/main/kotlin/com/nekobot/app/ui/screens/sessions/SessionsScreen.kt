@@ -948,6 +948,7 @@ fun SessionsScreen(
                     // 卡片首页只留欢迎卡：筛选与分段控件交给会话列表形态与独立列表
                     showListControls = !deckHome,
                     showWorksetToggle = worksetGroupingAvailable,
+                    onProjects = { onNavigate(Routes.PROJECTS) },
                     groupByWorkset = groupByWorksetPref,
                     onGroupByWorksetChange = {
                         ServiceContainer.prefs.agentSessionGroupByWorkspaceSet = it
@@ -1068,6 +1069,9 @@ fun SessionsScreen(
                                         title = entry.title
                                             ?: stringResource(R.string.workspace_set_group_other),
                                         sessionCount = entry.sessionCount,
+                                        onOpenProject = entry.title?.let {
+                                            { onNavigate(Routes.project(entry.groupKey)) }
+                                        },
                                         collapsed = entry.collapsed,
                                         onToggle = {
                                             collapsedGroups = if (entry.collapsed) {

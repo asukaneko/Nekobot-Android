@@ -1,5 +1,7 @@
 package com.nekobot.app.data.local.ai
 
+import com.nekobot.app.data.local.ProjectFileHistory
+
 import com.google.gson.Gson
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.local.LocalImageResult
@@ -1196,6 +1198,7 @@ internal class LocalAgentToolExecutor(
         // exec 可能通过 shell 直接创建/修改/删除工作区文件（echo > file、cp、git 等），
         // 执行前后对工作区做快照对比，把这些变更纳入 git 摘要追踪。
         val snapshotBefore = snapshotWorkspaceFiles()
+        val projectBefore = ProjectFileHistory.beforeCommand(activeWorkspace)
         val timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSeconds.toLong())
         val result = runCatching {
             if (detachedJob == null) {
@@ -1219,6 +1222,9 @@ internal class LocalAgentToolExecutor(
                     hostProcAccess = !isolateCompanionMemory,
                 )
             }
+        }.also {
+            ProjectFileHistory.afterCommand(activeWorkspace, projectBefore)
+            recordWorkspaceChanges(snapshotBefore)
         }.getOrElse { error ->
             return failure(
                 error.message ?: "Linux 沙盒命令执行失败",
@@ -1227,8 +1233,6 @@ internal class LocalAgentToolExecutor(
                 "working_directory" to "/workspace",
             )
         }
-        recordWorkspaceChanges(snapshotBefore)
-
         // 前台命令随本次生成停止而中止；后台命令按用户/模型意图继续跑完，不受停止影响。
         if (detachedJob == null && (result.stopped || generationController.isStopped)) {
             return stoppedFailure(
@@ -1262,7 +1266,10 @@ internal class LocalAgentToolExecutor(
             val body = response.body ?: return failure("下载响应为空")
             val contentLength = body.contentLength()
             if (contentLength > 50L * 1024 * 1024) return failure("文件超过 50MB 限制")
+            val created = !target.exists()
+            ProjectFileHistory.capture(workspace, target)
             body.byteStream().use { it.saveLimitedDownload(target, 50L * 1024 * 1024) }
+            recordChangedPath(relativeWorkspacePath(target), created = created)
         }
         return success(
             "path" to relativeWorkspacePath(target),
@@ -1542,6 +1549,7 @@ internal class LocalAgentToolExecutor(
         val target = resolveWorkspacePath(args.workspacePath())
             ?: return failure("路径为空或超出会话工作区")
         val created = !target.exists()
+        ProjectFileHistory.capture(workspace, target)
         target.parentFile?.mkdirs()
         target.writeText(args.string("content"), Charsets.UTF_8)
         recordChangedPath(relativeWorkspacePath(target), created = created)
@@ -1578,6 +1586,7 @@ internal class LocalAgentToolExecutor(
         } else {
             original.replaceFirst(oldString, newString)
         }
+        ProjectFileHistory.capture(workspace, target)
         target.writeText(updated, Charsets.UTF_8)
         recordChangedPath(relativeWorkspacePath(target))
         return success(
@@ -1593,6 +1602,7 @@ internal class LocalAgentToolExecutor(
             ?: return failure("路径为空或超出 /workspace")
         if (!args.containsKey("content")) return failure("file_write 缺少 content")
         val created = !target.exists()
+        ProjectFileHistory.capture(workspace, target)
         target.parentFile?.mkdirs()
         val content = args.string("content")
         if (args.boolean("append")) {
@@ -1630,6 +1640,7 @@ internal class LocalAgentToolExecutor(
         } else {
             original.replaceFirst(oldString, newString)
         }
+        ProjectFileHistory.capture(workspace, target)
         target.writeText(updated, Charsets.UTF_8)
         recordChangedPath(relativeWorkspacePath(target))
         return success(
@@ -1715,6 +1726,7 @@ internal class LocalAgentToolExecutor(
         }
         val relativePath = relativeWorkspacePath(target)
         val absolutePath = target.canonicalPath
+        ProjectFileHistory.capture(workspace, target)
         return if (target.delete()) {
             recordChangedPath(relativePath)
             com.nekobot.app.data.local.WorkspaceSetProvenance.forgetForRoot(workspace, relativePath)
@@ -1775,6 +1787,7 @@ internal class LocalAgentToolExecutor(
         }
 
         val created = !output.exists()
+        ProjectFileHistory.capture(workspace, output)
         val result = EpubTextExtractor.extract(source, output)
         recordChangedPath(relativeWorkspacePath(output), created = created)
         return success(
@@ -1821,10 +1834,14 @@ internal class LocalAgentToolExecutor(
     private fun relativeWorkspacePath(file: File): String = workspacePaths.relative(file)
 
     /** 记录一次成功变更的相对路径（去重保序）。 */
-    private fun recordChangedPath(relativePath: String, created: Boolean = false) {
+    private fun recordChangedPath(relativePath: String, created: Boolean = false, captureVersion: Boolean = true) {
         if (relativePath.isNotBlank() && relativePath != ".") {
             val normalized = relativePath.removePrefix("/workspace/")
             changedPaths.add(normalized)
+            if (captureVersion && workspace != null && !normalized.startsWith("shared://")) {
+                val file = File(workspace, normalized)
+                ProjectFileHistory.capture(workspace, file, deleted = !file.exists())
+            }
             if (!created) return
             // 只登记新文件。修改共享文件不转移归属。
             com.nekobot.app.data.local.WorkspaceSetProvenance.recordForRoot(
@@ -1852,7 +1869,7 @@ internal class LocalAgentToolExecutor(
             for (child in children) {
                 if (result.size >= MAX_SNAPSHOT_FILES) return
                 val name = child.name
-                if (name == ".git") continue
+                if (name == ".git" || java.nio.file.Files.isSymbolicLink(child.toPath())) continue
                 val rel = if (prefix.isEmpty()) name else "$prefix/$name"
                 val key = if (shared) "shared://$rel" else rel
                 if (child.isDirectory) {
@@ -1877,7 +1894,8 @@ internal class LocalAgentToolExecutor(
             val prev = before[rel]
             val next = after[rel]
             if (prev == next) continue // 均不存在或完全一致
-            recordChangedPath(rel)
+            // 命令的版本由 beforeCommand / afterCommand 有界采集，避免批量生成文件时逐个读写历史。
+            recordChangedPath(rel, captureVersion = false)
             if (next == null && !rel.startsWith("shared://")) {
                 com.nekobot.app.data.local.WorkspaceSetProvenance.forgetForRoot(workspace, rel)
             }

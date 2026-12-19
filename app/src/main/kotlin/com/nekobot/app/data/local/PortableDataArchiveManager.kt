@@ -203,7 +203,8 @@ class PortableDataArchiveManager(private val context: Context) {
         password: String,
         output: OutputStream,
         appVersion: String,
-        selectedDetails: Map<PortableDataCategory, Set<String>> = emptyMap()
+        selectedDetails: Map<PortableDataCategory, Set<String>> = emptyMap(),
+        projectId: String? = null
     ): PortableArchivePreview = withContext(Dispatchers.IO) {
         require(selected.isNotEmpty()) { "请至少选择一个导出类别" }
         if (PortableDataCategory.CREDENTIALS in selected) {
@@ -214,7 +215,13 @@ class PortableDataArchiveManager(private val context: Context) {
         try {
             val db = activeDatabase()
             requirePortableTableCoverage(db)
-            val workspaceScope = WorkspaceArchiveScope.from(db)
+            val project = projectId?.let {
+                require(selected == ProjectArchiveScope.categories && selectedDetails.isEmpty())
+                requireNotNull(db.workspaceSetDao().getById(it))
+                ProjectArchiveScope(it)
+            }
+            val workspaceScope = if (project == null) WorkspaceArchiveScope.from(db)
+                else WorkspaceArchiveScope(emptySet(), setOf(project.id))
             val summaries = mutableListOf<PortableCategorySummary>()
             val fileInventory = com.google.gson.JsonArray()
             val exportedAt = OffsetDateTime.now().toString()
@@ -222,24 +229,28 @@ class PortableDataArchiveManager(private val context: Context) {
                 PortableDataCategory.entries.filter(selected::contains).forEach { category ->
                     val detailKeys = selectedDetails[category]
                     val allDetails = detailKeys.isNullOrEmpty()
-                    val selectedTables = if (allDetails) {
+                    val selectedTables = if (project != null) {
+                        category.tables.filterNot { it.startsWith("companion_") }
+                    } else if (allDetails) {
                         category.tables
                     } else {
                         category.tables.filter { "table:$it" in detailKeys }
                     }
-                    val selectedRoots = if (allDetails) {
+                    val selectedRoots = if (project != null && category == PortableDataCategory.WORKSPACE) {
+                        attachmentRoots(category).filter { it.first in setOf(WorkspaceArchiveScope.SETS_ROOT, WorkspaceArchiveScope.PROVENANCE_ROOT) }
+                    } else if (allDetails) {
                         attachmentRoots(category)
                     } else {
                         attachmentRoots(category).filter { "root:${it.first}" in detailKeys }
                     }
                     var rowCount = 0
                     var fileCount = 0
-                    val includePlotStory = category == PortableDataCategory.CONVERSATIONS &&
+                    val includePlotStory = project == null && category == PortableDataCategory.CONVERSATIONS &&
                         "local_sessions" in selectedTables &&
                         (allDetails || PLOT_STORY_DETAIL in detailKeys.orEmpty())
                     if (selectedTables.isNotEmpty() || category == PortableDataCategory.CONVERSATIONS) {
                         zip.putNextEntry(ZipEntry("data/${category.id}.json"))
-                        rowCount = writeDatabaseCategory(zip, db, category, selectedTables)
+                        rowCount = writeDatabaseCategory(zip, db, category, selectedTables, project)
                         zip.closeEntry()
                     }
                     if (includePlotStory) {
@@ -266,7 +277,8 @@ class PortableDataArchiveManager(private val context: Context) {
                             rootId,
                             root,
                             allowedWorkspaceRoots,
-                            fileInventory
+                            fileInventory,
+                            project
                         )
                     }
                     if (category == PortableDataCategory.GLOBAL_MEMORY && (allDetails || "global_memory" in detailKeys.orEmpty())) {
@@ -444,7 +456,8 @@ class PortableDataArchiveManager(private val context: Context) {
         output: OutputStream,
         db: NekobotDatabase,
         category: PortableDataCategory,
-        selectedTables: List<String> = category.tables
+        selectedTables: List<String> = category.tables,
+        project: ProjectArchiveScope? = null
     ): Int {
         var count = 0
         val writer = JsonWriter(OutputStreamWriter(output, StandardCharsets.UTF_8))
@@ -452,7 +465,12 @@ class PortableDataArchiveManager(private val context: Context) {
         writer.name("tables").beginObject()
         selectedTables.forEach { table ->
             writer.name(table).beginArray()
-            db.openHelper.readableDatabase.query("SELECT * FROM `${safeName(table)}`").use { cursor ->
+            val sql = "SELECT * FROM `${safeName(table)}`"
+            val database = db.openHelper.readableDatabase
+            val rows = if (project == null) database.query(sql)
+                else database.query("$sql WHERE ${project.predicate(table)}", arrayOf(project.id))
+            val mediaColumns = PortableImportPlanner.mediaColumns(table)
+            rows.use { cursor ->
                 while (cursor.moveToNext()) {
                     writer.beginObject()
                     cursor.columnNames.forEachIndexed { index, column ->
@@ -462,6 +480,7 @@ class PortableDataArchiveManager(private val context: Context) {
                         } else if (isDeviceLocalColumn(table, column)) {
                             writer.nullValue()
                         } else {
+                            if (project != null && column in mediaColumns) project.collectMedia(cursor.getString(index))
                             writeCursorValue(writer, cursor, index)
                         }
                     }
@@ -972,7 +991,8 @@ class PortableDataArchiveManager(private val context: Context) {
         rootId: String,
         root: File,
         workspaceScope: WorkspaceArchiveScope? = null,
-        fileInventory: JsonArray? = null
+        fileInventory: JsonArray? = null,
+        project: ProjectArchiveScope? = null
     ): Int {
         if (!root.isDirectory) return 0
         val canonicalRoot = root.canonicalFile
@@ -993,6 +1013,11 @@ class PortableDataArchiveManager(private val context: Context) {
             require(canonical.path.startsWith(canonicalRoot.path + File.separator)) { "文件路径越界" }
             val relative = canonical.relativeTo(canonicalRoot).invariantSeparatorsPath
             if (workspaceScope?.includes(rootId, relative) == false) return@forEach
+            if (project != null) {
+                if (category == PortableDataCategory.MEDIA && !project.includesMedia(canonical)) return@forEach
+                if (rootId == WorkspaceArchiveScope.SETS_ROOT &&
+                    LocalWorkspaceHistoryExporter.isSharedHistoryPath(relative.substringAfter('/'))) return@forEach
+            }
             require(file.length() <= MAX_ATTACHMENT_BYTES) { "文件 ${file.name} 超过 64 MB 限制" }
             val entryName = "files/${category.id}/$rootId/$relative"
             if (category == PortableDataCategory.EXTENSIONS && rootId == "plugin_packages" &&

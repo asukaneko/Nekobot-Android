@@ -11,7 +11,7 @@
     <string name="workspace_set_description_hint">공통 배경으로 구성원 세션의 프롬프트에 주입됩니다</string>
     <string name="workspace_set_edit_title">워크스페이스 세트 편집</string>
     <string name="workspace_set_delete">워크스페이스 세트 삭제</string>
-    <string name="workspace_set_delete_confirm">삭제하면 공유가 해제되고 각 세션은 워크스페이스 사본을 유지합니다.</string>
+    <string name="workspace_set_delete_confirm">프로젝트 메모리, 작업과 버전이 삭제됩니다. 각 대화에 현재 파일이 복사되며 멤버가 없으면 파일도 삭제됩니다.</string>
     <string name="workspace_set_moved">워크스페이스 세트를 변경했습니다</string>
     <string name="workspace_set_empty">아직 워크스페이스 세트가 없습니다</string>
     <string name="workspace_set_session_count">세션 %1$d개</string>

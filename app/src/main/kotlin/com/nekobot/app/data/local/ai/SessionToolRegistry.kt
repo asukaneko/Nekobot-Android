@@ -134,7 +134,7 @@ object SessionToolCatalog {
  * 按会话持久化的工具集选择。
  *
  * [load] 在进程启动时注入持久化来源（无 Android 依赖，便于单元测试）；
- * 会话没有保存记录时，回退到「新会话默认工具集」[loadDefaultEnabled]；
+ * 会话没有保存记录时，优先使用工作集预设，再回退到「新会话默认工具集」[loadDefaultEnabled]；
  * 两者都没有时视为“全部启用”。
  *
  * 动态工具（MCP）语义：[loadTouchedCategories] 记录用户显式改动过的大类。
@@ -150,15 +150,15 @@ class SessionToolRegistry(
     /** 「新会话默认工具集」读取；null 表示未设置默认（等同全部启用）。 */
     private val loadDefaultEnabled: () -> Set<String>? = { null },
     /** 「新会话默认工具集」中被显式改动过的大类 id。 */
-    private val loadDefaultTouchedCategories: () -> Set<String>? = { null }
+    private val loadDefaultTouchedCategories: () -> Set<String>? = { null },
+    private val loadProjectMode: (String) -> ToolSetMode? = { null }
 ) {
 
     /**
-     * 读取某会话当前启用的工具 id；会话未自定义时回退到「新会话默认工具集」，
-     * 两者都没有记录时返回 null 表示“默认全部启用”。
+     * 读取启用的工具 id，按会话、工作集、全局的顺序继承，null 表示默认全部启用。
      */
     fun enabledToolIds(sessionId: String): Set<String>? =
-        loadEnabled(sessionId) ?: loadDefaultEnabled()
+        loadEnabled(sessionId) ?: loadProjectMode(sessionId)?.toolIds ?: loadDefaultEnabled()
 
     /** 是否已为某会话单独自定制（保存过会话级记录）。 */
     fun isCustomized(sessionId: String): Boolean = loadEnabled(sessionId) != null
@@ -170,8 +170,14 @@ class SessionToolRegistry(
      * 用户显式改动过的大类 id（会话级 + 默认级并集）。
      * 只有动态大类依赖它，用于“默认启用”判断。
      */
-    fun touchedCategoryIds(sessionId: String): Set<String> =
-        loadTouchedCategories(sessionId).orEmpty() + loadDefaultTouchedCategories().orEmpty()
+    fun touchedCategoryIds(sessionId: String): Set<String> {
+        val project = loadProjectMode(sessionId)
+        if (project == null) {
+            return loadTouchedCategories(sessionId).orEmpty() + loadDefaultTouchedCategories().orEmpty()
+        }
+        if (isCustomized(sessionId)) return loadTouchedCategories(sessionId).orEmpty()
+        return if (project.includeDynamic) emptySet() else SessionToolCatalog.dynamicCategoryIds()
+    }
 
     /** 动态大类是否仍处于“默认启用”状态。 */
     private fun isDynamicCategoryDefaultOn(sessionId: String, categoryId: String): Boolean =
@@ -184,7 +190,7 @@ class SessionToolRegistry(
      * 并补上仍处于默认启用状态的动态大类工具。
      */
     fun effectiveEnabledToolIds(sessionId: String): Set<String> {
-        val saved = loadEnabled(sessionId) ?: loadDefaultEnabled()
+        val saved = enabledToolIds(sessionId)
             ?: return SessionToolCatalog.ALL_TOOL_IDS
         val defaultOnDynamic = SessionToolCatalog.categories
             .filter { isDynamicCategoryDefaultOn(sessionId, it.id) }
@@ -284,6 +290,10 @@ class SessionToolRegistry(
     }
 
     private fun persist(sessionId: String, enabled: Set<String>) {
+        // 首次微调项目预设时，继承动态工具的开关，避免切换普通工具意外放行 MCP。
+        if (loadProjectMode(sessionId) != null && !isCustomized(sessionId)) {
+            saveTouchedCategories(sessionId, touchedCategoryIds(sessionId))
+        }
         saveEnabled(sessionId, enabled)
     }
 }

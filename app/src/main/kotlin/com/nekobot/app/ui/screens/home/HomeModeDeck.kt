@@ -744,7 +744,7 @@ private fun AgentRunRow(
 
 /** 阶段文案：思考中 / 调用工具名 / 等待处理 / 运行中。 */
 @Composable
-private fun agentPhaseLabel(run: AgentRunUi): String = when (run.phase) {
+internal fun agentPhaseLabel(run: AgentRunUi): String = when (run.phase) {
     SessionActivityPhase.THINKING -> stringResource(R.string.home_mode_card_agent_run_thinking)
     SessionActivityPhase.WAITING -> stringResource(R.string.home_mode_card_agent_run_waiting)
     SessionActivityPhase.TOOL -> {

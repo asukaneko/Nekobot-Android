@@ -57,7 +57,9 @@ internal class LocalWorkspaceRepository(
             writeFile(root, bytes, fileName, keepExisting = workset != null).also { result ->
                 // 工作集里记住这个文件是本会话带来的，换工作集时只带走自己的文件
                 if (result.get("success")?.asBoolean == true) {
-                    WorkspaceSetProvenance.recordForRoot(root, sessionId, result.get("path")?.asString)
+                    val path = result.get("path").asString
+                    WorkspaceSetProvenance.recordForRoot(root, sessionId, path)
+                    ProjectFileHistory.capture(root, File(root, path))
                 }
             }
         }
@@ -371,8 +373,12 @@ internal class LocalWorkspaceRepository(
 
     private fun deleteFile(root: File, path: String): JsonObject {
         val file = resolve(root, path, allowRoot = false) ?: return unavailable("文件路径无效")
+        val previous = ProjectFileHistory.files(root, file)
+        previous.forEach { ProjectFileHistory.capture(root, it) }
+        val deleted = file.exists() && file.deleteRecursively()
+        previous.filterNot(File::exists).forEach { ProjectFileHistory.capture(root, it, deleted = true) }
         return JsonObject().apply {
-            addProperty("success", file.exists() && file.deleteRecursively())
+            addProperty("success", deleted)
             addProperty("filename", path)
         }
     }
@@ -393,8 +399,12 @@ internal class LocalWorkspaceRepository(
         val keepExisting = targetRoot.parentFile == worksetBase
         val target = if (keepExisting && candidate.exists()) WorkspaceSetMerge.uniqueFile(targetDirectory, source.name) else candidate
         if (!target.path.startsWith(targetRoot.path + File.separator)) return unavailable("目标路径无效")
+        val previous = ProjectFileHistory.files(sourceRoot, source)
+        previous.forEach { ProjectFileHistory.capture(sourceRoot, it) }
         source.copyRecursively(target, overwrite = !keepExisting)
         val removed = source.deleteRecursively()
+        previous.filterNot(File::exists).forEach { ProjectFileHistory.capture(sourceRoot, it, deleted = true) }
+        ProjectFileHistory.files(targetRoot, target).forEach { ProjectFileHistory.capture(targetRoot, it) }
         return JsonObject().apply {
             addProperty("success", removed)
             addProperty("filename", target.name)

@@ -11,7 +11,7 @@
     <string name="workspace_set_description_hint">Shared background, injected into member sessions</string>
     <string name="workspace_set_edit_title">Edit workset</string>
     <string name="workspace_set_delete">Delete workset</string>
-    <string name="workspace_set_delete_confirm">Files stop being shared; each member session keeps its own copy of the workspace.</string>
+    <string name="workspace_set_delete_confirm">Project memory, tasks and versions will be deleted. Each chat keeps a copy of current files. Without members, files are deleted too.</string>
     <string name="workspace_set_moved">Workset switched</string>
     <string name="workspace_set_empty">No worksets yet</string>
     <string name="workspace_set_session_count">%1$d sessions</string>

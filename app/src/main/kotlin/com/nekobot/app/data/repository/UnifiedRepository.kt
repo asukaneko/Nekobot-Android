@@ -739,6 +739,8 @@ class UnifiedRepository(
     fun sessionToolSetModeId(sessionId: String): String? =
         if (isLocal) local.sessionToolSetModeId(sessionId) else null
 
+    fun projectToolMode(sessionId: String) = if (isLocal) local.projectToolMode(sessionId) else null
+
     /** 把某个模式一键套用到指定会话。 */
     fun applySessionToolSetMode(sessionId: String, modeId: String) {
         if (isLocal) local.applySessionToolSetMode(sessionId, modeId)
@@ -1783,6 +1785,31 @@ class UnifiedRepository(
     }
 
     // ==================== 工作集（多会话共享工作区，仅本地模式） ====================
+
+    private suspend fun <T> projectResult(action: suspend () -> T): Resource<T> {
+        if (!isLocal) return localNotSupported("工作集")
+        return try {
+            Resource.Success(action())
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Resource.Error(failure.localizedMessage ?: ServiceContainer.getString(com.nekobot.app.R.string.common_unknown_error))
+        }
+    }
+
+    suspend fun projectOverview(id: String) = projectResult { local.projectOverview(id) }
+
+    suspend fun saveProject(
+        id: String,
+        before: com.nekobot.app.data.model.WorkspaceProject,
+        project: com.nekobot.app.data.model.WorkspaceProject
+    ) = projectResult { local.saveProject(id, before, project) }
+
+    suspend fun projectVersions(id: String, restoreId: String? = null) =
+        projectResult { local.projectVersions(id, restoreId) }
+
+    suspend fun exportProject(id: String, output: java.io.OutputStream, password: String) =
+        projectResult { local.exportProject(id, output, password) }
 
     /** 列出工作集；服务器模式没有对应端点，返回空列表。 */
     suspend fun listWorkspaceSets(): List<com.nekobot.app.data.model.WorkspaceSet> =

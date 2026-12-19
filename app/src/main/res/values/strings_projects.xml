@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="project_center">项目管理中心</string>
+    <string name="project_open">项目主页</string>
+    <string name="project_new">新建项目</string>
+    <string name="project_import">导入项目</string>
+    <string name="project_export">导出项目</string>
+    <string name="project_export_hint">包含项目设置、记忆、任务、会话、关联角色、文件及版本。</string>
+    <string name="project_empty">创建项目，让多个 Agent 会话共享文件和记忆。</string>
+    <string name="project_members">会话</string>
+    <string name="project_add_member">加入已有会话</string>
+    <string name="project_join_hint">将合并该会话的工作区文件，同名文件会分别保留。</string>
+    <string name="project_leave">移出项目</string>
+    <string name="project_leave_hint">“%1$s”将带走自己创建或带入的文件。</string>
+    <string name="project_no_members">新建或加入一个 Agent 会话</string>
+    <string name="project_no_candidates">暂无可加入的会话</string>
+    <string name="project_idle">空闲</string>
+    <string name="project_tasks">任务</string>
+    <string name="project_new_task">添加任务</string>
+    <string name="project_edit_task">编辑任务</string>
+    <string name="project_task_title">任务内容</string>
+    <string name="project_task_count">已完成 %1$d / %2$d</string>
+    <string name="project_todo">待办</string>
+    <string name="project_doing">进行中</string>
+    <string name="project_done">已完成</string>
+    <string name="project_memory">公共记忆</string>
+    <string name="project_memory_hint">所有成员会话都能读取这些约定和决定。</string>
+    <string name="project_settings">设置</string>
+    <string name="project_model">默认模型</string>
+    <string name="project_tools">默认工具集</string>
+    <string name="project_inherit">跟随全局</string>
+    <string name="project_missing_model">模型不可用，已回退</string>
+    <string name="project_defaults_hint">会话单独设置优先。</string>
+    <string name="project_files">文件</string>
+    <string name="project_history">文件变更</string>
+    <string name="project_history_hint">最近 100 条，最多 32 MiB。单文件超过 4 MiB 仅记录变更。</string>
+    <string name="project_deleted">已删除</string>
+    <string name="project_restore">恢复此版本</string>
+    <string name="project_restore_hint">恢复“%1$s”？当前内容会先保存为一个版本。</string>
+    <string name="project_restored">文件已恢复</string>
+    <string name="project_changed">项目已更新，请重新编辑</string>
+    <string name="project_busy">请先结束项目中的生成任务</string>
+    <string name="project_restore_error">无法恢复，请检查文件大小或路径</string>
+</resources>

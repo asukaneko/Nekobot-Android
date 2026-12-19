@@ -132,6 +132,7 @@ internal fun AgentModeScreen(
     /** 新建会话后进入聊天：这一页从返回栈退掉，返回时直接回首页。 */
     onChatCreated: (String) -> Unit,
     onOpenSessions: () -> Unit,
+    onProjects: (String?) -> Unit,
     onSwitchMode: (HomeMode) -> Unit,
     /** 工作集列表：新建会话时可选，侧栏按工作集折叠时用来取名称。 */
     workspaceSets: List<WorkspaceSet>,
@@ -273,6 +274,7 @@ internal fun AgentModeScreen(
                     },
                     onHome = onHome,
                     onOpenSessions = onOpenSessions,
+                    onProjects = onProjects,
                     onSwitchMode = onSwitchMode,
                     onOpenChat = { id ->
                         scope.launch { drawerState.close() }
@@ -351,10 +353,17 @@ internal fun AgentModeScreen(
                     Spacer(Modifier.height(20.dp))
                     // 工作集：新会话可以加入某个工作集（多个会话共用一个工作区）
                     if (ServiceContainer.prefs.isLocalMode) {
-                        WorkspaceSetEntryRow(
-                            currentName = activeWorksetName,
-                            onClick = { showWorksetPicker = true }
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            WorkspaceSetEntryRow(
+                                currentName = activeWorksetName,
+                                onClick = { showWorksetPicker = true },
+                                modifier = Modifier.weight(1f)
+                            )
+                            androidx.compose.material3.TextButton(onClick = { onProjects(null) },
+                                modifier = Modifier.widthIn(max = 144.dp)) {
+                                Text(stringResource(R.string.project_center))
+                            }
+                        }
                         Spacer(Modifier.height(10.dp))
                     }
                     AgentConsolePanel(input = input, creating = creating)
@@ -728,6 +737,7 @@ private fun AgentDrawerContent(
     onNewSession: () -> Unit,
     onHome: () -> Unit,
     onOpenSessions: () -> Unit,
+    onProjects: (String?) -> Unit,
     onSwitchMode: (HomeMode) -> Unit,
     onOpenChat: (String) -> Unit
 ) {
@@ -916,6 +926,12 @@ private fun AgentDrawerContent(
                     item(key = "section:${section.key}") {
                         WorkspaceSetGroupHeader(
                             title = section.title ?: stringResource(R.string.workspace_set_group_other),
+                            onOpenProject = section.worksetId?.let { id ->
+                                {
+                                    onClose()
+                                    onProjects(id)
+                                }
+                            },
                             sessionCount = section.sessionCount,
                             collapsed = sectionCollapsed,
                             onToggle = {

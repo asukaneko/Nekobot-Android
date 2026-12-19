@@ -1166,5 +1166,6 @@ data class LocalWorkspaceSetEntity(
     /** 用户可选的工作集说明；非空时注入工作集内会话的提示词栈。 */
     val description: String? = null,
     @ColumnInfo(name = "created_at") val createdAt: String,
-    @ColumnInfo(name = "updated_at") val updatedAt: String
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    @ColumnInfo(name = "project_json") val projectJson: String? = null
 )

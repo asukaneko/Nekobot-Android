@@ -176,6 +176,9 @@ import com.nekobot.app.data.model.TaskRequest
 import com.nekobot.app.data.model.ThinkingCard
 import com.nekobot.app.data.model.ThinkingStep
 import com.nekobot.app.data.model.WorkspaceSet
+import com.nekobot.app.data.model.WorkspaceProject
+import com.nekobot.app.data.model.ProjectOverview
+import com.nekobot.app.data.model.SessionChatModel
 import com.nekobot.app.data.model.TokenRankings
 import com.nekobot.app.data.model.TokenStats
 import com.nekobot.app.data.model.Tool
@@ -436,6 +439,7 @@ class LocalRepository(
     private val messageDao = db.messageDao()
     private val historyCopyMutationLock = Mutex()
     private val workspaceSetMutationLock = Mutex()
+    private val projectTools = ProjectToolDefaults()
     private val historyCopyExporter by lazy {
         appContext?.let { LocalWorkspaceHistoryExporter(it.filesDir, sessionDao, messageDao) }
     }
@@ -497,7 +501,8 @@ class LocalRepository(
             loadDefaultEnabled = { ServiceContainer.prefs.getDefaultSessionToolSet() },
             loadDefaultTouchedCategories = {
                 ServiceContainer.prefs.getDefaultSessionTouchedToolCategories()
-            }
+            },
+            loadProjectMode = projectTools::get
         )
     /**
      * 「新会话默认工具集」编辑用注册表：复用会话级的大类/单工具语义，
@@ -695,7 +700,7 @@ class LocalRepository(
         }
         val models = queueFor("chat")
         val routingPrefs = ServiceContainer.prefs
-        val sessionOrder = routingPrefs.getSessionChatModelOrder(sessionId, db.dbName)
+        val sessionOrder = preferredChatOrder(session, models, routingPrefs.getSessionChatModelOrder(sessionId, db.dbName))
         if (sessionModeOverride != "utility" && models.any { it.id in sessionOrder }) {
             return RoutedChatPlan(
                 com.nekobot.app.data.local.ai.applySessionModelOrder(models, sessionOrder)
@@ -1600,7 +1605,10 @@ class LocalRepository(
         .map { sessions -> sessions.filterNot { TemporarySession.isStale(it.id) } }
 
     suspend fun getSession(id: String): Session? = withContext(Dispatchers.IO) {
-        if (TemporarySession.isStale(id)) null else sessionDao.getById(id)?.toSession()
+        if (TemporarySession.isStale(id)) return@withContext null
+        val session = sessionDao.getById(id) ?: return@withContext null
+        syncProjectDefaults(session)
+        session.toSession()
     }
 
     /**
@@ -1663,6 +1671,7 @@ class LocalRepository(
                 error = "会话工作区不可用",
             )
 
+        val projectBefore = ProjectFileHistory.beforeCommand(workspace)
         runCatching {
             LocalLinuxSandboxCoordinator.execute(
                 context = context,
@@ -1674,7 +1683,7 @@ class LocalRepository(
                 ),
                 shouldStop = { false },
             )
-        }.fold(
+        }.also { ProjectFileHistory.afterCommand(workspace, projectBefore) }.fold(
             onSuccess = { result ->
                 LocalSandboxCommandResult(
                     command = normalizedCommand,
@@ -1699,14 +1708,87 @@ class LocalRepository(
 
     // ==================== 工作集（多会话共享工作区） ====================
 
+    private suspend fun syncProjectDefaults(session: LocalSessionEntity) {
+        val mode = session.workspaceSetId?.let { db.workspaceSetDao().getById(it)?.projectData()?.tools }
+        projectTools.update(session.id, mode)
+    }
+
+    private suspend fun preferredChatOrder(
+        session: LocalSessionEntity?,
+        models: List<LocalAiModelEntity>,
+        order: List<String>
+    ): List<String> {
+        if (models.any { it.id in order }) return order
+        val id = session?.workspaceSetId ?: return emptyList()
+        return listOfNotNull(db.workspaceSetDao().getById(id)?.projectData()?.modelId)
+    }
+
+    internal suspend fun projectOverview(id: String): ProjectOverview = withContext(Dispatchers.IO) {
+        workspaceSetMutationLock.withLock {
+            val dao = db.workspaceSetDao()
+            val set = requireNotNull(dao.getById(id))
+            val (members, candidates) = dao.projectSessions(id).partition { it.projectId == id }
+            val models = queueFor("chat").filter { it.enabled }.map { SessionChatModel(it.id, it.name, it.model, it.priority) }
+            ProjectOverview(set.toWorkspaceSet(members.size), set.projectData(), members, candidates, models)
+        }
+    }
+
+    internal suspend fun saveProject(id: String, before: WorkspaceProject, project: WorkspaceProject) =
+        withContext(Dispatchers.IO) {
+            workspaceSetMutationLock.withLock {
+                val dao = db.workspaceSetDao()
+                val members = dao.listMembers().filter { it.workspaceSetId == id }
+                db.withTransaction {
+                    check(dao.getById(id)?.projectData() == before) { ServiceContainer.getString(R.string.project_changed) }
+                    check(dao.updateProject(id, WorkspaceProjectData.encode(project), nowIso()) == 1)
+                }
+                members.forEach { projectTools.update(it.id, project.tools) }
+            }
+        }
+
+    internal suspend fun projectVersions(id: String, restoreId: String? = null) = withContext(Dispatchers.IO) {
+        workspaceSetMutationLock.withLock {
+            val dao = db.workspaceSetDao()
+            requireNotNull(dao.getById(id))
+            val root = requireNotNull(LocalWorkspaceStorage.resolveWorkspaceSet(requireNotNull(appContext).filesDir, id))
+            if (restoreId != null) {
+                requireWorkspaceSetIdle(dao.listMembers().filter { it.workspaceSetId == id }.map { it.id })
+                ProjectFileHistory.restore(root, restoreId)
+            }
+            ProjectFileHistory.list(root)
+        }
+    }
+
+    internal suspend fun exportProject(id: String, output: java.io.OutputStream, password: String) =
+        withContext(Dispatchers.IO) {
+            workspaceSetMutationLock.withLock {
+                val context = requireNotNull(appContext)
+                val members = db.workspaceSetDao().listMembers().filter { it.workspaceSetId == id }
+                requireWorkspaceSetIdle(members.map { it.id })
+                PortableDataArchiveManager(context).export(
+                    selected = ProjectArchiveScope.categories,
+                    password = password,
+                    output = output,
+                    appVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty(),
+                    projectId = id
+                )
+            }
+        }
+
     /** 列出全部工作集，附带成员会话数量。 */
     suspend fun listWorkspaceSets(): List<WorkspaceSet> = withContext(Dispatchers.IO) {
         workspaceSetMutationLock.withLock {
             val dao = db.workspaceSetDao()
             val members = dao.listMembers()
             appContext?.filesDir?.let { LocalWorkspaceStorage.refreshBindings(it, db) }
-            val counts = members.groupingBy { it.workspaceSetId }.eachCount()
-            dao.listAll().map { it.toWorkspaceSet(counts[it.id] ?: 0) }
+            val memberIds = members.groupBy({ it.workspaceSetId }, { it.id })
+            val sets = dao.listAll()
+            val modes = sets.associate { it.id to it.projectData().tools }
+            members.forEach { projectTools.update(it.id, modes[it.workspaceSetId]) }
+            sets.map { set ->
+                val ids = memberIds[set.id].orEmpty().toSet()
+                set.toWorkspaceSet(ids.size).copy(memberIds = ids)
+            }
         }
     }
 
@@ -1798,7 +1880,11 @@ class LocalRepository(
                         .forEach { it.delete() }
                     !shared.exists()
                 }
-                if (removed) WorkspaceSetProvenance.deleteIndex(filesDir, id)
+                members.forEach { projectTools.update(it, null) }
+                if (removed) {
+                    WorkspaceSetProvenance.deleteIndex(filesDir, id)
+                    ProjectFileHistory.clear(shared)
+                }
                 members.forEach(LocalLinuxSandboxCoordinator::stopTerminal)
                 true
             }
@@ -1807,7 +1893,7 @@ class LocalRepository(
 
     private fun requireWorkspaceSetIdle(sessionIds: Collection<String>) {
         check(ServiceContainer.generatingSessions.value.none { it in sessionIds }) {
-            "请先结束成员会话的生成任务"
+            ServiceContainer.getString(R.string.project_busy)
         }
     }
 
@@ -1836,8 +1922,10 @@ class LocalRepository(
                     if (currentId == targetId) return@change
                     val members = dao.listMembers().filter { it.workspaceSetId == currentId || it.workspaceSetId == targetId }
                     requireWorkspaceSetIdle(members.map { it.id } + sessionId)
+                    val targetTools = targetId?.let { id ->
+                        checkNotNull(dao.getById(id)) { "工作集不存在" }.projectData().tools
+                    }
                     val target = targetId?.let { id ->
-                        checkNotNull(dao.getById(id)) { "工作集不存在" }
                         checkNotNull(LocalWorkspaceStorage.resolveWorkspaceSet(filesDir, id)) { "工作集目录不可用" }
                     }
                     if (currentId == null) LocalWorkspaceStorage.resolve(filesDir, sessionId)
@@ -1870,6 +1958,7 @@ class LocalRepository(
                         batch.rollback()
                         throw failure
                     }
+                    projectTools.update(sessionId, targetTools)
                     targetId?.let { WorkspaceSetProvenance.record(filesDir, it, sessionId, moved) }
                     currentId?.let {
                         WorkspaceSetProvenance.clearOwner(filesDir, it, sessionId)
@@ -1907,12 +1996,12 @@ class LocalRepository(
     )
 
     /**
-     * 工作集说明（注入提示词栈用）：没有加入工作集、或工作集没写说明时返回 null。
+     * 工作集说明、公共记忆与未完成任务共用工作集提示词项。
      */
     internal suspend fun workspaceSetPromptNote(session: LocalSessionEntity): Pair<String, String>? {
         val id = session.workspaceSetId?.takeIf { it.isNotBlank() } ?: return null
         val set = db.workspaceSetDao().getById(id) ?: return null
-        val note = set.description?.trim().orEmpty()
+        val note = WorkspaceProjectData.prompt(set.description, set.projectData())
         if (note.isEmpty()) return null
         return set.name to note
     }
@@ -2234,10 +2323,12 @@ class LocalRepository(
         )
         val entity = workspaceSetMutationLock.withLock {
             // 工作集只对本地 Agent 会话生效；临时会话不落成员标记（进程结束就没了）。
-            val workspaceSetId = req.workspaceSetId
+            val workspaceSet = req.workspaceSetId
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() && !temporary && !req.companionMode && req.sessionMode.equals("agent", true) }
-                ?.takeIf { db.workspaceSetDao().getById(it) != null }
+                ?.let { db.workspaceSetDao().getById(it) }
+            val workspaceSetId = workspaceSet?.id
+            val projectMode = workspaceSet?.projectData()?.tools
             val entity = if (workspaceSetId == null) draft else draft.copy(workspaceSetId = workspaceSetId)
             db.withTransaction {
                 com.nekobot.app.data.local.db.FusedCompanionSchema.installTriggers(db.openHelper.writableDatabase)
@@ -2258,6 +2349,7 @@ class LocalRepository(
                     db.companionExamplesDao().save(com.nekobot.app.data.local.db.CompanionExamplesEntity(entity.id, "waiting"))
                 }
             }
+            projectTools.update(id, projectMode)
             // 成员标记写盘：新会话的工作区直接指向工作集共享目录
             if (workspaceSetId != null) {
                 appContext?.filesDir?.let { filesDir ->
@@ -2873,6 +2965,7 @@ class LocalRepository(
             }
         }
         localBrowserTools.remove(id)?.close()
+        projectTools.update(id, null)
         // 会话退出工作集：只删成员标记与来源记录，共享目录里的文件属于整个工作集，不随会话删除
         appContext?.filesDir?.let { filesDir ->
             runCatching { LocalWorkspaceStorage.bindSession(filesDir, id, null) }
@@ -7751,6 +7844,7 @@ class LocalRepository(
         val session = sessionDao.getById(sessionId)
             ?.takeIf { it.sessionMode.equals("agent", ignoreCase = true) }
             ?: return@withContext null
+        syncProjectDefaults(session)
         val generationController = LocalGenerationController()
         val workspaceRoot = appContext?.filesDir
             ?.let { LocalWorkspaceStorage.resolve(it, sessionId) }
@@ -7974,6 +8068,7 @@ class LocalRepository(
             emit(RealtimeEvent.StreamEnd(sessionId))
             return@flow
         }
+        syncProjectDefaults(session)
         if (session.longConversationEnabled) ensureLongConversationBoundary(sessionId)
 
         if (
@@ -9339,6 +9434,8 @@ class LocalRepository(
         }
         defaultToolSetRegistry.applyToolSet(DEFAULT_TOOL_SET_ID, mode.toolIds, mode.includeDynamic)
     }
+
+    fun projectToolMode(sessionId: String): ToolSetMode? = projectTools.get(sessionId)
 
     /** 某会话实际生效的启用集合（含动态大类默认放行的 MCP 工具）。 */
     fun effectiveSessionToolIds(sessionId: String): Set<String> =
@@ -10910,8 +11007,9 @@ ${AiOutputLanguage.directive()}
                 else characterChatQueue(session?.characterId)
             val models = characterQueue ?: queueFor("chat")
             val order = ServiceContainer.prefs.getSessionChatModelOrder(sessionId, db.dbName)
+            val effectiveOrder = preferredChatOrder(session, models, order)
             com.nekobot.app.data.model.SessionChatModels(
-                models = (characterQueue ?: com.nekobot.app.data.local.ai.applySessionModelOrder(models, order)).map {
+                models = (characterQueue ?: com.nekobot.app.data.local.ai.applySessionModelOrder(models, effectiveOrder)).map {
                     com.nekobot.app.data.model.SessionChatModel(it.id, it.name, it.model, it.priority)
                 },
                 customized = characterQueue != null || models.any { it.id in order },
@@ -11784,6 +11882,7 @@ ${AiOutputLanguage.directive()}
     private suspend fun sessionAgentToolDefinitions(sessionId: String): List<Map<String, Any>> =
         runCatching {
             val session = sessionDao.getById(sessionId)
+            session?.let { syncProjectDefaults(it) }
             buildSessionAgentToolDefinitions(
                 sessionId = sessionId,
                 mcpTools = cachedMcpAgentTools,

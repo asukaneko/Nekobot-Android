@@ -104,6 +104,10 @@ object Routes {
     const val STYLE_SETTINGS = "style_settings"
     const val RELATIONSHIP_BACKGROUND = "relationship_background"
 
+    const val PROJECTS = "projects"
+    const val PROJECT = "project/{projectId}"
+    fun project(id: String) = "project/${android.net.Uri.encode(id)}"
+
     const val WORKSPACE = "workspace/{sessionId}"
     fun workspace(sessionId: String) = "workspace/$sessionId"
     /** 从全局搜索直达工作区中的文件 / 文件夹。 */

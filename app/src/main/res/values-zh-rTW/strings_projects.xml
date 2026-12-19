@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="project_center">專案管理中心</string>
+    <string name="project_open">專案首頁</string>
+    <string name="project_new">新增專案</string>
+    <string name="project_import">匯入專案</string>
+    <string name="project_export">匯出專案</string>
+    <string name="project_export_hint">包含專案設定、記憶、任務、對話、關聯角色、檔案與版本。</string>
+    <string name="project_empty">建立專案，讓多個 Agent 對話共用檔案和記憶。</string>
+    <string name="project_members">對話</string>
+    <string name="project_add_member">加入現有對話</string>
+    <string name="project_join_hint">將合併此對話的工作區檔案，同名檔案會分別保留。</string>
+    <string name="project_leave">移出專案</string>
+    <string name="project_leave_hint">「%1$s」將帶走自己建立或帶入的檔案。</string>
+    <string name="project_no_members">建立或加入一個 Agent 對話</string>
+    <string name="project_no_candidates">沒有可加入的對話</string>
+    <string name="project_idle">閒置</string>
+    <string name="project_tasks">任務</string>
+    <string name="project_new_task">新增任務</string>
+    <string name="project_edit_task">編輯任務</string>
+    <string name="project_task_title">任務內容</string>
+    <string name="project_task_count">已完成 %1$d / %2$d</string>
+    <string name="project_todo">待辦</string>
+    <string name="project_doing">進行中</string>
+    <string name="project_done">已完成</string>
+    <string name="project_memory">共用記憶</string>
+    <string name="project_memory_hint">所有成員對話都能讀取這些約定和決定。</string>
+    <string name="project_settings">設定</string>
+    <string name="project_model">預設模型</string>
+    <string name="project_tools">預設工具集</string>
+    <string name="project_inherit">跟隨全域</string>
+    <string name="project_missing_model">模型無法使用，已回退</string>
+    <string name="project_defaults_hint">對話個別設定優先。</string>
+    <string name="project_files">檔案</string>
+    <string name="project_history">檔案變更</string>
+    <string name="project_history_hint">最近 100 筆，最多 32 MiB。單檔超過 4 MiB 僅記錄變更。</string>
+    <string name="project_deleted">已刪除</string>
+    <string name="project_restore">還原此版本</string>
+    <string name="project_restore_hint">還原「%1$s」？目前內容會先儲存為一個版本。</string>
+    <string name="project_restored">檔案已還原</string>
+    <string name="project_changed">專案已更新，請重新編輯</string>
+    <string name="project_busy">請先結束專案中的生成任務</string>
+    <string name="project_restore_error">無法還原，請檢查檔案大小或路徑</string>
+</resources>

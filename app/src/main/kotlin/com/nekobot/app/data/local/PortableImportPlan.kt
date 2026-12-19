@@ -337,6 +337,9 @@ internal class PortableImportPlanner(private val sql: PortableImportSql, private
                 col.type.contains("REAL", true) -> JsonPrimitive(value.asDouble.also { require(it.isFinite()) { "无效数值字段" } })
                 else -> { require(value.isJsonPrimitive) { "无效文本字段" }; JsonPrimitive(value.asString) }
             }
+            if (table == "local_workspace_sets" && name == "project_json" && !normalized.isJsonNull) {
+                WorkspaceProjectData.decode(normalized.asString)
+            }
             result.add(name, normalized)
         }
         val key = primaryKey(table, result)
@@ -416,7 +419,7 @@ internal class PortableImportPlanner(private val sql: PortableImportSql, private
 
     companion object {
         val EXECUTABLE_TABLES = setOf("local_ai_models", "local_hooks", "local_tasks", "local_workflows", "local_skills", "local_tools", "local_mcp_servers", "local_api_keys", "local_oauth_accounts")
-        private fun mediaColumns(table: String): Set<String> = when (table) {
+        fun mediaColumns(table: String): Set<String> = when (table) {
             "local_sessions" -> setOf("portrait", "sender_avatar", "character_avatar")
             "local_characters" -> setOf("portrait", "avatar")
             "local_world_books" -> setOf("cover_url")
