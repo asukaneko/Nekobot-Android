@@ -31,6 +31,7 @@ internal val localExecutableToolIds = setOf(
     "browser_use",
     "plugin_use",
     "get_date_time",
+    "tool_search",
     "todo_write",
     "todo_read",
     "ask_user_question",
@@ -375,6 +376,8 @@ internal class LocalAgentToolExecutor(
     /** 安装确认请求回调：把 PluginInstallConfirmationRequest 转发到会话界面弹窗。 */
     private val onPluginInstallConfirmationRequired: (PluginInstallConfirmationRequest) -> Unit = {},
     private val isolateCompanionMemory: Boolean = false,
+    /** M5：当前任务权限范围；缺少应用数据权限时不挂载宿主 /app 与 /proc。 */
+    private val permissionScopeProvider: (() -> AgentToolPermissionScope?)? = null,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -1200,6 +1203,7 @@ internal class LocalAgentToolExecutor(
         val snapshotBefore = snapshotWorkspaceFiles()
         val projectBefore = ProjectFileHistory.beforeCommand(activeWorkspace)
         val timeoutMs = TimeUnit.SECONDS.toMillis(timeoutSeconds.toLong())
+        val hostProcAccess = sandboxHostProcAccess(isolateCompanionMemory, permissionScopeProvider?.invoke())
         val result = runCatching {
             if (detachedJob == null) {
                 LocalLinuxSandboxCoordinator.execute(
@@ -1209,7 +1213,7 @@ internal class LocalAgentToolExecutor(
                     command = command,
                     timeoutMs = timeoutMs,
                     shouldStop = { generationController.isStopped },
-                    hostProcAccess = !isolateCompanionMemory,
+                    hostProcAccess = hostProcAccess,
                 )
             } else {
                 LocalLinuxSandboxCoordinator.executeDetached(
@@ -1219,7 +1223,7 @@ internal class LocalAgentToolExecutor(
                     command = command,
                     timeoutMs = timeoutMs,
                     onProcessStarted = { process -> detachedJob.process = process },
-                    hostProcAccess = !isolateCompanionMemory,
+                    hostProcAccess = hostProcAccess,
                 )
             }
         }.also {

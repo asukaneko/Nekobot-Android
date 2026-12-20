@@ -59,6 +59,7 @@ class ToolSetModeCatalogTest {
         assertTrue(android.contains("android_ui_click"))
         assertTrue(android.contains("android_open_app"))
         assertTrue(android.contains("android_screenshot"))
+        assertTrue(android.contains("tool_search"))
         assertTrue(android.contains("search_web"))
         assertFalse(android.any { it.startsWith("db_") })
         assertFalse(mode(ToolSetModeCatalog.ANDROID_MODE_ID).includeDynamic)

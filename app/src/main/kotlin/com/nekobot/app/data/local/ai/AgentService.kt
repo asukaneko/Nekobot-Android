@@ -489,6 +489,8 @@ data class ToolLoopSession(
     val contextBudgetTokens: () -> Int = { 0 },
     val preserveConversation: Boolean = false,
     val inputOverheadTokens: Int = 0,
+    /** M5：工具定义随按需发现变化时，按当前消息重新估算输入开销。 */
+    val inputOverheadTokensProvider: ((List<Map<String, Any>>) -> Int)? = null,
     /** 分派层工具超时（毫秒），按工具 id 取值；返回 0 表示不设超时。 */
     val toolTimeoutMs: (String) -> Long = { AgentToolLimits.toolTimeoutMs(it) },
     /** 本轮运行预算（token / 墙钟）。 */
@@ -1352,6 +1354,8 @@ suspend fun runToolCallLoop(
     contextOutputReserveRatio: Double = 0.2,
     preserveConversation: Boolean = false,
     inputOverheadTokens: Int = 0,
+    /** M5：工具定义随按需发现变化时，按当前消息重新估算输入开销。 */
+    inputOverheadTokensProvider: ((List<Map<String, Any>>) -> Int)? = null,
     /**
      * 分派层工具超时（毫秒），按工具 id 取值；返回 0 或负数表示不设超时。
      *
@@ -1611,7 +1615,9 @@ suspend fun runToolCallLoop(
             budgetTokens = contextBudgetTokens(),
             outputReserveRatio = contextOutputReserveRatio,
             preserveConversation = preserveConversation,
-            inputOverheadTokens = inputOverheadTokens,
+            inputOverheadTokens = inputOverheadTokensProvider
+                ?.invoke(toolMessages.map { it.toMap() })
+                ?: inputOverheadTokens,
             evidenceRef = evidenceReference
         )
         if (contextTrimNotice != null) {

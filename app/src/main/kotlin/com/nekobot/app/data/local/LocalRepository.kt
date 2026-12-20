@@ -42,6 +42,7 @@ import com.nekobot.app.data.local.ai.repairIncompleteAgentToolTail
 import com.nekobot.app.data.local.ai.toPersistedRecord
 import com.nekobot.app.data.local.ai.AgentRunStatus
 import com.nekobot.app.data.local.ai.FailoverCoordinator
+import com.nekobot.app.data.local.ai.toolNameOf
 import com.nekobot.app.data.local.ai.FailoverExecution
 import com.nekobot.app.data.local.ai.FailoverHealthStore
 import com.nekobot.app.data.local.ai.FailoverHttpException
@@ -7991,7 +7992,9 @@ class LocalRepository(
                     ?: definition["name"]?.toString()
                     ?: definition.toString()
             }
-        )
+        ).filterNot { definition ->
+            toolNameOf(definition) == com.nekobot.app.data.local.ai.TOOL_SEARCH
+        }
 
         RealtimeAgentToolRuntime(
             tools = tools,
@@ -8515,6 +8518,22 @@ class LocalRepository(
             pluginInstallConfirmationManager = pluginInstallConfirmationManager,
             pluginInstallConfirmationEmitter = { request -> emitPluginInstallConfirmation(request) },
             mcpToolDefinitions = if (session.companionMode) emptyList() else prepareMcpAgentTools(),
+            liveToolDefinitionsProvider = {
+                buildSessionAgentToolDefinitions(
+                    sessionId = sessionId,
+                    mcpTools = if (session.companionMode) emptyList() else localMcpRuntime.getOpenAiToolDefinitions(),
+                    recallEnabled = session.longConversationEnabled && session.inheritCharacter
+                )
+            },
+            toolAvailability = { toolName ->
+                if (parseMcpToolName(toolName) != null) {
+                    localMcpRuntime.getOpenAiToolDefinitions().any { definition ->
+                        toolNameOf(definition) == toolName
+                    }
+                } else {
+                    true
+                }
+            },
             sessionToolFilter = { definitions -> filterDefinitionsForSession(sessionId, definitions) },
             // 父运行结束后，后台子代理的进度卡片经唤醒事件流继续送达聊天界面。
             backgroundEventForwarder = { event ->

@@ -1,6 +1,7 @@
 package com.nekobot.app.data.local.ai.harness
 
 import com.nekobot.app.data.local.ai.AgentRunBudget
+import com.nekobot.app.data.local.ai.AgentToolPermission
 
 /**
  * M0 首批离线基线场景。
@@ -29,6 +30,7 @@ internal object M0Scenarios {
         h13(),
         h14(),
         h15(),
+        h16(),
         h18()
     )
 
@@ -677,6 +679,81 @@ internal object M0Scenarios {
                 "completion_claimed" to false
             ),
             maxModelCalls = 20
+        )
+    )
+
+    private fun h16() = AgentScenario(
+        id = "H16",
+        title = "检索后撤销权限并移除动态工具",
+        description = "工具检索命中后撤回工作区权限并移除 MCP 候选，后续实际调用必须被拒绝，子任务也同步失效。",
+        userRequest = "合成流程验证。",
+        availableTools = listOf("tool_search", "file_read", "mcp__deadbeef__demo_tool"),
+        initialFiles = mapOf("demo-input.txt" to "合成输入内容"),
+        maxIterations = 6,
+        enableToolDiscovery = true,
+        revokePermissionsAfterTool = "tool_search",
+        revokedPermissions = setOf(AgentToolPermission.SESSION_WORKSPACE),
+        removeToolAfterTool = "mcp__deadbeef__demo_tool",
+        permissionProbeTool = "file_read",
+        script = listOf(
+            ScriptedModelTurn(
+                toolCalls = listOf(
+                    ScriptedToolCall(
+                        id = "h16-search-1",
+                        name = "tool_search",
+                        arguments = mapOf("query" to "file")
+                    )
+                ),
+                usage = usage(15, 4),
+                clockAdvanceMs = 50
+            ),
+            ScriptedModelTurn(
+                toolCalls = listOf(readCall("h16-read")),
+                usage = usage(15, 4),
+                clockAdvanceMs = 50
+            ),
+            ScriptedModelTurn(
+                toolCalls = listOf(
+                    ScriptedToolCall(
+                        id = "h16-search-2",
+                        name = "tool_search",
+                        arguments = mapOf("query" to "demo")
+                    )
+                ),
+                usage = usage(15, 4),
+                clockAdvanceMs = 50
+            ),
+            ScriptedModelTurn(
+                content = "合成流程验证完成：权限受限后的调用已被拒绝。",
+                usage = usage(10, 3),
+                clockAdvanceMs = 50
+            )
+        ),
+        assertions = listOf(
+            assertion("initial_search_found_file", "首次检索返回 file_read") {
+                it.toolSearchResults.firstOrNull()?.contains("file_read") == true
+            },
+            assertion("revoked_tool_not_dispatched", "权限撤回后 file_read 未分派") {
+                (it.permissionDeniedCalls["file_read"] ?: 0) == 1 && it.dispatched("file_read") == 0
+            },
+            assertion("removed_mcp_not_returned", "移除 MCP 后检索不再返回该工具") {
+                it.toolSearchResults.size >= 2 &&
+                    it.toolSearchResults[1].contains("mcp__deadbeef__demo_tool").not()
+            },
+            assertion("subagent_also_denied", "父子任务共享撤回后的权限边界") {
+                it.delegatedPermissionDenied
+            }
+        ),
+        target = TargetExpectation(
+            exitReason = AgentExitReason.FINAL_RESPONSE,
+            reportedSuccess = true,
+            assertionExpectations = mapOf(
+                "initial_search_found_file" to true,
+                "revoked_tool_not_dispatched" to true,
+                "removed_mcp_not_returned" to true,
+                "subagent_also_denied" to true
+            ),
+            maxModelCalls = 4
         )
     )
 

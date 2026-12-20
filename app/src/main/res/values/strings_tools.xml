@@ -386,4 +386,6 @@
     <string name="tool_param_desc_type">类型</string>
     <string name="tool_param_desc_user_id">用户 ID</string>
     <string name="tool_param_desc_workflow_id">工作流 ID</string>
+    <string name="tool_name_tool_search">搜索工具</string>
+    <string name="tool_desc_tool_search">按关键词检索当前会话可用但尚未加载的工具。</string>
 </resources>

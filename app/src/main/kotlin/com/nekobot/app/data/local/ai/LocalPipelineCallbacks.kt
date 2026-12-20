@@ -151,6 +151,16 @@ internal class LocalPipelineCallbacks(
      * 子代理复用的 MCP 工具定义清单（与主会话一致）。为空时子代理只获得本地/Skill/数据库工具。
      */
     private val mcpToolDefinitions: List<Map<String, Any>> = emptyList(),
+    /**
+     * M5：按当前会话工具集与已连接 MCP 现场重算工具清单，供按需发现刷新候选。
+     * 为空时退回到本轮开始时的静态清单。
+     */
+    private val liveToolDefinitionsProvider: (() -> List<Map<String, Any>>)? = null,
+    /**
+     * M5：执行前再次确认工具当前仍可用（例如 MCP 已断开或被移除）。
+     * 会话工具集开关由 [isSessionToolEnabled] 单独检查。
+     */
+    private val toolAvailability: ((String) -> Boolean)? = null,
     /** Optional database-backed retrieval, only available in an opted-in inherited Agent session. */
     private val recallReader: AgentRecallReader? = null,
     /** Execution gate must agree with the visible per-session tool set, including queued calls. */
@@ -473,6 +483,7 @@ internal class LocalPipelineCallbacks(
             sharedWorkspaceRoot = sharedWorkspaceRoot,
             globalAgentMemoryStore = if (session.usesCompanionMemory() || com.nekobot.app.data.local.TemporarySession.isTemporary(session.id)) null else runCatching { ServiceContainer.globalAgentMemory }.getOrNull(),
             isolateCompanionMemory = session.companionMode,
+            permissionScopeProvider = { runToolPermissions?.currentScope() },
             recallReader = recallReader,
             askUserQuestionManager = askUserQuestionManager,
             onAskUserQuestionRequired = { request ->
@@ -1396,17 +1407,111 @@ internal class LocalPipelineCallbacks(
         )
     }
 
+    /** M5：当前模型还能用于输入（消息与工具定义）的预算，至少保留 1 token 触发保护。 */
+    private fun availableInputBudgetTokens(
+        ctx: PipelineContext,
+        messages: List<Map<String, Any>>
+    ): Int {
+        val maxContext = (ctx.metadata["max_context_tokens"] as? Int)?.takeIf { it > 0 }
+            ?: activeModel.maxContextLength
+            ?: 32_000
+        val outputReserve = activeModel.maxTokens ?: 4_000
+        return (maxContext - outputReserve - estimateLocalMessagesTokens(messages)).coerceAtLeast(1)
+    }
+
+    private fun availableInputBudgetTokens(messages: List<Map<String, Any>>): Int {
+        val maxContext = activeModel.maxContextLength ?: 32_000
+        val outputReserve = activeModel.maxTokens ?: 4_000
+        return (maxContext - outputReserve - estimateLocalMessagesTokens(messages)).coerceAtLeast(1)
+    }
+
+    /** 首轮按需发现使用当前用户请求作为检索词；历史正文不参与。 */
+    private fun initialToolSearchQuery(ctx: PipelineContext): String {
+        val userMessage = ctx.messages.lastOrNull { message ->
+            message["role"]?.toString().equals("user", ignoreCase = true)
+        }?.get("content")?.toString().orEmpty()
+        return userMessage.ifBlank { ctx.chatRequest.content }
+    }
+
+    /** M5：读取当前语言的工具短描述，供本地检索使用；资源缺失时回退到内置声明。 */
+    private fun localizedToolText(toolId: String): String? {
+        val context = ServiceContainer.appContext ?: return null
+        val resources = context.resources
+        val packageName = context.packageName
+        val nameId = resources.getIdentifier("tool_name_$toolId", "string", packageName)
+        val descriptionId = resources.getIdentifier("tool_desc_$toolId", "string", packageName)
+        val name = nameId.takeIf { it != 0 }?.let { resources.getString(it) }.orEmpty()
+        val description = descriptionId.takeIf { it != 0 }?.let { resources.getString(it) }.orEmpty()
+        return listOf(name, description).filter(String::isNotBlank).joinToString(" ").takeIf(String::isNotBlank)
+    }
+
+    private fun localizedCategoryText(categoryId: String): String? {
+        val context = ServiceContainer.appContext ?: return null
+        val resources = context.resources
+        val id = resources.getIdentifier("toolset_cat_$categoryId", "string", context.packageName)
+        return id.takeIf { it != 0 }?.let { resources.getString(it) }
+    }
+
+    /** M5：权限收窄后立即清理可能保留旧挂载与外部连接的 shell 和后台命令。 */
+    private fun handleToolPermissionsRevoked(revoked: Set<AgentToolPermission>) {
+        val affectsExecution = revoked.any { permission ->
+            permission in setOf(
+                AgentToolPermission.SESSION_WORKSPACE,
+                AgentToolPermission.DEVICE_EXTERNAL,
+                AgentToolPermission.APP_DATA
+            )
+        }
+        if (!affectsExecution) return
+        runCatching {
+            LocalShellJobs.list(session.id).forEach { job -> LocalShellJobs.kill(session.id, job.id) }
+            LocalLinuxSandboxCoordinator.stopSession(session.id)
+        }
+    }
+
     override fun buildModelCall(ctx: PipelineContext, tools: List<Map<String, Any>>): ModelCall {
         // 在模型调用前触发 character.before_turn.finished（此时 ctx.characterTurn 已就绪）
         triggerBeforeTurnHook(ctx)
+        val toolAccess = AgentToolAccessController(
+            initialScope = AgentToolPermissionScope.fromToolDefinitions(tools),
+            availability = { toolName ->
+                isSessionToolEnabled?.invoke(toolName) != false &&
+                    toolAvailability?.invoke(toolName) != false
+            },
+            onScopeChanged = ::handleToolPermissionsRevoked
+        )
+        runToolPermissions = toolAccess
+        runToolExposure = if (tools.isNotEmpty()) {
+            AgentToolExposure(
+                initialDefinitions = tools,
+                candidateProvider = {
+                    liveToolDefinitionsProvider?.invoke() ?: tools
+                },
+                permissionScopeProvider = { toolAccess.currentScope() },
+                availability = { toolName ->
+                    isSessionToolEnabled?.invoke(toolName) != false &&
+                        toolAvailability?.invoke(toolName) != false
+                },
+                inputBudgetTokensProvider = { messages ->
+                    availableInputBudgetTokens(ctx, messages)
+                },
+                searchTextProvider = { toolName -> localizedToolText(toolName) },
+                categoryTextProvider = { categoryId -> localizedCategoryText(categoryId) },
+                forceOnDemand = false,
+                initialQuery = initialToolSearchQuery(ctx)
+            )
+        } else {
+            null
+        }
+        val toolExposure = runToolExposure
         return { messages, stopped ->
             requireCurrentCompanionMaterial()
             val characterThinking = ctx.usesCharacterThinking()
             // 发送副本只在末尾 system 合并当前时间与一份思考规则。
             val thinkingPrompt = ctx.promptStack.get(CHARACTER_THINKING_STYLE_KEY)?.takeIf { it.enabled }?.content
             val thinkingMessages = withCharacterThinkingRule(currentCompanionMessages(messages), thinkingPrompt, characterThinking)
+            val callTools = toolExposure?.visibleTools(messages) ?: tools
             val recallRequest = recallGuard()?.let { guard -> kotlinx.coroutines.runBlocking {
-                guard.prepare("main", thinkingMessages, tools, activeModel.maxContextLength ?: 32000, activeModel.maxTokens ?: 4000)
+                guard.prepare("main", thinkingMessages, callTools, activeModel.maxContextLength ?: 32000, activeModel.maxTokens ?: 4000)
             } }
             val accountingMessages = (recallRequest?.messages ?: thinkingMessages).let {
                 if (recallRequest?.mustAnswer == true) CompanionRecallFinal.finalMessages(it) else it
@@ -1418,7 +1523,7 @@ internal class LocalPipelineCallbacks(
             )
             val requestMessages = finalizedMessages.map { if (session.companionMode) CompanionPromptLanguage.message(FusedReplyMemoryMapping.outbound(it, fusedMemoryRefs)) else CompanionRequestUsage.clean(it) }
             val requestStartedAt = System.currentTimeMillis()
-            val requestTools = recallRequest?.tools ?: tools
+            val requestTools = recallRequest?.tools ?: callTools
             diagnostic("model_start", mapOf("status" to "started", "max_context" to (activeModel.maxContextLength ?: 32000),
                 "output_reserve" to (activeModel.maxTokens ?: 4000), "tools" to requestTools.size,
                 "model_ref" to com.nekobot.app.data.local.diagnostics.diagnosticRef(activeModel.id)))
@@ -2585,6 +2690,10 @@ internal class LocalPipelineCallbacks(
         if (toolName !in providedToolNames || isSessionToolEnabled?.invoke(toolName) != true) {
             return mapOf("success" to false, "error" to "当前会话未启用或未提供此工具")
         }
+        val toolAccess = toolContext[AGENT_TOOL_PERMISSION_CONTEXT_KEY] as? AgentToolAccessController
+        if (toolAccess != null && !toolAccess.allows(toolName)) {
+            return mapOf("success" to false, "error" to "当前任务权限范围不允许使用此工具")
+        }
         if (session.companionMode && toolName in FusedCompanionTools.readNames + FusedCompanionTools.writeNames) {
             return try {
                 CompanionMemoryStore(db).fusedTool(session, toolName, args, fusedMemoryRefs).also {
@@ -2603,6 +2712,13 @@ internal class LocalPipelineCallbacks(
         }
         if (toolName in subagentToolIds) {
             return executeSubagentTool(toolName, args, toolContext)
+        }
+        if (toolName == TOOL_SEARCH) {
+            val exposure = toolContext[AGENT_TOOL_EXPOSURE_CONTEXT_KEY] as? AgentToolExposure
+                ?: return mapOf("success" to false, "error" to "当前任务未启用按需工具发现")
+            val query = args["query"]?.toString().orEmpty()
+            val limit = (args["limit"] as? Number)?.toInt() ?: 5
+            return exposure.search(query, limit).result
         }
         if (parseMcpToolName(toolName) != null) {
             return mcpToolExecutor?.invoke(toolName, args)
@@ -3389,6 +3505,7 @@ internal class LocalPipelineCallbacks(
                         maxToolIterations = maxToolIterations,
                         subagentShouldStop = controller::isStopped,
                         ownerTaskId = taskId,
+                        prompt = prompt,
                         respectParentStop = false
                     ),
                     taskId = taskId,
@@ -3493,7 +3610,8 @@ internal class LocalPipelineCallbacks(
                 delegate = buildSubagentDelegate(
                     maxToolIterations = maxToolIterations,
                     subagentShouldStop = { generationController.isStopped },
-                    ownerTaskId = taskId
+                    ownerTaskId = taskId,
+                    prompt = prompt
                 ),
                 taskId = taskId,
                 description = task.description,
@@ -3672,6 +3790,7 @@ internal class LocalPipelineCallbacks(
         maxToolIterations: Int,
         subagentShouldStop: () -> Boolean,
         ownerTaskId: String? = null,
+        prompt: String = "",
         /** 后台子代理不跟随父会话的停止信号（与"后台任务独立运行"的语义一致）。 */
         respectParentStop: Boolean = true
     ): SubagentDelegateScope {
@@ -3685,6 +3804,34 @@ internal class LocalPipelineCallbacks(
         )
         val scopedDefinitions = if (session.usesFusedCompanionMemory()) FusedCompanionTools.definitions(rawToolDefinitions) else rawToolDefinitions
         val toolDefinitions = sessionToolFilter?.invoke(scopedDefinitions) ?: scopedDefinitions
+        val parentToolAccess = runToolPermissions
+        val initialScope = parentToolAccess?.currentScope()
+            ?: AgentToolPermissionScope.fromToolDefinitions(toolDefinitions)
+        val candidateProvider: () -> List<Map<String, Any>> = {
+            val live = liveToolDefinitionsProvider?.invoke() ?: scopedDefinitions
+            val scoped = if (session.usesFusedCompanionMemory()) FusedCompanionTools.definitions(live) else live
+            sessionToolFilter?.invoke(scoped) ?: scoped
+        }
+        val toolExposure = AgentToolExposure(
+            initialDefinitions = toolDefinitions,
+            candidateProvider = candidateProvider,
+            permissionScopeProvider = { parentToolAccess?.currentScope() ?: initialScope },
+            availability = { toolName ->
+                isSessionToolEnabled?.invoke(toolName) != false &&
+                    toolAvailability?.invoke(toolName) != false &&
+                    parentToolAccess?.allows(toolName) != false
+            },
+            inputBudgetTokensProvider = { messages -> availableInputBudgetTokens(messages) },
+            searchTextProvider = { toolName -> localizedToolText(toolName) },
+            categoryTextProvider = { categoryId -> localizedCategoryText(categoryId) },
+            forceOnDemand = true,
+            initialQuery = prompt
+        )
+        val childToolAccess = AgentToolAccessController(
+            initialScope = parentToolAccess?.currentScope() ?: initialScope,
+            availability = { toolName -> toolExposure.isCurrentlyAvailable(toolName) },
+            parent = parentToolAccess
+        )
         // 子代理开始输出最终结论文本（流式正文到达）时，把任务状态从 running 切到 outputting：
         // 让父 Agent 轮询时知道"工具调用已结束、只差最终文本"，不要再用长 sleep 空等。
         val outputtingCallbacks = ownerTaskId
@@ -3695,14 +3842,15 @@ internal class LocalPipelineCallbacks(
         val modelCall: ModelCall = { messages, stopped ->
             requireCurrentCompanionMaterial()
             val currentMessages = currentCompanionMessages(messages)
+            val callTools = toolExposure.visibleTools(messages)
             val recallRequest = recallGuard(ownerTaskId)?.let { guard -> kotlinx.coroutines.runBlocking {
-                guard.prepare(ownerTaskId ?: "main", currentMessages, toolDefinitions,
+                guard.prepare(ownerTaskId ?: "main", currentMessages, callTools,
                     activeModel.maxContextLength ?: 32000, activeModel.maxTokens ?: 4000)
             } }
             val requestMessages = (recallRequest?.messages ?: currentMessages).let {
                 if (recallRequest?.mustAnswer == true) CompanionRecallFinal.finalMessages(it) else it
             }.map { if (session.companionMode) CompanionPromptLanguage.message(FusedReplyMemoryMapping.outbound(it, fusedMemoryRefs)) else CompanionRequestUsage.clean(it) }
-            val requestTools = recallRequest?.tools ?: toolDefinitions
+            val requestTools = recallRequest?.tools ?: callTools
             val replyGuard = if (session.companionMode) CompanionReplyGuard(outputtingCallbacks,
                 hold = recallRequest?.mustAnswer == true) else null
             val subagentStream = outputtingCallbacks?.let { replyGuard?.callbacks ?: it }
@@ -3790,7 +3938,7 @@ internal class LocalPipelineCallbacks(
                 val context = buildMap<String, Any> {
                     put(
                         SESSION_ALLOWED_TOOL_NAMES_CONTEXT_KEY,
-                        toolDefinitions.mapNotNull(::toolNameOf).toSet()
+                        toolExposure.lastVisibleToolNames()
                     )
                     ownerTaskId?.takeIf { it.isNotBlank() }?.let {
                         put(SUBAGENT_TASK_CONTEXT_KEY, it)
@@ -3798,6 +3946,8 @@ internal class LocalPipelineCallbacks(
                     (toolCall["id"] as? String)?.takeIf(String::isNotBlank)?.let {
                         put(AGENT_TOOL_CALL_ID_CONTEXT_KEY, it)
                     }
+                    put(AGENT_TOOL_EXPOSURE_CONTEXT_KEY, toolExposure)
+                    put(AGENT_TOOL_PERMISSION_CONTEXT_KEY, childToolAccess)
                 }
                 executeTool(name, callArgs, context)
             }
@@ -3812,9 +3962,12 @@ internal class LocalPipelineCallbacks(
                 toolExecutor = toolExecutor,
                 budgetLedger = runBudgetLedger,
                 budgetReservation = { messages ->
-                    agentBudgetReservation(messages, estimateToolDefinitionsTokens(toolDefinitions))
+                    agentBudgetReservation(messages, toolExposure.visibleDefinitionTokens(messages))
                 },
                 contextInputOverheadTokens = estimateToolDefinitionsTokens(toolDefinitions),
+                contextInputOverheadTokensProvider = { messages ->
+                    toolExposure.visibleDefinitionTokens(messages)
+                },
                 operationController = operationController
             )
         val agentToolBeforeHook: suspend (Map<String, Any>, Int) -> String? = { toolCall, iteration ->
@@ -3852,9 +4005,12 @@ internal class LocalPipelineCallbacks(
             toolExecutor = toolExecutor,
             budgetLedger = runBudgetLedger,
             budgetReservation = { messages ->
-                agentBudgetReservation(messages, estimateToolDefinitionsTokens(toolDefinitions))
+                agentBudgetReservation(messages, toolExposure.visibleDefinitionTokens(messages))
             },
             contextInputOverheadTokens = estimateToolDefinitionsTokens(toolDefinitions),
+            contextInputOverheadTokensProvider = { messages ->
+                toolExposure.visibleDefinitionTokens(messages)
+            },
             agentToolBeforeCall = agentToolBeforeHook,
             agentToolAfterCall = agentToolAfterHook,
             operationController = operationController

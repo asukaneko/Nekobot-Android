@@ -543,6 +543,19 @@ object BuiltinTools {
             parametersJson = params(
                 mapOf("limit" to mapOf("type" to "integer", "description" to "返回条数"))
             )
+        ),
+        BuiltinToolSpec(
+            id = "tool_search",
+            category = "basic",
+            name = "搜索工具",
+            description = "按关键词检索当前会话可用但尚未加载的工具。只返回当前任务有权限使用的工具，下一轮可直接调用。",
+            parametersJson = params(
+                mapOf(
+                    "query" to mapOf("type" to "string", "description" to "检索词，可使用工具名、类别或简短功能描述"),
+                    "limit" to mapOf("type" to "integer", "description" to "最多返回数量，默认 5，最大 10")
+                ),
+                listOf("query")
+            )
         )
     )
 

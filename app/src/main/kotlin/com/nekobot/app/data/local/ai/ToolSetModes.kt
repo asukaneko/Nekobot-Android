@@ -82,7 +82,7 @@ object ToolSetModeCatalog {
     /** 安卓：手机自动化用，屏幕操作 / 应用 / 通知 / 媒体 + 联网查询 + 任务与图片。 */
     private val ANDROID_TOOLS: Set<String> = categoriesTools(
         "android", "task", "memory", "image"
-    ) + setOf("get_date_time", "search_web", "web_fetch", "http_get")
+    ) + setOf("get_date_time", "tool_search", "search_web", "web_fetch", "http_get")
 
     /** 内置模式，顺序即 UI 展示顺序。 */
     fun builtinModes(): List<ToolSetMode> = listOf(

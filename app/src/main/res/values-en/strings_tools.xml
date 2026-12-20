@@ -386,4 +386,6 @@
     <string name="tool_param_desc_type">Type</string>
     <string name="tool_param_desc_user_id">User id</string>
     <string name="tool_param_desc_workflow_id">Workflow id</string>
+    <string name="tool_name_tool_search">Search tools</string>
+    <string name="tool_desc_tool_search">Search enabled tools in this session that are not loaded yet.</string>
 </resources>

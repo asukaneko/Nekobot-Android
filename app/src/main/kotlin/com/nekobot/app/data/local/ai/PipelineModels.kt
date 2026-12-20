@@ -206,6 +206,12 @@ open class PipelineCallbacks {
     /** M4：无进展监测；只处理有验收契约的任务。 */
     internal var runProgressMonitor: ProgressMonitor? = null
 
+    /** M5：本轮模型实际可见工具与按需发现状态；为空时保持完整工具列表。 */
+    internal var runToolExposure: AgentToolExposure? = null
+
+    /** M5：本轮任务权限范围；为空时沿用旧的会话工具集约束。 */
+    internal var runToolPermissions: AgentToolAccessController? = null
+
     open suspend fun prepareCharacterPromptSettings(ctx: PipelineContext) = Unit
 
     open fun getCompanionSpeakingPrompt(ctx: PipelineContext): String? = null

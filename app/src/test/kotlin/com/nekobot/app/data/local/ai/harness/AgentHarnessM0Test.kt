@@ -24,7 +24,7 @@ class AgentHarnessM0Test {
         assertEquals(
             listOf(
                 "H01", "H02", "H03", "H04a", "H04b", "H04c", "H04d", "H05", "H06",
-                "H09", "H09b", "H12", "H13", "H14", "H15", "H18"
+                "H09", "H09b", "H12", "H13", "H14", "H15", "H16", "H18"
             ),
             scenarios.map { it.id }
         )
@@ -131,6 +131,15 @@ class AgentHarnessM0Test {
         assertFalse("交替空转不得宣告完成", h15.observedReportedSuccess)
         assertEquals(true, h15.actualAssertions["alternating_dispatches"])
         assertTrue(h15.deviations.isEmpty())
+
+        // M5：检索后撤回权限并移除动态工具，实际调用与子任务都被拒绝。
+        val h16 = M0ScenarioRunner.run(byId.getValue("H16"))
+        assertEquals("FINAL_RESPONSE", h16.observedExitReason)
+        assertEquals(true, h16.actualAssertions["initial_search_found_file"])
+        assertEquals(true, h16.actualAssertions["revoked_tool_not_dispatched"])
+        assertEquals(true, h16.actualAssertions["removed_mcp_not_returned"])
+        assertEquals(true, h16.actualAssertions["subagent_also_denied"])
+        assertTrue("M5 权限与动态候选刷新应转为强制回归", h16.deviations.isEmpty())
 
     }
 

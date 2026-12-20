@@ -854,7 +854,10 @@ class AIPipeline {
             ctx.finalContent = com.nekobot.app.data.local.LocalLogger.str(R.string.agent_outcome_budget_unknown)
             return
         }
+        callbacks.runToolExposure = null
+        callbacks.runToolPermissions = null
         val modelCall = callbacks.buildModelCall(ctx, tools)
+        val toolExposure = callbacks.runToolExposure
         ctx.toolContext = callbacks.getWorkspaceContext(ctx)
         val preparedMessages = ctx.messages + ctx.toolCallHistory.orEmpty()
 
@@ -865,8 +868,12 @@ class AIPipeline {
             val args = normalizeAgentToolArguments(toolCall["arguments"])
 
             val executionContext = ctx.toolContext + (
-                SESSION_ALLOWED_TOOL_NAMES_CONTEXT_KEY to tools.mapNotNull(::toolNameOf).toSet()
-            ) + (AGENT_TOOL_CALL_ID_CONTEXT_KEY to (toolCall["id"] as? String).orEmpty())
+                SESSION_ALLOWED_TOOL_NAMES_CONTEXT_KEY to (toolExposure?.lastVisibleToolNames()
+                    ?: tools.mapNotNull(::toolNameOf).toSet())
+            ) + (AGENT_TOOL_CALL_ID_CONTEXT_KEY to (toolCall["id"] as? String).orEmpty()) + buildMap {
+                toolExposure?.let { put(AGENT_TOOL_EXPOSURE_CONTEXT_KEY, it) }
+                callbacks.runToolPermissions?.let { put(AGENT_TOOL_PERMISSION_CONTEXT_KEY, it) }
+            }
             val result = callbacks.executeTool(name, args, executionContext)
 
             // 处理确认请求
@@ -1009,6 +1016,9 @@ class AIPipeline {
             // 模型配置的上下文窗口即本轮输入预算：工具循环内超限时先裁剪历史工具结果，
             // 而不是等到下一轮才开始压缩（长任务常常一轮就撑满窗口）。
             inputOverheadTokens = estimateToolDefinitionsTokens(tools),
+            inputOverheadTokensProvider = { messages ->
+                toolExposure?.visibleDefinitionTokens(messages) ?: estimateToolDefinitionsTokens(tools)
+            },
             contextBudgetTokens = {
                 // 由 process() 写入的 max_context_tokens（= 模型配置的 token 上限）。
                 (ctx.metadata["max_context_tokens"] as? Int)?.takeIf { it > 0 } ?: 0
@@ -1017,7 +1027,10 @@ class AIPipeline {
             budget = resolveAgentRunBudget(),
             budgetLedger = budgetLedger,
             budgetReservation = { messages ->
-                callbacks.agentBudgetReservation(messages, estimateToolDefinitionsTokens(tools))
+                callbacks.agentBudgetReservation(
+                    messages,
+                    toolExposure?.visibleDefinitionTokens(messages) ?: estimateToolDefinitionsTokens(tools)
+                )
             },
             evidenceReference = { message -> callbacks.agentToolEvidenceReference(ctx, message) },
             operationController = callbacks.runOperationController,
@@ -1070,6 +1083,9 @@ class AIPipeline {
             )
             ctx.metadata[AGENT_METADATA_EXIT_REASON] = loopResult.exitReason.name
             ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = outcome.completed
+            toolExposure?.snapshot()?.toMap()?.let { snapshot ->
+                ctx.metadata[AGENT_METADATA_TOOL_EXPOSURE] = snapshot
+            }
             loopResult.taskVerdict?.let { verdict ->
                 ctx.metadata[AGENT_METADATA_VERDICT_STATUS] = verdict.status
             }

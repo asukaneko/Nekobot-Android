@@ -171,6 +171,7 @@ internal object SubagentRunner {
             budgetLedger = delegate.budgetLedger,
             budgetReservation = delegate.budgetReservation,
             inputOverheadTokens = delegate.contextInputOverheadTokens,
+            inputOverheadTokensProvider = delegate.contextInputOverheadTokensProvider,
             operationController = delegate.operationController
         )
         return try {
@@ -335,6 +336,8 @@ internal class SubagentDelegateScope(
     },
     /** 与主任务一致，上下文预算需预留子代理工具定义的 token。 */
     internal val contextInputOverheadTokens: Int = 0,
+    /** M5：按当前可见工具定义动态计算输入开销。 */
+    internal val contextInputOverheadTokensProvider: ((List<Map<String, Any>>) -> Int)? = null,
     /** 返回非空字符串表示拦截本次子代理工具调用。 */
     internal val agentToolBeforeCall: (suspend (Map<String, Any>, Int) -> String?)? = null,
     internal val agentToolAfterCall: (suspend (Map<String, Any>, Map<String, Any>, Int) -> Unit)? = null,

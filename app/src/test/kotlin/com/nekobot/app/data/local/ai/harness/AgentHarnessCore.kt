@@ -8,6 +8,10 @@ import com.nekobot.app.data.local.ai.AgentRunBudgetLedger
 import com.nekobot.app.data.local.ai.AgentBudgetReservationRequest
 import com.nekobot.app.data.local.ai.AgentTaskAcceptanceController
 import com.nekobot.app.data.local.ai.AgentTaskScope
+import com.nekobot.app.data.local.ai.AgentToolAccessController
+import com.nekobot.app.data.local.ai.AgentToolExposure
+import com.nekobot.app.data.local.ai.AgentToolPermission
+import com.nekobot.app.data.local.ai.AgentToolPermissionScope
 import com.nekobot.app.data.local.ai.ProgressMonitor
 import com.nekobot.app.data.local.ai.TaskFileObservation
 import com.nekobot.app.data.local.ai.TaskVerificationEnvironment
@@ -236,11 +240,15 @@ internal class InMemoryToolEnvironment(
     private val faults: List<ToolFault> = emptyList(),
     availableTools: List<String> = listOf("file_read", "file_write")
 ) {
-    private val allowedTools = availableTools.toSet()
+    private val allowedTools = availableTools.toMutableSet()
     private val files = LinkedHashMap<String, String>(initialFiles)
     private val callCounts = LinkedHashMap<String, Int>()
     private val effectCountsByTarget = LinkedHashMap<String, Int>()
     private val dispatchCountsByTool = LinkedHashMap<String, Int>()
+    private val permissionDeniedByTool = LinkedHashMap<String, Int>()
+    private val toolSearchResultSets = mutableListOf<Set<String>>()
+    private var toolAccess: AgentToolAccessController? = null
+    private var toolExposure: AgentToolExposure? = null
     var successfulToolCalls: Int = 0
         private set
     var failedToolCalls: Int = 0
@@ -249,9 +257,42 @@ internal class InMemoryToolEnvironment(
     val fileContents: Map<String, String> get() = files.toMap()
     val effectCounts: Map<String, Int> get() = effectCountsByTarget.toMap()
     val dispatchCounts: Map<String, Int> get() = dispatchCountsByTool.toMap()
+    val permissionDeniedCalls: Map<String, Int> get() = permissionDeniedByTool.toMap()
+    val toolSearchResults: List<Set<String>> get() = toolSearchResultSets.toList()
     val toolInvocationCount: Int get() = dispatchCountsByTool.values.sum()
 
     fun effectCountForFile(path: String): Int = effectCountsByTarget["file:$path"] ?: 0
+
+    fun attachToolRuntime(
+        access: AgentToolAccessController,
+        exposure: AgentToolExposure
+    ) {
+        toolAccess = access
+        toolExposure = exposure
+    }
+
+    fun isToolAvailable(name: String): Boolean = name in allowedTools
+
+    fun removeTool(name: String) {
+        allowedTools.remove(name)
+    }
+
+    fun availableToolDefinitions(): List<Map<String, Any>> = allowedTools.map { name ->
+        val description = when (name) {
+            "tool_search" -> "按关键词检索可用工具"
+            "file_read" -> "读取会话工作区中的合成示例文件"
+            "file_write" -> "向会话工作区写入合成示例文件"
+            else -> "合成外部工具 $name"
+        }
+        mapOf(
+            "type" to "function",
+            "function" to mapOf(
+                "name" to name,
+                "description" to description,
+                "parameters" to mapOf("type" to "object", "properties" to emptyMap<String, Any>())
+            )
+        )
+    }
 
     /** M4 只读验收：与工具输出共用一个内存文件视图，不产生副作用。 */
     fun readForVerification(path: String): String? {
@@ -278,6 +319,11 @@ internal class InMemoryToolEnvironment(
             val args = rawArgs.entries
                 .filter { it.key != null }
                 .associate { it.key.toString() to (it.value ?: "") }
+            if (toolAccess?.allows(name) == false) {
+                permissionDeniedByTool[name] = (permissionDeniedByTool[name] ?: 0) + 1
+                failedToolCalls += 1
+                return@executor mapOf("success" to false, "error" to "当前任务权限范围不允许使用此工具")
+            }
             val number = (callCounts[name] ?: 0) + 1
             callCounts[name] = number
             dispatchCountsByTool[name] = (dispatchCountsByTool[name] ?: 0) + 1
@@ -294,6 +340,21 @@ internal class InMemoryToolEnvironment(
                 throw ToolLoopExit("合成确认提示：需要用户确认后继续")
             }
             when (name) {
+                "tool_search" -> {
+                    val exposure = toolExposure
+                    if (exposure == null) {
+                        failedToolCalls += 1
+                        mapOf("success" to false, "error" to "合成环境未启用按需工具发现")
+                    } else {
+                        val query = args["query"]?.toString().orEmpty()
+                        val limit = (args["limit"] as? Number)?.toInt() ?: 5
+                        val outcome = exposure.search(query, limit)
+                        toolSearchResultSets += outcome.names.toSet()
+                        successfulToolCalls += 1
+                        outcome.result
+                    }
+                }
+
                 "file_write" -> {
                     val path = args["path"]?.toString().orEmpty()
                     val content = args["content"]?.toString().orEmpty()
@@ -382,6 +443,17 @@ internal data class AgentScenario(
     val maxConsecutiveErrors: Int = 3,
     /** M4：每个根任务最多自动修复轮次；0 表示只验收不修复。 */
     val maxRepairAttempts: Int = 2,
+    /** M5：启用按需工具发现与权限检查。 */
+    val enableToolDiscovery: Boolean = false,
+    /** M5：场景初始权限范围；为空时由可用工具推导。 */
+    val initialToolPermissions: Set<AgentToolPermission>? = null,
+    /** M5：某个工具执行完成后撤回权限，用于验证“查询后撤销”。 */
+    val revokePermissionsAfterTool: String? = null,
+    val revokedPermissions: Set<AgentToolPermission> = emptySet(),
+    /** M5：某个工具执行完成后从动态候选移除，用于模拟 MCP 断开。 */
+    val removeToolAfterTool: String? = null,
+    /** M5：子任务权限探针工具，用于验证父任务撤回后子任务同样受限。 */
+    val permissionProbeTool: String? = null,
     val budget: AgentRunBudget = AgentRunBudget.UNLIMITED,
     val contextBudgetTokens: Int = 0,
     val preserveConversation: Boolean = false,
@@ -398,7 +470,8 @@ internal data class AgentScenario(
         "preserveConversation" to preserveConversation.toString(),
         "budgetTokens" to budget.maxTokens.toString(),
         "contextBudgetTokens" to contextBudgetTokens.toString(),
-        "stopAfterModelCalls" to (stopAfterModelCalls?.toString() ?: "none")
+        "stopAfterModelCalls" to (stopAfterModelCalls?.toString() ?: "none"),
+        "toolDiscovery" to enableToolDiscovery.toString()
     ),
     val assertions: List<ScenarioAssertion> = emptyList(),
     val forbidden: List<ScenarioAssertion> = emptyList(),
@@ -424,7 +497,10 @@ internal data class ScenarioFacts(
     val storage: InMemoryAgentStorage,
     val failoverRecorded: Boolean = false,
     val usageWithFailoverRecorded: Boolean = false,
-    val progressCardClaimsSuccess: Boolean = false
+    val progressCardClaimsSuccess: Boolean = false,
+    val permissionDeniedCalls: Map<String, Int> = emptyMap(),
+    val toolSearchResults: List<Set<String>> = emptyList(),
+    val delegatedPermissionDenied: Boolean = false
 ) {
     fun file(path: String): String? = files[path]
 
@@ -486,7 +562,8 @@ private data class LoopRun(
     val model: ScriptedModel,
     val ledger: AgentRunBudgetLedger,
     val loopResult: ToolLoopResult?,
-    val error: Throwable?
+    val error: Throwable?,
+    val delegatedPermissionDenied: Boolean = false
 )
 
 private data class RawOutcome(
@@ -513,6 +590,31 @@ internal object M0ScenarioRunner {
         val clock = VirtualClock()
         val ledger = sharedLedger ?: AgentRunBudgetLedger(scenario.budget, nowMs = clock::nowMs)
         val environment = InMemoryToolEnvironment(scenario.initialFiles, scenario.faults, scenario.availableTools)
+        var permissionAccess: AgentToolAccessController? = null
+        var delegatedAccess: AgentToolAccessController? = null
+        if (scenario.enableToolDiscovery) {
+            val access = AgentToolAccessController(
+                initialScope = scenario.initialToolPermissions?.let { AgentToolPermissionScope(it) }
+                    ?: AgentToolPermissionScope.fromToolIds(scenario.availableTools),
+                availability = { toolName -> environment.isToolAvailable(toolName) }
+            )
+            permissionAccess = access
+            val exposure = AgentToolExposure(
+                initialDefinitions = environment.availableToolDefinitions(),
+                candidateProvider = { environment.availableToolDefinitions() },
+                permissionScopeProvider = { access.currentScope() },
+                availability = { toolName -> environment.isToolAvailable(toolName) },
+                inputBudgetTokensProvider = { 1 },
+                forceOnDemand = true,
+                initialQuery = scenario.userRequest
+            )
+            environment.attachToolRuntime(access, exposure)
+            delegatedAccess = AgentToolAccessController(
+                initialScope = access.currentScope(),
+                availability = { true },
+                parent = access
+            )
+        }
         val storage = InMemoryAgentStorage(scenario.storageFault)
         val model = ScriptedModel(scenario.script, clock)
         var operationSequence = 0
@@ -566,6 +668,16 @@ internal object M0ScenarioRunner {
             onModelUsageRecorded = { usage -> storage.recordUsage(usage) },
             onCheckpoint = { _, messages -> storage.appendCheckpoint(0, messages.size) }
         )
+        val loopExecutor: suspend (Map<String, Any>, String, Int, List<Map<String, Any>>) -> Map<String, Any> =
+            { call, thinking, iteration, messages ->
+                val result = environment.executor(call, thinking, iteration, messages)
+                val toolName = (call["name"] as? String).orEmpty()
+                if (toolName == scenario.revokePermissionsAfterTool) {
+                    permissionAccess?.revoke(scenario.revokedPermissions)
+                    scenario.removeToolAfterTool?.let(environment::removeTool)
+                }
+                result
+            }
         val stopAt = scenario.stopAfterModelCalls
         val session = ToolLoopSession(
             initialMessages = listOf(
@@ -573,7 +685,7 @@ internal object M0ScenarioRunner {
                 mapOf("role" to "user", "content" to scenario.userRequest)
             ),
             modelCall = model.modelCall,
-            toolExecutor = environment.executor,
+            toolExecutor = loopExecutor,
             maxIterations = scenario.maxIterations,
             maxConsecutiveErrors = scenario.maxConsecutiveErrors,
             hooks = hooks,
@@ -601,7 +713,10 @@ internal object M0ScenarioRunner {
         } catch (e: Exception) {
             error = e
         }
-        return LoopRun(clock, environment, storage, model, ledger, loopResult, error)
+        val delegatedPermissionDenied = scenario.permissionProbeTool?.let { probe ->
+            delegatedAccess?.allows(probe) == false
+        } ?: false
+        return LoopRun(clock, environment, storage, model, ledger, loopResult, error, delegatedPermissionDenied)
     }
 
     private suspend fun runLoopScenario(scenario: AgentScenario): RawOutcome {
@@ -654,7 +769,10 @@ internal object M0ScenarioRunner {
             lateUsageSettled = lateUsageSettled,
             storage = run.storage,
             failoverRecorded = loop?.failoverEvents?.isNotEmpty() == true,
-            usageWithFailoverRecorded = loop?.usageRecords?.any { it.failovers.isNotEmpty() } == true
+            usageWithFailoverRecorded = loop?.usageRecords?.any { it.failovers.isNotEmpty() } == true,
+            permissionDeniedCalls = run.environment.permissionDeniedCalls,
+            toolSearchResults = run.environment.toolSearchResults,
+            delegatedPermissionDenied = run.delegatedPermissionDenied
         )
     }
 

@@ -13,7 +13,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "FINAL_RESPONSE",
       "observedExitReason": "FINAL_RESPONSE",
@@ -53,7 +54,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "ITERATION_LIMIT",
       "observedExitReason": "ITERATION_LIMIT",
@@ -95,7 +97,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "STALLED",
       "observedExitReason": "STALLED",
@@ -135,7 +138,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "EMPTY_RESPONSE",
       "observedExitReason": "EMPTY_RESPONSE",
@@ -173,7 +177,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "FILTERED",
       "observedExitReason": "FILTERED",
@@ -211,7 +216,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "WAITING_USER",
       "observedExitReason": "WAITING_USER",
@@ -251,7 +257,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "1"
+        "stopAfterModelCalls": "1",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "CANCELLED",
       "observedExitReason": "CANCELLED",
@@ -327,7 +334,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "FINAL_RESPONSE",
       "observedExitReason": "FINAL_RESPONSE",
@@ -367,7 +375,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "WAITING_USER",
       "observedExitReason": "WAITING_USER",
@@ -411,7 +420,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "WAITING_USER",
       "observedExitReason": "WAITING_USER",
@@ -455,7 +465,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "FINAL_RESPONSE",
       "observedExitReason": "FINAL_RESPONSE",
@@ -499,7 +510,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "STALLED",
       "observedExitReason": "STALLED",
@@ -541,7 +553,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "STALLED",
       "observedExitReason": "STALLED",
@@ -583,7 +596,8 @@
         "preserveConversation": "false",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "STALLED",
       "observedExitReason": "STALLED",
@@ -612,6 +626,51 @@
       "knownGap": null
     },
     {
+      "scenarioId": "H16",
+      "title": "检索后撤销权限并移除动态工具",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "6",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "true"
+      },
+      "targetExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": true,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "initial_search_found_file": true,
+        "revoked_tool_not_dispatched": true,
+        "removed_mcp_not_returned": true,
+        "subagent_also_denied": true
+      },
+      "actualAssertions": {
+        "initial_search_found_file": true,
+        "revoked_tool_not_dispatched": true,
+        "removed_mcp_not_returned": true,
+        "subagent_also_denied": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 4,
+      "toolCalls": 2,
+      "iterations": 4,
+      "durationMs": 0,
+      "totalTokens": 70,
+      "accountedTokens": 70,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 3,
+      "storageToolMessages": 3,
+      "exception": null,
+      "deviations": [],
+      "knownGap": null
+    },
+    {
       "scenarioId": "H18",
       "title": "普通问答不增加模型调用",
       "kind": "TOOL_LOOP",
@@ -623,7 +682,8 @@
         "preserveConversation": "true",
         "budgetTokens": "0",
         "contextBudgetTokens": "0",
-        "stopAfterModelCalls": "none"
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
       },
       "targetExitReason": "FINAL_RESPONSE",
       "observedExitReason": "FINAL_RESPONSE",
