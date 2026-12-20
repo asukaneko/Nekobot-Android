@@ -253,7 +253,14 @@ class SourceChanges(private val repo:ProcessingRepository){
         val wholeTurnIds=wholeTargets.mapNotNull{it.turn}.toSet()
         val wholeSourceIds=plan.ids + wholeTargets.mapNotNull{it.source}
         current.whole?.let { whole ->
-            wholeTargets.forEach{revise(db,it.id,it.revision+1,deleted=true)}
+            wholeTargets.forEach{target->
+                revise(db,target.id,target.revision+1,deleted=true)
+                target.source?.let { sourceId ->
+                    db.execSQL("""INSERT OR IGNORE INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
+                        SELECT friend_id,source_user_id,source_version+1,batch_id FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?""",
+                        arrayOf<Any>(role,sourceId,target.sourceRevision))
+                }
+            }
             wholeTurnIds.forEach{
                 db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(it))
             }
@@ -295,6 +302,9 @@ class SourceChanges(private val repo:ProcessingRepository){
         val body=if(impact.retract)message.text else impact.text
         db.update("messages",ContentValues().apply{put("body",body)},"id=? AND friend_id=?",arrayOf(message.id.toString(),old.source.characterId))
         revise(db,message.id,revision,deleted=impact.retract)
+        db.execSQL("""INSERT OR IGNORE INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
+            SELECT friend_id,source_user_id,source_version+1,batch_id FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?""",
+            arrayOf<Any>(old.source.characterId,old.source.turnId,old.source.version))
         db.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(old.requestId))
         CompanionRepository.bump(db,old.source.characterId)
         db.execSQL("DELETE FROM companion_vectors WHERE role=? AND source_id=?",arrayOf<Any>(old.source.characterId,old.source.turnId))

@@ -12,10 +12,18 @@ internal object ChatPlaybackProbe {
     @Volatile internal var onCheck: ((Thread)->Unit)?=null
 }
 
-/** Same-hop tool prose is absorbed only when the final reply reproduces that exact text-bubble sequence. */
+/** Test-only hooks for acknowledgement timing; production leaves them null. */
+internal object ChatReplyTestProbe {
+    @Volatile internal var beforeRecordSpoken: (suspend () -> Unit)?=null
+    @Volatile internal var onHopShownMiss: (() -> Unit)?=null
+    @Volatile internal var onHopShown: ((Boolean) -> Unit)?=null
+}
+
+/** Same-hop tool prose is absorbed when the final reply ends with that exact text-bubble sequence. */
 internal fun sameHopAbsorbId(lead:MemoryWriteLead?,finalTextBubbles:List<String>):String? {
     if(lead==null||lead.text.isBlank()||finalTextBubbles.isEmpty())return null
-    return lead.activityId.takeIf{ChatBubbleSegments.split(lead.text)==finalTextBubbles}
+    val leadBubbles=ChatBubbleSegments.split(lead.text)
+    return lead.activityId.takeIf{leadBubbles.isNotEmpty()&&finalTextBubbles.size>=leadBubbles.size&&finalTextBubbles.takeLast(leadBubbles.size)==leadBubbles}
 }
 
 /** User text is durable before draft acknowledgement; only the owning attempt can append a reply. */
@@ -108,6 +116,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val job=scope.launch(NonCancellable){
             previous?.join()
             if(st.invalidated){completion?.complete(false);return@launch}
+            ChatReplyTestProbe.beforeRecordSpoken?.invoke()
             val saved=try{
                 withContext(Dispatchers.IO){
                     ledger.recordSpoken(t.id,t.attempt,preview.spoken,st.epoch,st.current,lease,preview.stickerShown)
@@ -126,6 +135,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 if(saved){
                     if(same&&leases[friendId]===lease&&leaseActive&&!st.invalidated){
                         st.delivery.acknowledge(target,ordered)
+                        if(st.delivery.orderedParts==null&&st.delivery.responseShown>0)st.hopShown=true
                         st.pendingAck=null
                         val shownAt=pacingClock()
                         st.lastShownAt=shownAt
@@ -600,6 +610,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         var lastShownAt:Long?=null
         var sticker:StickerSnapshot?=null
         var notifications:ChatReplyNotifications.Paced?=null
+        @Volatile var hopShown=false
         var replacedByInput=false
         var keepSpoken=false
         var locked=false
@@ -653,6 +664,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 // (and the receipts inserted into it) so the next round continues the same thought.
                 val old=previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}
                 st.delivery.nextResponse()
+                st.hopShown=false
                 st.inflightVisible=st.delivery.visible
                 previews=previews+(friendId to ChatReplyPreview(current.id,current.attempt,tools=old?.tools.orEmpty(),reasoning=old?.reasoning.orEmpty(),thinkingBreaks=old?.thinkingBreaks.orEmpty(),bubbles=st.delivery.bubbles,visible=old?.visible?:0,lastShownAt=old?.lastShownAt))
             }
@@ -765,18 +777,53 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         val priorSticker = current.assistantMessageId?.let { store.message(it) }
             ?.takeIf { !it.deleted && it.sticker != null }?.stickerPosition
         val stickerOffer=if (priorSticker == null) withContext(Dispatchers.IO){StickerCandidates.load(store)} else null
-        fun toolRunner()=MemoryTools(processing,current,context.input,refs,researchTargets={ResearchRuntime.targets(store)},research={ query,target,plan -> ResearchRuntime.inline(store,vault,current,context.input,query,target,plan,researchBinding){modelCurrent() && lease.isActive()} },memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,contactChanged={settled()},contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,contactPolicyVersion=companionState.policyVersion,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)},startRecallRevokeEpoch=turnStartRecallEpoch,startWriteRevokeEpoch=turnStartWriteEpoch,voiceDirector={voiceAccount.voiceDirector(friendId)}){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
+        fun toolRunner()=MemoryTools(processing,current,context.input,refs,researchTargets={ResearchRuntime.targets(store)},research={ query,target,plan -> ResearchRuntime.inline(store,vault,current,context.input,query,target,plan,researchBinding){modelCurrent() && lease.isActive()} },memoryVectors=vectors,queryCache=queryCache,relationEnabled=needsPlan,contactChanged={settled()},contactTime=appraisalTime,contactZone=contactZone,contactScheduling=contactScheduling,contactPolicyVersion=companionState.policyVersion,stickerOffer=stickerOffer,voiceEligibility={voiceAccount.eligibility(friendId)},startRecallRevokeEpoch=turnStartRecallEpoch,startWriteRevokeEpoch=turnStartWriteEpoch,voiceDirector={voiceAccount.voiceDirector(friendId)},hopShown={
+            withContext(Dispatchers.Main.immediate){
+                val confirmed=st.hopShown||st.delivery.responseShown>0||(st.delivery.orderedParts==null&&st.inflightVisible>st.delivery.visible)
+                if(confirmed){
+                    ChatReplyTestProbe.onHopShown?.invoke(true)
+                    true
+                }else{
+                    // Atomically withdraw the never-confirmed preview before Step 1 can start, so a late
+                    // acknowledge cannot promote the abandoned draft into the permanent spoken prefix.
+                    st.delivery.nextResponse()
+                    st.hopShown=false
+                    st.inflightVisible=st.delivery.visible
+                    if(leases[friendId]===lease){
+                        previews[friendId]?.takeIf{it.turnId==current.id&&it.attempt==current.attempt}?.let{preview->
+                            previews=previews+(friendId to preview.copy(text="",bubbles=st.delivery.bubbles,visible=st.delivery.visible))
+                        }
+                    }
+                    ChatReplyTestProbe.onHopShownMiss?.invoke()
+                    ChatReplyTestProbe.onHopShown?.invoke(false)
+                    false
+                }
+            }
+        }){modelCurrent()&&companion.chatCurrent(store.readableDatabase,companionState)&&processing.referenceCurrent(friendId,refs.stamp)}
         val accountRecord=false // Mood/relationship review waits for the configured batch, never the reply.
         fun toolReserve()=toolRunner().reservedTokens()
-        fun jointReserve()=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(context.recent.size+6)*8 else 0
+        fun jointReserve(recentSize:Int=context.recent.size)=if(needsPlan)planner.replyFixedTokens(interpretation,roleState,appraisalTime,rules.proactiveRecall,accountRecord,context.persona)+(recentSize+6)*8 else 0
         val followEnabled=contactScheduling && processing.read{ContactSchedule.setting(it,ContactSchedule.FOLLOW,1)!=0}
         fun withFollowGuide(request:TextChatRequest)=CompanionPrompt.withFollowGuide(request,followEnabled)
         suspend fun build():PromptBuild {
             if(CompanionPrompt.profile(context.friend,prompts,context.persona)!=profile)throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
-            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve()+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes)
-            val prepared=if(needsPlan&&base is PromptBuild.Ready)planner.prepareReply(base,credentials.config,originalInput,interpretation,roleState,appraisalTime,rules.proactiveRecall,emptyMap(),toolReserve(),accountRecord,context.persona,rules.adaptiveContext)else base
-            if(prepared is PromptBuild.Ready&&toolRunner().initialCapacityFailure(credentials.config,withFollowGuide(prepared.request))!=null){
-                return PromptBuild.Blocked(if(prepared.summaryCanShrink)ChatFailure.CONTEXT_NEEDS_MEMORY else ChatFailure.CONTEXT_CAPACITY)
+            suspend fun attempt(recent:List<Message>):PromptBuild {
+                val base=CompanionPrompt.build(context.friend,prompts,recent,context.input,references(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,adaptive=rules.adaptiveContext,toolReserve=jointReserve(recent.size)+if(rules.adaptiveContext)toolReserve()else 0,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds)
+                val prepared=if(needsPlan&&base is PromptBuild.Ready)planner.prepareReply(base,credentials.config,originalInput,interpretation,roleState,appraisalTime,rules.proactiveRecall,emptyMap(),toolReserve(),accountRecord,context.persona,rules.adaptiveContext)else base
+                if(prepared is PromptBuild.Ready&&toolRunner().initialCapacityFailure(credentials.config,withFollowGuide(prepared.request))!=null){
+                    return PromptBuild.Blocked(if(prepared.summaryCanShrink)ChatFailure.CONTEXT_NEEDS_MEMORY else ChatFailure.CONTEXT_CAPACITY)
+                }
+                return prepared
+            }
+            var activeRecent=context.recent
+            var prepared=attempt(activeRecent)
+            while(prepared is PromptBuild.Blocked&&prepared.reason==ChatFailure.CONTEXT_CAPACITY){
+                val firstUserIdx=activeRecent.indexOfFirst{it.mine&&(it.text.isNotBlank()||it.image!=null||it.sticker!=null)}
+                val orphanIndex=activeRecent.withIndex().firstOrNull{(index,m)->
+                    !m.mine&&(m.text.isNotBlank()||m.image!=null||m.sticker!=null)&&(m.id in context.orphanAssistantIds||firstUserIdx<0||index<firstUserIdx)
+                }?.index?:break
+                activeRecent=activeRecent.toMutableList().also{it.removeAt(orphanIndex)}
+                prepared=attempt(activeRecent)
             }
             if(prepared !is PromptBuild.Ready)return prepared
             val candidates=InnerEvents.chatReferences(companion.innerWorld(friendId,InnerPurpose.CHAT),originalInput,appraisalTime)
@@ -791,7 +838,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
         suspend fun fitExperiences(){
             if(needsPlan)return
             if(rules.adaptiveContext){companionState=replySnapshot();return}
-            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes)
+            val base=CompanionPrompt.build(context.friend,prompts,context.recent,context.input,refs.valid+controlReferences(),refs.pending,capacity=credentials.config.contextTokens,outputLimit=credentials.config.outputTokens,recentLimit=rules.recentRounds,relatedLimit=rules.relatedCount,persona=context.persona,openingEligible=context.openingEligible,inputImage=context.image,inputSticker=context.sticker,quote=context.quote,recentQuotes=context.recentQuotes,currentMessageId=current.userMessageId,recentVoiceNotes=context.recentVoiceNotes,orphanAssistantIds=context.orphanAssistantIds)
             val empty=replySnapshot(0)
             val available=if(base is PromptBuild.Ready)stateBudget-base.request.messages.sumOf{ConservativeTokens.tokens(it.content)+8}-ConservativeTokens.tokens(empty.prompt)-8 else 0
             companionState=replySnapshot(available.coerceAtLeast(0))
@@ -889,19 +936,15 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                 }
                 val absorbedBeforeIds=mutableListOf<String>()
                 fun absorbBefore(id:String){if(id.isNotBlank()&&id !in absorbedBeforeIds)absorbedBeforeIds.add(id)}
-                var repeatedPlainText=false
                 val lead=tools.writeLead
                 if(lead!=null&&lead.text.isNotBlank()){
                     val orderedNow=ordered
                     if(selectedSticker!=null&&orderedNow!=null&&orderedNow.count{it.sticker}==1&&orderedNow.none{!it.sticker}){
                         ordered=ChatBubbleSegments.split(lead.text).map{ReplyPart(it,false)}+orderedNow
                         absorbBefore(lead.activityId)
-                    }else{
-                        val finalBubbles=if(orderedNow!=null)orderedNow.filterNot{it.sticker}.flatMap{part->ChatBubbleSegments.split(part.text)} else ChatBubbleSegments.split(result.text)
-                        if(finalBubbles.isNotEmpty()&&ChatBubbleSegments.split(lead.text)==finalBubbles){
-                            absorbBefore(lead.activityId)
-                            repeatedPlainText=orderedNow==null
-                        }
+                    }else if(orderedNow==null||orderedNow.any{!it.sticker}){
+                        // Step 1's own reply body replaces the never-shown silent-write draft, even when it rewrites the draft.
+                        absorbBefore(lead.activityId)
                     }
                 }
                 var fallbackDropped=false
@@ -910,7 +953,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                     st.displaySave?.join()
                     val planned=ordered
                     if(planned==null){
-                        if(repeatedPlainText)st.delivery.finishRepeated(result.text) else st.delivery.update(result.text,final=true)
+                        st.delivery.update(result.text,final=true)
                         null
                     } else {
                         val final=st.delivery.finishOrdered(planned,sameResponseSpoken,fromSameResponse=fromFallback)
@@ -918,7 +961,7 @@ class ConversationRunner(private val scope:CoroutineScope,private val store:Stor
                             fallbackDropped=true
                             selectedSticker=null
                             absorbedBeforeIds.clear()
-                            repeatedPlainText=false
+                            if(lead!=null&&lead.text.isNotBlank()&&result.text.isNotBlank())absorbBefore(lead.activityId)
                             st.delivery.update(result.text,final=true)
                             null
                         }else {

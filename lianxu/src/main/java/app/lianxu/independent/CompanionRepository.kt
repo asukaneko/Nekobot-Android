@@ -15,7 +15,7 @@ internal data class CompanionSnapshot(val role:String,val epoch:Long,val policyV
 internal data class CompanionOpportunity(val id:String,val role:String,val source:Long,val revision:Long,val epoch:Long,
     val policyVersion:Long,val notBefore:Long,val expiresAt:Long,val reason:String,val state:String,val attempt:Int,val kind:String="history",val number:Int?=null,val repeats:Boolean=false,val memoryId:String?=null,val localMinute:Int=0)
 internal data class CompanionReceipt(val messageId:Long,val readAt:Long?,val requestedAt:Long?,val observedAt:Long?,val clickedAt:Long?,val delivery:String)
-internal data class RecentContactTurn(val user:Message,val assistant:Message,val source:SourceRef)
+internal data class RecentContactTurn(val user:Message,val assistant:Message?,val source:SourceRef)
 internal data class ProactiveQueryMessage(val id:Long,val body:String,val source:SourceRef?=null)
 internal data class ProactiveQueryDependencies(
     val recentMessages:List<ProactiveQueryMessage> = emptyList(),
@@ -416,7 +416,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val careCandidates=if(o.kind=="wake")availableCares(db,role) else emptyList()
         val recentTurns=recentContactTurns(db,role,rules)
         val zone=java.time.ZoneId.systemDefault()
-        fun sourceFor(turns:List<RecentContactTurn>)=turns.flatMap{listOf(it.user,it.assistant)}.firstOrNull{it.id==o.source}
+        fun sourceFor(turns:List<RecentContactTurn>)=turns.flatMap{listOfNotNull(it.user,it.assistant)}.firstOrNull{it.id==o.source}
         fun build(
             memories:List<MemoryItem>,
             learning:List<RoleLearningState>,
@@ -436,7 +436,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
                 wakeCare=care?.id,wakeCareLine=care?.let{InnerEvents.material(it,materialNow)},
                 historySources=turns.map{it.source},recentTopics=topicsText,
                 rulesVersion=rulesPair.second,rulesStamp=proactiveRulesStamp(rules),
-                proactiveRecent=turns.flatMap{listOf(it.user,it.assistant)},recentSentStamp=sentStamp)
+                proactiveRecent=turns.flatMap{listOfNotNull(it.user,it.assistant)},recentSentStamp=sentStamp)
         }
         val inputLimit=if(config==null) null else
             if(rules.adaptiveContext)AdaptiveContext.inputLimit(config.contextTokens,config.outputTokens) else (config.contextTokens-config.outputTokens).coerceAtLeast(0)
@@ -445,7 +445,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
                 val cost=ConservativeTokens.tokens(s.proactivePrompt).toLong()+(s.wakeCareLine?.let{ConservativeTokens.tokens(it).toLong()+8}?:0L)
                 return cost<=budget.toLong()
             }
-            val messages=ProactivePrompt.messages(o,s,profile,decisionAt,readFacts,turns.flatMap{listOf(it.user,it.assistant)},sourceFor(turns),zone)
+            val messages=ProactivePrompt.messages(o,s,profile,decisionAt,readFacts,turns.flatMap{listOfNotNull(it.user,it.assistant)},sourceFor(turns),zone)
             val input=messages.sumOf{ConservativeTokens.tokens(it.content).toLong()}
             return input+config.outputTokens<=config.contextTokens.toLong() && input<=inputLimit!!.toLong()
         }
@@ -518,24 +518,28 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     internal suspend fun recentContactTurns(role:String,rules:MemoryRules?=null)=repo.read{db->recentContactTurns(db,role,rules?:repo.memoryRules(db).first)}
     internal fun recentContactTurns(db:SQLiteDatabase,role:String,rules:MemoryRules):List<RecentContactTurn> {
         val fixed=!rules.adaptiveContext
-        return db.rawQuery("""SELECT u.id,u.body,u.created,a.id,a.body,a.created,t.user_message_id,t.source_revision FROM chat_turns t
-            JOIN messages u ON u.id=t.user_message_id JOIN messages a ON a.id=t.assistant_message_id
-            WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED')
-            AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(u.id,a.id))
-            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=t.friend_id AND b.source_id IN(u.id,a.id))
+        return db.rawQuery("""SELECT u.id,u.body,u.created,
+            CASE WHEN COALESCE(ats.deleted,0)=1 THEN NULL ELSE a.id END,
+            CASE WHEN COALESCE(ats.deleted,0)=1 THEN NULL ELSE a.body END,
+            CASE WHEN COALESCE(ats.deleted,0)=1 THEN NULL ELSE a.created END,
+            t.user_message_id,t.source_revision FROM chat_turns t
+            JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id
+            LEFT JOIN message_state us ON us.message_id=t.user_message_id LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id
+            WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND COALESCE(us.deleted,0)=0
+            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=t.friend_id AND b.source_id IN(t.user_message_id,t.assistant_message_id))
             AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)
             ORDER BY u.id DESC""",arrayOf(role)).use{c->buildList{
                 val rows=mutableListOf<RecentContactTurn>()
                 var tokens=0
                 while(c.moveToNext()){
                     val user=Message(c.getLong(0),role,c.getString(1),true,c.getLong(2))
-                    val assistant=Message(c.getLong(3),role,c.getString(4),false,c.getLong(5))
+                    val assistant=if(c.isNull(3))null else Message(c.getLong(3),role,c.getString(4),false,c.getLong(5))
                     val turn=RecentContactTurn(user,assistant,SourceRef(role,c.getLong(6),c.getLong(7)))
                     if(fixed){
                         if(rows.size>=rules.recentRounds)break
                         rows+=turn
                     }else{
-                        val cost=ConservativeTokens.tokens(user.text)+ConservativeTokens.tokens(assistant.text)
+                        val cost=ConservativeTokens.tokens(user.text)+(assistant?.let{ConservativeTokens.tokens(it.text)}?:0)
                         if(rows.isNotEmpty() && tokens+cost>AdaptiveContext.CHAT_HISTORY_CAP_TOKENS)break
                         tokens+=cost;rows+=turn
                     }
@@ -543,7 +547,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
                 addAll(rows.asReversed())
             }}
     }
-    internal suspend fun recentContactRounds(role:String,rules:MemoryRules?=null)=recentContactTurns(role,rules).flatMap{listOf(it.user,it.assistant)}
+    internal suspend fun recentContactRounds(role:String,rules:MemoryRules?=null)=recentContactTurns(role,rules).flatMap{listOfNotNull(it.user,it.assistant)}
     private fun recentTopicsText(db:SQLiteDatabase,role:String)=db.rawQuery("""SELECT substr(m.body,1,160) FROM companion_receipts r JOIN messages m ON m.id=r.message_id
             JOIN companion_opportunities o ON o.id=r.opportunity_id
             WHERE r.role=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(m.id,o.source_id))
@@ -633,7 +637,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     internal fun contactHistory(db:SQLiteDatabase,role:String,messageId:Long?=null):List<Message> {
         val target=if(messageId==null) "" else " AND m.id=?"
         val args=if(messageId==null) arrayOf(role) else arrayOf(role,messageId.toString())
-        return db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,COALESCE(t.user_message_id,m.id),r.opportunity_id,o.source_id,o.revision,o.kind FROM messages m LEFT JOIN chat_turns t ON t.friend_id=m.friend_id AND (t.user_message_id=m.id OR t.assistant_message_id=m.id) LEFT JOIN companion_receipts r ON r.message_id=m.id AND r.role=m.friend_id LEFT JOIN companion_opportunities o ON o.id=r.opportunity_id AND o.role=r.role LEFT JOIN message_state ms ON ms.message_id=m.id WHERE m.friend_id=?$target AND COALESCE(ms.deleted,0)=0 AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(t.user_message_id,t.assistant_message_id)) ORDER BY m.id",args).use{c->buildList{
+        return db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,COALESCE(t.user_message_id,m.id),r.opportunity_id,o.source_id,o.revision,o.kind FROM messages m LEFT JOIN chat_turns t ON t.friend_id=m.friend_id AND (t.user_message_id=m.id OR t.assistant_message_id=m.id) LEFT JOIN companion_receipts r ON r.message_id=m.id AND r.role=m.friend_id LEFT JOIN companion_opportunities o ON o.id=r.opportunity_id AND o.role=r.role LEFT JOIN message_state ms ON ms.message_id=m.id WHERE m.friend_id=?$target AND COALESCE(ms.deleted,0)=0 ORDER BY m.id",args).use{c->buildList{
             while(c.moveToNext()){
                 val sourceAllowed=aiAllowed(db,role,c.getLong(5))&&aiAllowed(db,role,c.getLong(0))
                 val contactAllowed=c.isNull(6)||!c.isNull(9)&&c.isNull(7)||!c.isNull(7)&&repo.sourceValid(db,SourceRef(role,c.getLong(7),c.getLong(8)))

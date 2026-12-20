@@ -44,6 +44,8 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     override fun onCleared(){
         ModelVaultCache.removeListener(vaultNamespaceKey,vectorVaultListener)
+        MemoryVectorIndex.removeVectorWriteListener(vectorWriteListener)
+        synchronized(starMapLock){starMapGen++;starMapDirtyRole=null;starMapJob?.cancel();starMapJob=null;starMapJobRole=null;starMapCache=null}
         val jobs=synchronized(vectorBackfillLock){vectorBackfillJobs.values.toList()}
         jobs.forEach{it.cancel()}
         chatBinding.detach(this);chatDrafts.values.forEach{it.image.value?.close()};super.onCleared()
@@ -62,8 +64,21 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered==true
     }
     internal fun isVectorNetworkMetered():Boolean=runCatching{vectorNetworkMetered()}.getOrDefault(false)
-    private val vectorVaultListener:()->Unit = { cancelAllVectorBackfills("向量模型配置已变更，补建已停止") }
-    init { ModelVaultCache.addListener(vaultNamespaceKey,vectorVaultListener) }
+    private data class StarMapCacheEntry(val role:String,val modelStamp:String,val signature:String,val book:StarMapBook)
+    private val starMapLock=Any()
+    private var starMapCache:StarMapCacheEntry?=null
+    private var starMapJob:Job?=null
+    private var starMapJobRole:String?=null
+    private var starMapGen:Long=0L
+    private var starMapDirtyRole:String?=null
+    private val _starMapState=MutableStateFlow(StarMapUiState())
+    internal val starMapState:StateFlow<StarMapUiState> = _starMapState.asStateFlow()
+    private val vectorWriteListener:(String)->Unit = { role -> invalidateStarMap(role) }
+    private val vectorVaultListener:()->Unit = { cancelAllVectorBackfills("向量模型配置已变更，补建已停止");invalidateAllStarMaps() }
+    init {
+        ModelVaultCache.addListener(vaultNamespaceKey,vectorVaultListener)
+        MemoryVectorIndex.addVectorWriteListener(vectorWriteListener)
+    }
     internal fun vectorIndex(client:MemoryEmbeddingClient?=vectorEmbeddingClient)=MemoryVectorIndex(processing,modelAccess,client?:HttpsMemoryEmbeddingClient())
     private fun updateVectorState(role:String,createIfMissing:Boolean=true,transform:(VectorBackfillState)->VectorBackfillState){
         synchronized(vectorBackfillLock){
@@ -141,6 +156,205 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         val active=synchronized(vectorBackfillLock){vectorBackfillJobs.keys.toList()}
         if(active.isEmpty())return
         active.forEach{role->cancelVectorBackfill(role,error)}
+    }
+    internal fun starMapCachedBook(role:String):StarMapBook?=synchronized(starMapLock){starMapCache?.takeIf{it.role==role}?.book}
+    private suspend fun roleExistsInStore(role:String):Boolean=processing.read{db->
+        db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(role)).use{it.moveToFirst()}
+    }
+    internal fun invalidateStarMap(role:String){
+        val cancelled=synchronized(starMapLock){
+            starMapGen++
+            if(starMapDirtyRole==role)starMapDirtyRole=null
+            if(starMapCache?.role==role)starMapCache=null
+            if(starMapJobRole==role){val job=starMapJob;starMapJob=null;starMapJobRole=null;job}else null
+        }
+        cancelled?.cancel()
+        val current=_starMapState.value
+        if(current.role==role){
+            _starMapState.value=current.copy(loading=true,book=null,error="",epoch=current.epoch+1)
+        }
+    }
+    private fun invalidateAllStarMaps(){
+        val cancelled=synchronized(starMapLock){
+            starMapGen++
+            starMapDirtyRole=null
+            starMapCache=null
+            val job=starMapJob;starMapJob=null;starMapJobRole=null;job
+        }
+        cancelled?.cancel()
+        val current=_starMapState.value
+        if(current.role.isNotEmpty()){
+            _starMapState.value=current.copy(loading=true,book=null,error="",epoch=current.epoch+1)
+        }
+    }
+    /** Loads or revalidates the single in-memory star-map book; no network or disk cache is ever used. */
+    internal fun ensureStarMap(role:String,force:Boolean=false){
+        if(role.isBlank())return
+        val cancelled=synchronized(starMapLock){
+            if(!force&&starMapJobRole==role&&starMapJob?.isActive==true){
+                starMapDirtyRole=role
+                return
+            }
+            val old=starMapJob;starMapJob=null;starMapJobRole=null;old
+        }
+        cancelled?.cancel()
+        val current=_starMapState.value
+        if(current.role!=role){
+            _starMapState.value=StarMapUiState(role=role,loading=true,configured=true,epoch=current.epoch)
+        }else if(current.book==null&&!current.loading){
+            _starMapState.value=current.copy(loading=true,error="")
+        }
+        var startGen=0L
+        val job=viewModelScope.launch(Dispatchers.IO,start=CoroutineStart.LAZY){
+            val self=currentCoroutineContext()[Job]
+            try{loadStarMap(role,force,startGen,self)}
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){
+                synchronized(starMapLock){
+                    if(starMapJob!==self||self?.isActive!=true||starMapGen!=startGen)return@synchronized
+                    val cur=_starMapState.value
+                    if(cur.role==role)_starMapState.value=cur.copy(loading=false,error="记忆星图暂时无法绘制，请返回后重试。")
+                }
+            }finally{
+                var rerun:String?=null
+                synchronized(starMapLock){
+                    if(starMapJob===self){
+                        starMapJob=null;starMapJobRole=null
+                        if(starMapDirtyRole==role){rerun=role;starMapDirtyRole=null}
+                    }
+                }
+                rerun?.let{ensureStarMap(it)}
+            }
+        }
+        synchronized(starMapLock){
+            startGen=starMapGen
+            starMapJob=job;starMapJobRole=role;starMapDirtyRole=null
+        }
+        job.start()
+    }
+    private suspend fun loadStarMap(role:String,force:Boolean,startGen:Long,self:Job?){
+        val index=vectorIndex()
+        var attempts=0
+        var gen=startGen
+        fun stillRegistered():Boolean=synchronized(starMapLock){starMapJob===self&&self?.isActive==true}
+        fun gate():Boolean=synchronized(starMapLock){
+            if(starMapJob!==self||self?.isActive!=true)return@synchronized false
+            var recheck=false
+            if(starMapGen!=gen){gen=starMapGen;recheck=true}
+            if(starMapDirtyRole==role){starMapDirtyRole=null;recheck=true}
+            !recheck
+        }
+        fun publish(cache:StarMapCacheEntry?=null,clearRole:Boolean=false,update:(StarMapUiState)->StarMapUiState):Boolean=synchronized(starMapLock){
+            if(starMapJob!==self||self?.isActive!=true||starMapGen!=gen||starMapDirtyRole==role)return@synchronized false
+            if(clearRole&&starMapCache?.role==role)starMapCache=null
+            if(cache!=null)starMapCache=cache
+            _starMapState.value=update(_starMapState.value)
+            true
+        }
+        while(true){
+            currentCoroutineContext().ensureActive()
+            if(!gate()){
+                if(!stillRegistered())return
+                continue
+            }
+            if(++attempts>8){
+                val published=publish{it.copy(loading=false,error="记忆星图暂时无法绘制，请返回后重试。")}
+                if(published)return
+                if(!stillRegistered())return
+                continue
+            }
+            if(!roleExistsInStore(role)){
+                val published=publish(clearRole=true){it.copy(loading=false,book=null,error="")}
+                if(published)return
+                if(!stillRegistered())return
+                continue
+            }
+            val info=index.starMapSignatureInfo(role)
+            if(info==null){
+                val published=publish(clearRole=true){StarMapUiState(role=role,loading=false,configured=false,book=null,epoch=it.epoch)}
+                if(published)return
+                if(!stillRegistered())return
+                continue
+            }
+            val cached=synchronized(starMapLock){starMapCache}
+            if(!force&&cached!=null&&cached.role==role&&cached.modelStamp==info.modelStamp&&cached.signature==info.signature){
+                val published=publish{cur->
+                    if(cur.role!=role||cur.book==null||cur.loading||!cur.configured||cur.error.isNotEmpty()){
+                        StarMapUiState(role=role,loading=false,configured=true,book=cached.book,
+                            indexedCount=cached.book.pages.sumOf{it.stars.size},indexableCount=info.indexableCount,epoch=cur.epoch)
+                    }else cur
+                }
+                if(published)return
+                if(!stillRegistered())return
+                continue
+            }
+            val before=_starMapState.value
+            if(before.role!=role||before.book!=null||!before.loading||!before.configured||before.error.isNotEmpty()){
+                val staged=synchronized(starMapLock){
+                    if(starMapJob!==self||self?.isActive!=true||starMapGen!=gen||starMapDirtyRole==role)return@synchronized false
+                    val cur=_starMapState.value
+                    if(cur.role!=role||cur.book!=null||!cur.loading||!cur.configured||cur.error.isNotEmpty()){
+                        _starMapState.value=StarMapUiState(role=role,loading=true,configured=true,book=null,
+                            indexedCount=if(cur.role==role)cur.indexedCount else 0,
+                            indexableCount=if(cur.role==role)cur.indexableCount else info.indexableCount,epoch=cur.epoch)
+                    }
+                    true
+                }
+                if(!staged){
+                    if(!stillRegistered())return
+                    continue
+                }
+            }
+            val result=index.buildStarMap(role)
+            if(!gate()){
+                if(!stillRegistered())return
+                continue
+            }
+            val afterCredential=modelAccess.credential(ModelPurpose.EMBEDDING)
+            val afterInfo=if(afterCredential==null)null else index.starMapSignatureInfo(role)
+            if(!roleExistsInStore(role)){
+                val published=publish(clearRole=true){it.copy(loading=false,book=null,error="")}
+                if(published)return
+                if(!stillRegistered())return
+                continue
+            }
+            if(afterCredential==null||afterInfo==null){
+                val published=publish(clearRole=true){StarMapUiState(role=role,loading=false,configured=false,book=null,epoch=it.epoch)}
+                if(published)return
+                if(!stillRegistered())return
+                continue
+            }
+            if(result is StarMapLoadResult.Cancelled)continue
+            if(result is StarMapLoadResult.NotConfigured){
+                val published=publish(clearRole=true){StarMapUiState(role=role,loading=false,configured=false,book=null,epoch=it.epoch)}
+                if(published)return
+                if(!stillRegistered())return
+                continue
+            }
+            if(result.modelStamp!=info.modelStamp||result.signature!=info.signature||
+                afterInfo.modelStamp!=info.modelStamp||afterInfo.signature!=info.signature){
+                continue
+            }
+            when(result){
+                is StarMapLoadResult.Ready->{
+                    val published=publish(cache=StarMapCacheEntry(role,afterInfo.modelStamp,afterInfo.signature,result.book)){cur->
+                        StarMapUiState(role=role,loading=false,configured=true,book=result.book,
+                            indexedCount=result.book.pages.sumOf{it.stars.size},indexableCount=afterInfo.indexableCount,epoch=cur.epoch)
+                    }
+                    if(published)return
+                    if(!stillRegistered())return
+                    continue
+                }
+                is StarMapLoadResult.Insufficient->{
+                    val published=publish(clearRole=true){StarMapUiState(role=role,loading=false,configured=true,book=null,
+                        indexedCount=result.indexedCount,indexableCount=result.indexableCount,epoch=it.epoch)}
+                    if(published)return
+                    if(!stillRegistered())return
+                    continue
+                }
+                else->Unit
+            }
+        }
     }
     private val diagnosticClient=LoggedTextChatClient(client)
     internal val stickerClient:TextChatClient get()=diagnosticClient
@@ -231,15 +445,18 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         }
     }}
     internal val memoryChatRequest = MemoryChatRequest()
-    private var memoryChatReturn = false
+    private var memoryChatReturnRole: String? = null
+    private var memoryChatReturnProcessingReturn = "home"
     internal suspend fun jumpToMemoryChat(source: SourceRef): Boolean {
         val current = processing.sources(source.characterId).firstOrNull { it.source.turnId == source.turnId } ?: return false
         reload() // Store.messages loads the complete history; there is no paging boundary.
         if (memoryChatIndex(messages, current.source) == null) return false
+        val returnPage = processingReturn
         memoryChatRequest.pending = current.source
         notificationTarget = null
         open("chat", source.characterId)
-        memoryChatReturn = true
+        memoryChatReturnRole = source.characterId
+        memoryChatReturnProcessingReturn = returnPage
         return true
     }
     internal fun notificationShown(){notificationTarget=null}
@@ -249,7 +466,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     }
     internal suspend fun exportBackup(id:String?,includeKeys:Boolean,password:CharArray?=null)=Diagnostics.span("backup.export",mapOf("scope" to if(id==null)"all" else "role","include_keys" to includeKeys)) {backup.export(id,includeKeys,password)}
     internal suspend fun importBackup(plan:BackupRepository.Preview,confirmed:Boolean,lease:ChatAttemptLease,password:CharArray?=null):List<String> = withContext(NonCancellable){Diagnostics.span("backup.import",mapOf("mode" to plan.mode,"scope" to if(plan.pack.all)"all" else "role")) {
-        if(plan.mode=="REPLACE")cancelAllVectorBackfills("备份已恢复，补建已停止")
+        if(plan.mode=="REPLACE"){cancelAllVectorBackfills("备份已恢复，补建已停止");invalidateAllStarMaps()}
         val ids=LianxuModule.roles.duringRestore { if(plan.mode=="REPLACE"&&plan.pack.all)diagnosticSave.withLock{
             val detailed=plan.pack.root["preferences"].asJsonObject[EXPORT_DETAIL_PREF]?.asString!="0"
             val restored=backup.commit(plan,confirmed,lease,password=password)
@@ -257,6 +474,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             restored
         }else backup.commit(plan,confirmed,lease,password=password) }
         if(plan.mode=="REPLACE"){
+            invalidateAllStarMaps()
             val replaced=if(plan.pack.all)friends.map{it.id}else listOf(requireNotNull(plan.target))
             replaced.forEach{clearChatDraft(it);runner.cancel(it,"backup_replacement");memory.cancel(it)}
         }
@@ -331,6 +549,9 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     private var detailReturn = "home"
     private var processingReturn = "home"
     private var memorySettingsReturn = "home"
+    private var memorySettingsReturnRole: String? = null
+    private var memorySettingsReturnDirect = false
+    private var memorySettingsReturnProcessingReturn = "home"
     private var roleVoiceReturn = "detail"
     private var vectorModelReturnRole:String?=null
     private var vectorModelReturnDirect=false
@@ -339,13 +560,20 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
     internal var pendingMemoryEntryMode:String?=null;private set
     internal fun takeMemoryEntryMode():String?=run{val mode=pendingMemoryEntryMode;pendingMemoryEntryMode=null;mode}
     internal val modelsVectorReturnPending get()=vectorModelReturnRole!=null
-    internal fun openVectorModelConfig(role:String,directMaintenance:Boolean){
+    internal fun openVectorModelConfig(role:String,directMaintenance:Boolean,returnFromManage:Boolean=false){
         val returnPage=processingReturn
         open("models")
         vectorModelReturnRole=role
         vectorModelReturnDirect=directMaintenance
         vectorModelReturnProcessingReturn=returnPage
-        vectorModelReturnMode="vectors"
+        vectorModelReturnMode=if(returnFromManage)"vectors-from-manage" else "vectors"
+    }
+    internal fun openMemoryRules(role:String,directMaintenance:Boolean){
+        val returnPage=processingReturn
+        open("settings-memory",role)
+        memorySettingsReturnRole=role
+        memorySettingsReturnDirect=directMaintenance
+        memorySettingsReturnProcessingReturn=returnPage
     }
     var searching by mutableStateOf(false); private set
     var candidates by mutableStateOf(emptyList<Friend>()); private set
@@ -536,7 +764,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         // Re-opening the page that owns a return target must not overwrite that target
         // with itself (which turns back navigation into a loop).
         if (this.page == page && activeId == id &&
-            page in setOf("detail", "role-voice", "settings-memory", "processing-role", "role-learning", "role-relationship")) return
+            page in setOf("detail", "role-voice", "settings-memory", "settings-memory-hub", "processing-role", "role-learning", "role-relationship")) return
         val previous = this.page
         if (this.page == "chat" && (page != "chat" || activeId != id)) leaveChat(activeId)
         if (this.page == "role-card" && page != "role-card") roleCardSummarizer.cancel()
@@ -545,14 +773,24 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
         if (page == "detail" && previous != "detail") detailReturn = if (previous == "chat") "chat" else "home"
         if (page == "settings-memory" && previous != "settings-memory") memorySettingsReturn =
             if (previous in setOf("processing-role", "role-learning", "role-relationship")) "processing-role" else "home"
-        if (page in setOf("role-learning", "role-relationship", "processing-role") &&
-            previous !in setOf("role-learning", "role-relationship", "processing-role")) processingReturn = if (previous == "detail") "detail" else "home"
+        if (page == "processing-role") processingReturn = when (previous) {
+            "detail" -> "detail"
+            "chat" -> "chat"
+            "settings-memory-hub" -> "settings-memory-hub"
+            else -> "home"
+        }
+        if (page in setOf("role-learning", "role-relationship")) processingReturn = "detail"
         if (page == "role-voice" && previous != "role-voice") roleVoiceReturn = if (previous == "chat") "chat" else "detail"
         maintenanceTarget = null
         voiceGuideNotice = null
         modelsReturnChatId = null
         modelsTargetConfigId = null
         modelsTargetPurpose = null
+        memoryChatReturnRole = null
+        memoryChatReturnProcessingReturn = "home"
+        memorySettingsReturnRole = null
+        memorySettingsReturnDirect = false
+        memorySettingsReturnProcessingReturn = "home"
         vectorModelReturnRole = null
         vectorModelReturnDirect = false
         vectorModelReturnProcessingReturn = "home"
@@ -590,7 +828,6 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             val direct = vectorModelReturnDirect
             val returnPage = vectorModelReturnProcessingReturn
             val targetMode = vectorModelReturnMode
-            vectorModelReturnRole = null
             open("processing-role", role)
             processingReturn = returnPage
             if (direct) maintenanceTarget = role
@@ -598,8 +835,39 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             goingBack = true
             return
         }
+        if (page == "settings-memory" && memorySettingsReturnRole != null) {
+            val role = memorySettingsReturnRole!!
+            val direct = memorySettingsReturnDirect
+            val returnPage = memorySettingsReturnProcessingReturn
+            open("processing-role", role)
+            processingReturn = returnPage
+            if (direct) maintenanceTarget = role
+            pendingMemoryEntryMode = "manage"
+            goingBack = true
+            return
+        }
         if (page == "toolbox-stickers" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
-        if (page == "chat" && memoryChatReturn) { memoryChatReturn = false; memoryChatRequest.consume(); page = "processing-role"; return }
+        if (page == "toolbox-image" && activeId.isNotBlank()) { open("chat", activeId); goingBack = true; return }
+        if (page == "chat" && memoryChatReturnRole != null && memoryChatReturnRole == activeId) {
+            val role = activeId
+            val returnPage = memoryChatReturnProcessingReturn
+            memoryChatRequest.consume()
+            open("processing-role", role)
+            processingReturn = returnPage
+            goingBack = true
+            return
+        }
+        if (page == "processing-role" && processingReturn == "settings-memory-hub") {
+            activeId = ""
+            page = "settings-memory-hub"
+            error = ""
+            return
+        }
+        if (page == "settings-memory-hub") {
+            page = "home"
+            error = ""
+            return
+        }
         if (page == "search-detail") page = "search" else if (page == "settings-memory") page = memorySettingsReturn else if (page == "role-companion") page = "toolbox-contact" else if (page.startsWith("toolbox-")) page = "toolbox" else if (page == "role-prompts" || page == "role-learning" || page == "role-relationship") page = "detail" else if (page == "processing-role") page = processingReturn else { cancelSearch(); page = "home" }; error = ""
     }
     fun home() {if(page=="chat")leaveChat(activeId);cancelSearch(); page="home"; error="" }
@@ -692,6 +960,7 @@ class AppState @JvmOverloads constructor(application: Application, client:TextCh
             val id=plan.friendId
             store.memorySummary.requireEditable(id)
             cancelVectorBackfill(id,"")
+            invalidateStarMap(id)
             LianxuModule.roles.deleteFriend(plan)
             clearChatDraft(id)
             runner.cancel(id,"role_deleted");memory.cancel(id);manualMemoryJobs[id]?.cancel()

@@ -50,6 +50,21 @@ internal const val RESEARCH_CALL_LIMIT=3
 /** The decoded prose written immediately before the last valid memory-write tool hop. */
 internal data class MemoryWriteLead(val text:String,val activityId:String)
 
+private val MEMORY_PARAM_ERROR_CODES = setOf("invalid_arguments","FORMAT","EVIDENCE","USER_EVIDENCE","DATE_EVIDENCE","UNKNOWN_TARGET")
+/**
+ * A failed add/update whose own arguments failed field validation is an internal retry, never the final receipt.
+ * DATE_EVIDENCE can early-return with only [detail], while the other validation codes carry explicit [problems].
+ */
+internal fun isMemoryParameterErrorWrite(callName:String,arguments:String,retracts:Boolean,output:Map<String,Any>):Boolean {
+    if(callName!="agent_memory_update"||retracts||output["success"]!=false)return false
+    val errorCode=output["error"] as? String ?: return false
+    if(errorCode !in MEMORY_PARAM_ERROR_CODES)return false
+    val hasProblems=(output["problems"] as? List<*>)?.isNotEmpty()==true
+    val dateDetail=errorCode=="DATE_EVIDENCE"&&(output["detail"] as? String)?.isNotBlank()==true
+    if(!hasProblems&&!dateDetail)return false
+    return runCatching{JSONObject(arguments).optString("op")}.getOrNull() in setOf("add","update")
+}
+
 /** 暂存时就把这次操作真正的归宿告诉模型，免得“待确认”被当成“已经记住”。 */
 internal enum class MemoryStagePlan(val note:String){
     WRITE("最终回复保存时写入；失败或取消不会改动原记忆"),
@@ -95,7 +110,7 @@ internal fun memoryWriteToolDefinition(includeRecallHint:Boolean=true):Map<Strin
 /** Adapts our optional recall tools and FusedMemoryWriter to Lianxu's source/version transactions. */
 internal class MemoryTools(private val repo:ProcessingRepository,private val turn:ChatTurn,private val input:String,
     private val initial:ProcessingRepository.References,private val allowWrite:Boolean=true,private val memoryVectors:MemoryVectorIndex?=null,private val queryCache:QueryEmbeddingCache?=null,private val relationEnabled:Boolean=false,private val recordTool:(suspend(String)->Map<String,Any>)?=null,private val recordNeedsExperience:Boolean=false,private val contactChanged:(suspend()->Unit)?=null,private val contactTime:Long=0,private val contactZone:java.time.ZoneId=java.time.ZoneId.systemDefault(),private val contactScheduling:Boolean=true,private val contactPolicyVersion:Long?=null,private val voiceEligibility:()->VoiceEligibility={VoiceEligibility(reason=VoiceReason.SERVICE_NOT_READY)},private val stickerOffer:StickerCandidates?=null,private val researchTargets:()->List<ResearchTarget> = { emptyList() },private val research:(suspend (String,ResearchTarget,ResearchReadPlan?)->ResearchInlineResult)?=null,
-    private val startRecallRevokeEpoch:Long=repo.recallRevokeEpoch(),private val startWriteRevokeEpoch:Long=repo.writeRevokeEpoch(),private val voiceDirector:()->VoiceDirectorConfig={VoiceDirectorConfig()},private val active:()->Boolean) {
+    private val startRecallRevokeEpoch:Long=repo.recallRevokeEpoch(),private val startWriteRevokeEpoch:Long=repo.writeRevokeEpoch(),private val voiceDirector:()->VoiceDirectorConfig={VoiceDirectorConfig()},private val hopShown:suspend()->Boolean={false},private val active:()->Boolean) {
     private var contactAttempts=0
     private var recordAttempts=0
     /** Staged memory capsules whose candidates a later control in the same turn discards. */
@@ -217,7 +232,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
     private fun definitions(target:VoiceTarget?=voiceEligibility().target,sources:List<ResearchTarget> = researchTargets()):List<Map<String,Any>> {
         val live=liveRules()
         val director=voiceDirector()
-        return listOfNotNull(SendSticker.definition(target != null, director).takeIf { stickerOffer!=null && selectedSticker==null },ResearchRuntime.definition(sources).takeIf{research!=null && researchCalls<RESEARCH_CALL_LIMIT})+(if(target!=null)listOf(OrderedChatReply.definition(director))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
+        return listOfNotNull(SendSticker.definition(target != null, director).takeIf { stickerOffer!=null && selectedSticker==null },ResearchRuntime.definition(sources).takeIf{research!=null && researchCalls<RESEARCH_CALL_LIMIT})+(if(target!=null)listOf(OrderedChatReply.definition(director, withStickers = stickerOffer != null && selectedSticker == null))else emptyList())+(if(contactScheduling&&contactChanged!=null)listOf(AppointmentTool.definition)else emptyList())+(if(recordTool!=null)listOf(CompanionRecord.definition(turn.userMessageId,recordNeedsExperience))else emptyList())+(if(recallCurrent())buildAgentRecallToolDefinitions(true) else emptyList())+(if(writeCurrent()&&writeSourceAllowed)listOf(writeDefinition()) else emptyList())
     }
     internal fun reservedTokens():Int {
         val offered=definitions()+(if(relationEnabled)listOf(RelationshipRecall.definition)else emptyList())
@@ -588,10 +603,14 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
             }
             var canFinish = !hasResearch && hopDeferredCallId==null &&
                 ((stickers.size == 1 && SendSticker.NAME in offeredNames) || withWrite != null)
-            val hopProse=FollowupTail.parse(ChatDisplayDecoder().append(result.text)).first
+            val hopDecoded=ChatDisplayDecoder().append(result.text)
+            val hopTail=FollowupTail.read(hopDecoded)
+            val hopProse=hopTail.first
+            val hopTailMarked=hopTail.second!=null
             var beforeTool=hopProse
             val hopActivities=mutableListOf<ChatToolActivity>()
             var hopLeadActivityId:String?=null
+            var silentSideEffect=result.toolCalls.isNotEmpty()&&result.toolCalls.all{it.name=="agent_memory_update"||it.name==AppointmentTool.NAME}
             // Display metadata only: even two responses at the same thinking offset stay separate.
             val recallDisplayGroup=java.util.UUID.randomUUID().toString()
             if(result.toolCalls.any{it.name=="agent_memory_update"})writeBatches++
@@ -660,6 +679,7 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     continue
                 }
                 if(call.name !in offeredNames){
+                    silentSideEffect=false
                     val output=mapOf("success" to false,"error" to "tool_unavailable","note" to "本轮没有提供这个工具，未执行。")
                     messages+=WireMessage("tool",gson.toJson(output),toolCallId=call.id,name=call.name)
                     Diagnostics.event("tool.result",mapOf("character" to turn.friendId,"turn" to turn.id,"call_id" to call.id,"name" to call.name,"status" to "tool_unavailable"))
@@ -706,11 +726,9 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                 currentCoroutineContext().ensureActive()
                 val output=ToolArgumentDiagnosis.retryExhausted(call.name,if(call.name==AppointmentTool.NAME)contactAttempts else recordAttempts,rawOutput)
                 canFinish = canFinish && successfulStickerSideEffect(call.name,output)
+                silentSideEffect = silentSideEffect && successfulStickerSideEffect(call.name,output)
                 // A failed add/update with explicit field problems is an internal retry, never the final receipt.
-                val paramErrorWrite=call.name=="agent_memory_update"&&!activity.retracts&&
-                    output["success"]==false&&output["error"]=="invalid_arguments"&&
-                    (output["problems"] as? List<*>)?.isNotEmpty()==true&&
-                    runCatching{JSONObject(call.arguments).optString("op")}.getOrNull() in setOf("add","update")
+                val paramErrorWrite=isMemoryParameterErrorWrite(call.name,call.arguments,activity.retracts,output)
                 val resultActivity=ChatToolJournal.result(if(paramErrorWrite)activity.copy(operation=ChatToolActivity.PARAM_ERROR_WRITE) else activity,output)
                 val shown=if(call.name in ChatToolActivity.RECALL_TOOLS&&resultActivity.state=="success"){
                     val refs=try{recallContent.capture(rawRecallRows,output,rawRecallOrigins)}
@@ -758,14 +776,15 @@ internal class MemoryTools(private val repo:ProcessingRepository,private val tur
                     sameHopLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
                 if(finished!=null)return finished
             }
-            val excludedCall=result.toolCalls.any{call->
-                call.name==ResearchRuntime.TOOL||call.name in ChatToolActivity.RECALL_TOOLS||call.name.startsWith("agent_history_")||
-                    call.name==RelationshipRecall.NAME||call.name==SendSticker.NAME||call.name==OrderedChatReply.TOOL_NAME
+            // Pure silent side effects (staged memory writes / scheduled appointments) can close the
+            // reply in this same hop when its prose has already been shown or carries a followup tail.
+            // Otherwise the not-yet-shown prose stays as a tool draft for the next final reply.
+            if(silentSideEffect&&hopProse.isNotBlank()&&(hopTailMarked||hopShown())){
+                if(hopLeadActivityId!=null)sameHopLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
+                return result.copy(toolCalls=emptyList(),displayReasoning=displayReasoning)
             }
             val expressionOnly=result.toolCalls.isNotEmpty()&&result.toolCalls.all{it.name==SendSticker.NAME||it.name==OrderedChatReply.TOOL_NAME}
-            val writeActivities=hopActivities.filter{it.kind==ChatToolActivity.WRITE}
-            val validWriteHop=!excludedCall&&writeActivities.isNotEmpty()&&writeActivities.all{it.state in setOf("success","staged")}
-            if(validWriteHop&&hopProse.isNotBlank()&&hopLeadActivityId!=null)writeLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
+            if(silentSideEffect&&hopProse.isNotBlank()&&hopLeadActivityId!=null)writeLead=MemoryWriteLead(hopProse.take(16000),hopLeadActivityId)
             else if(!expressionOnly)writeLead=null
             if(!hasResearch && stickers.isNotEmpty() && hopDeferredCallId==null && SendSticker.NAME in offeredNames)parallelStickerRetries++
             step++

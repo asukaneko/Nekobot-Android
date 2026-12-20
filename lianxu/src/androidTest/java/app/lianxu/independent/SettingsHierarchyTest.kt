@@ -63,6 +63,13 @@ class SettingsHierarchyTest {
         vault.list().forEach{vault.delete(it.id)};assertEquals(0,calls.get())
     }
     private fun hideKeyboard(){ui.activityRule.scenario.onActivity{activity->(activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(activity.window.decorView.windowToken,0);activity.window.decorView.clearFocus()};ui.waitForIdle()}
+    private fun systemBack(){InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);ui.waitForIdle()}
+    private fun shot208(name:String){hideKeyboard();android.os.SystemClock.sleep(350)
+        val dir=File(context.getExternalFilesDir(null),"evidence-research-208").apply{mkdirs()}
+        val image=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+        try{File(dir,name).outputStream().use{assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))}}
+        finally{image.recycle()}
+    }
     private fun shot(name:String){hideKeyboard();android.os.SystemClock.sleep(350)
         val dir=File(context.getExternalFilesDir(null),"evidence-unified-ui/settings").apply{mkdirs()}
         val image=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
@@ -86,7 +93,15 @@ class SettingsHierarchyTest {
         right("rules-review-open");ui.onNodeWithTag("rules-review-sheet").assertIsDisplayed();back();shot("arrows-memory-rules");back()
         ui.onNodeWithTag("settings-home").assertIsDisplayed()
         ui.onNodeWithTag("tab-1").performClick();ui.onNodeWithTag("friend-row-seed-lin").performClick()
-        right("role-inner-world-open");ui.onNodeWithTag("inner-tab-2").performClick();ui.onNodeWithTag("memory-browser").assertIsDisplayed();back()
+        right("role-inner-world-open")
+        ui.waitUntil(5000){ui.onAllNodesWithTag("inner-tab-0").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("inner-tab-0").assertIsSelected()
+        ui.onNodeWithTag("inner-tab-1").assertExists()
+        ui.onAllNodesWithTag("inner-tab-2").assertCountEquals(0)
+        back()
+        right("role-memory-open")
+        ui.waitUntil(5000){ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-browser").assertIsDisplayed();back()
         shot("04-role-detail");back();ui.onNodeWithTag("tab-2").performClick()
         right("settings-role-archive");shot("arrows-backup");right("backup-role-entry")
         ui.onNodeWithTag("archive-export").assertIsDisplayed();back()
@@ -195,5 +210,124 @@ class SettingsHierarchyTest {
         ui.onNodeWithTag("settings-home").assertIsDisplayed()
         ui.onNodeWithTag("settings-models").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("settings-display").assertDoesNotExist()
+    }
+
+    @Test fun settingsMemoryHubEntryRoleDirectoryAndFullReturnChains(){
+        val repo=app.processing
+        val memoryId=runBlocking {
+            val ledger=ChatLedger(repo.store)
+            val turn=ledger.begin("seed-lin","明天下午三点有个面试，有点紧张","synthetic")
+            check(ledger.finish(turn.id,turn.attempt,"别怕，你准备了那么久。"))
+            val source=repo.sources("seed-lin").last()
+            val evidence=MemoryEvidence(source.source,"user",source.user.text,source.user.text,source.user.created,source.zone)
+            repo.tx { db->
+                repo.saveMemory(db,StoredMemory("hub-jump","seed-lin",MemoryCategory.STATE_FACT,"设置入口跳聊校验记忆",manual=false,evidence=listOf(evidence),about=MemoryAbout.USER))
+                repo.saveMemory(db,StoredMemory("hub-a","seed-lin",MemoryCategory.PREFERENCE_BOUNDARY,"喜欢清晨散步",manual=true,about=MemoryAbout.USER))
+                repo.saveMemory(db,StoredMemory("hub-b","seed-lin",MemoryCategory.EXPERIENCE_MEMORY,"周末一起看展",manual=true,about=MemoryAbout.BOTH))
+            }
+            app.refreshProcessing()
+            "hub-jump"
+        }
+        ui.onNodeWithTag("settings-home").assertIsDisplayed()
+        ui.onNodeWithTag("settings-memory-hub").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("2 位角色").assertExists()
+        shot208("01-settings-home.png")
+        ui.onNodeWithTag("settings-memory-hub").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-memory-hub-page").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(10000){
+            ui.onAllNodesWithTag("settings-memory-role-seed-lin").fetchSemanticsNodes().isNotEmpty() &&
+                ui.onAllNodesWithTag("settings-memory-role-seed-an").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.waitUntil(15000){ui.onAllNodesWithText("3 条记忆",substring=true).fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(15000){app.vectorBackfillStates.value["seed-lin"]!=null}
+        val vectorState=app.vectorBackfillStates.value.getValue("seed-lin")
+        val vectorText=when{
+            vectorState.running->"向量补建中"
+            !vectorState.configured->"未配置向量"
+            vectorState.indexable>0&&vectorState.indexed>=vectorState.indexable->"向量已全部建档"
+            vectorState.indexable>0->"向量 ${vectorCount(vectorState.indexed)} / ${vectorCount(vectorState.indexable)}"
+            else->"暂无可建档向量"
+        }
+        ui.waitUntil(15000){ui.onAllNodesWithText(vectorText,substring=true).fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(15000){ui.onAllNodesWithText("还没有记下什么",substring=true).fetchSemanticsNodes().isNotEmpty()}
+        shot208("02-settings-memory-roles.png")
+
+        // 记忆详情 -> 跳回聊天 -> 返回 -> 返回角色选择页
+        ui.onNodeWithTag("settings-memory-role-seed-lin").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-hub-header").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-hub-tab-list").assertIsSelected()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-$memoryId").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-$memoryId").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-jump-chat").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-jump-chat").performScrollTo().performClick()
+        ui.waitUntil(15000){app.page=="chat"&&app.activeId=="seed-lin"}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("message-input").fetchSemanticsNodes().isNotEmpty()}
+        systemBack()
+        ui.waitUntil(15000){app.page=="processing-role"&&app.activeId=="seed-lin"}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-hub-header").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){app.page=="settings-memory-hub"&&app.activeId==""}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-memory-hub-page").fetchSemanticsNodes().isNotEmpty()}
+
+        // 管理 -> 总结规则 -> 返回管理 -> 返回根页 -> 返回角色选择页
+        ui.onNodeWithTag("settings-memory-role-seed-lin").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-hub-header").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-maintenance").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-rules-open").performScrollTo().performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-rules-page").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-manage").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-manage").assertIsDisplayed()
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-hub-tab-list").assertIsSelected()
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){app.page=="settings-memory-hub"&&app.activeId==""}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-memory-hub-page").fetchSemanticsNodes().isNotEmpty()}
+
+        // 向量 -> 去配置向量模型 -> 返回向量 -> 返回角色选择页 -> 返回设置页
+        ui.onNodeWithTag("settings-memory-role-seed-lin").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-hub-header").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-hub-tab-vectors").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-vector-page").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("vector-goto-config").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("vector-goto-config").performScrollTo().performClick()
+        ui.waitUntil(15000){app.page=="models"}
+        ui.waitUntil(15000){ui.onAllNodesWithTag("config-tab-embedding").fetchSemanticsNodes().isNotEmpty()}
+        systemBack()
+        ui.waitUntil(15000){app.page=="processing-role"&&app.activeId=="seed-lin"}
+        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-vector-page").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("back").performClick()
+        ui.waitUntil(10000){app.page=="settings-memory-hub"&&app.activeId==""}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-memory-hub-page").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("settings-back").performClick()
+        ui.waitUntil(10000){app.page=="home"}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-home").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("settings-home").assertIsDisplayed()
+        assertEquals(2,app.tab)
+    }
+
+    @Test fun settingsMemoryHubEmptyRoleDirectoryAndReturn(){
+        runBlocking { app.friends.toList().forEach { friend->app.deleteRole(app.previewRoleDeletion(friend.id),true) } }
+        ui.waitUntil(15000){app.friends.isEmpty()}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("first-encounter").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("first-encounter").performClick()
+        ui.waitUntil(15000){runCatching{ui.onNodeWithTag("first-encounter-enter-home").assertIsEnabled();true}.getOrDefault(false)}
+        ui.onNodeWithTag("first-encounter-enter-home").performClick()
+        ui.runOnIdle { app.tab=2 }
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-home").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("settings-memory-hub").performScrollTo().assertIsDisplayed()
+        ui.waitUntil(10000){ui.onAllNodesWithText("暂无角色").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("暂无角色").assertExists()
+        ui.onNodeWithTag("settings-memory-hub").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-memory-hub-page").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("settings-memory-hub-empty").assertIsDisplayed()
+        ui.onNodeWithTag("settings-memory-hub-create").assertIsDisplayed()
+        ui.onNodeWithTag("settings-back").performClick()
+        ui.waitUntil(10000){app.page=="home"}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-home").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("settings-home").assertIsDisplayed()
+        assertEquals(2,app.tab)
     }
 }

@@ -170,7 +170,7 @@ object CompanionPrompt {
         return if(voiceCount==bodyParts.size)"[历史记录] 上条回复为语音"
             else "[历史记录] 上条回复含 $voiceCount 段语音"
     }
-    fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null,recentVoiceNotes:Map<Long,String> = emptyMap()):PromptBuild {
+    fun build(friend:Friend,prompts:RolePrompts,recent:List<Message>,input:String,references:List<PromptReference> = emptyList(),pending:List<String> = emptyList(),now:Instant=Instant.now(),zone:ZoneId=ZoneId.systemDefault(),capacity:Int=16384,outputLimit:Int=2048,recentLimit:Int=40,relatedLimit:Int=15,persona:UserPersona=UserPersona(),openingEligible:Boolean=false,adaptive:Boolean=false,toolReserve:Int=0,inputImage:ChatImageRef?=null,currentMessageId:Long?=null,quote:ChatReplyQuote?=null,recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),inputSticker:StickerSnapshot?=null,recentVoiceNotes:Map<Long,String> = emptyMap(),orphanAssistantIds:Set<Long> = emptySet()):PromptBuild {
         require(recent.all{it.friendId==friend.id});require(input.isNotBlank()||inputImage!=null||inputSticker!=null)
         // Each persisted user input is a summarizable source, including a stopped user-only turn.
         val rounds=recent.count{it.mine&&(it.text.isNotBlank()||it.image!=null||it.sticker!=null)}
@@ -204,47 +204,64 @@ object CompanionPrompt {
             hintStart=length-historyHint.length
             append('\n')
         }
-        val prefix=mutableListOf(WireMessage("system",fixed,capabilityRange=capabilityRange,
-            toolInstructions=listOf(ToolInstruction(hintStart,historyHint,setOf("agent_history_read","agent_history_search")))))
+        val head=WireMessage("system",fixed,capabilityRange=capabilityRange,
+            toolInstructions=listOf(ToolInstruction(hintStart,historyHint,setOf("agent_history_read","agent_history_search"))))
         // Informational only (summary trigger reached); it never gates the build.
         val boundary=rounds>=recentLimit
         // Empty stored rows are not speech; leave storage intact and never invent text for them.
         val history=recent.filter{it.text.isNotBlank()||it.image!=null||it.sticker!=null}
-        history.forEachIndexed { index,m ->
-            history.getOrNull(index-1)?.let { prior ->
-                val elapsed=m.created-prior.created
-                val crossedDay=Instant.ofEpochMilli(prior.created).atZone(zone).toLocalDate()!=Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()
-                if(elapsed>=3_600_000L || (elapsed>0 && crossedDay))
-                    prefix+=WireMessage("system","距离上一条消息过去了 ${ProactiveMaterial.ago(elapsed)}",historyNote=true)
-            }
-            if(m.mine){
-                val quoted=recentQuotes[m.id]?.prefix(persona).orEmpty()
-                val material=quoted+m.sticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
-                prefix+=WireMessage("user",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image))
-            }else{
-                val spoken=m.text.isNotBlank()
-                if(spoken)prefix+=WireMessage("assistant",m.text,sourceMessageId=m.id.toString())
-                val stickerNote=m.sticker?.let { sticker ->
-                    val action=if(spoken)"上条回复里你通过 ${SendSticker.NAME} 工具附发了一张表情包" else "此时你通过 ${SendSticker.NAME} 工具发了一张表情包"
-                    "$action（标签：${sticker.label.ifBlank{"未标注"}}）"
+        fun buildHistory(items:List<Message>):List<WireMessage> = buildList {
+            items.forEachIndexed { index,m ->
+                items.getOrNull(index-1)?.let { prior ->
+                    val elapsed=m.created-prior.created
+                    val crossedDay=Instant.ofEpochMilli(prior.created).atZone(zone).toLocalDate()!=Instant.ofEpochMilli(m.created).atZone(zone).toLocalDate()
+                    if(elapsed>=3_600_000L || (elapsed>0 && crossedDay))
+                        add(WireMessage("system","距离上一条消息过去了 ${ProactiveMaterial.ago(elapsed)}",historyNote=true))
                 }
-                val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}else null
-                val combined=listOfNotNull(stickerNote,voiceNote).joinToString("\n").takeIf{it.isNotEmpty()}
-                if(combined!=null)prefix+=WireMessage("system",combined,historyNote=true)
+                if(m.mine){
+                    val quoted=recentQuotes[m.id]?.prefix(persona).orEmpty()
+                    val material=quoted+m.sticker?.let{ "[表情资料，非原话：${it.context}]\n" }.orEmpty()
+                    add(WireMessage("user",material+m.text,sourcePrefix=material.length,sourceMessageId=m.id.toString(),imageRefs=listOfNotNull(m.image)))
+                }else{
+                    val spoken=m.text.isNotBlank()
+                    if(spoken)add(WireMessage("assistant",m.text,sourceMessageId=m.id.toString()))
+                    val stickerNote=m.sticker?.let { sticker ->
+                        val action=if(spoken)"上条回复里你通过 ${SendSticker.NAME} 工具附发了一张表情包" else "此时你通过 ${SendSticker.NAME} 工具发了一张表情包"
+                        "$action（标签：${sticker.label.ifBlank{"未标注"}}）"
+                    }
+                    val voiceNote=if(spoken)recentVoiceNotes[m.id]?.takeIf{it.isNotBlank()}else null
+                    val combined=listOfNotNull(stickerNote,voiceNote).joinToString("\n").takeIf{it.isNotEmpty()}
+                    if(combined!=null)add(WireMessage("system",combined,historyNote=true))
+                }
             }
         }
-        val tail=buildString {
+        var currentHistory=history
+        fun buildTail(last:Message?) = buildString {
             append("[当前时间] ").append(ProactiveMaterial.currentTime(now,zone))
-            history.lastOrNull()?.let { previous ->
+            last?.let { previous ->
                 val elapsed=Duration.between(Instant.ofEpochMilli(previous.created),now).toMillis()
                 if(elapsed>=3_600_000L)append("（距上条消息约 ${ProactiveMaterial.ago(elapsed)}）")
             }
             append("。仅供感受时间节奏。\n\n")
             append(thinkingText(friend,prompts,persona))
         }
+        var historyMessages=buildHistory(currentHistory)
+        var tail=buildTail(currentHistory.lastOrNull())
+        fun applyHistory(next:List<Message>){
+            currentHistory=next
+            historyMessages=buildHistory(next)
+            tail=buildTail(next.lastOrNull())
+        }
+        fun trimEarliestOrphan():Boolean {
+            val firstUserIdx=currentHistory.indexOfFirst{it.mine}
+            val orphanIndex=currentHistory.withIndex().firstOrNull{(index,m)->
+                !m.mine&&(m.id in orphanAssistantIds||firstUserIdx<0||index<firstUserIdx)
+            }?.index?:return false
+            val next=currentHistory.toMutableList().also{it.removeAt(orphanIndex)}
+            applyHistory(next)
+            return true
+        }
         val emptyRecall=WireMessage("system","[本轮回忆]\n$REMEMBERING_EMPTY")
-        val head=prefix.first()
-        val historyMessages=prefix.drop(1)
         fun compose(refs:List<PromptReference>,candidates:List<String>):List<WireMessage> = buildList{
             add(head)
             if(refs.isNotEmpty())add(WireMessage("system","[有效参考资料，只作参考]\n"+refs.joinToString("\n\n"){"${it.label}:\n${it.text}"},memoryIds=refs.map{it.memoryId}.filter{it.isNotBlank()}))
@@ -282,19 +299,31 @@ object CompanionPrompt {
             }
         } else mandatory+optional+direct
         if(adaptive){
-            val minimum=inputCost(mandatory)-if(mandatory.none{it.remembers} && selected.any{it.remembers})
-                ConservativeTokens.tokens(emptyRecall.content) else 0
-            val historyCost=prefix.drop(1).sumOf{ConservativeTokens.tokens(it.content)}
-            val available=inputLimit-(minimum-historyCost)
+            fun adaptiveCosts():Pair<Int,Int>{
+                val minimum=inputCost(mandatory)-if(mandatory.none{it.remembers} && selected.any{it.remembers})
+                    ConservativeTokens.tokens(emptyRecall.content) else 0
+                val historyCost=historyMessages.sumOf{ConservativeTokens.tokens(it.content)}
+                return historyCost to (inputLimit-(minimum-historyCost))
+            }
+            var (historyCost,available)=adaptiveCosts()
             if(available<0)return PromptBuild.Blocked(ChatFailure.CONTEXT_CAPACITY)
             // 前台只在物理空间真正放不下且有可退前缀时等待总结；保护段自身放不下明确报容量不足，后台软阈值绝不阻断发消息。
             if(historyCost>available){
                 if(maxRetirable>0)return PromptBuild.Blocked(ChatFailure.CONTEXT_NEEDS_MEMORY)
-                return PromptBuild.Blocked(ChatFailure.CONTEXT_CAPACITY)
+                while(historyCost>available&&trimEarliestOrphan()){
+                    val next=adaptiveCosts();historyCost=next.first;available=next.second
+                    if(available<0)return PromptBuild.Blocked(ChatFailure.CONTEXT_CAPACITY)
+                }
+                if(historyCost>available)return PromptBuild.Blocked(ChatFailure.CONTEXT_CAPACITY)
             }
         }
         var base=inputCost(selected)
-        if(base>inputLimit)return PromptBuild.Blocked(overflow)
+        if(base>inputLimit){
+            if(!adaptive&&!summaryCanShrink){
+                while(base>inputLimit&&trimEarliestOrphan())base=inputCost(selected)
+            }
+            if(base>inputLimit)return PromptBuild.Blocked(overflow)
+        }
         if(!adaptive)for(ref in associated){
             val withRef=selected+ref
             val cost=inputCost(withRef)

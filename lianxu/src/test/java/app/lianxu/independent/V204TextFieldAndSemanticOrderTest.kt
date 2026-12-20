@@ -67,4 +67,14 @@ class V204TextFieldAndSemanticOrderTest {
         assertTrue(semanticSearchResults(memories,0,mapOf("m00@1" to 0.2),minScore=0.35,limit=30).isEmpty())
         assertEquals(listOf("m39","m38"),semanticSearchResults(memories,0,mapOf("m39@1" to 0.8,"m38@1" to 0.7,"m00@2" to 0.9),minScore=0.35,limit=30).map{it.first.id})
     }
+    @Test fun semanticSearchSameScoreUsesDisplayTimeThenId(){
+        val evA=MemoryEvidence(SourceRef("a",1,1),"user","q-a","q-a",100L,"UTC")
+        val evB=MemoryEvidence(SourceRef("a",1,2),"user","q-b","q-b",300L,"UTC")
+        val backfilledNew=StoredMemory("new-created-old-source","a",MemoryCategory.STATE_FACT,"backfilled",manual=false,evidence=listOf(evA),about=MemoryAbout.USER,createdAt=900L)
+        val recentSource=StoredMemory("recent-source","a",MemoryCategory.STATE_FACT,"recent",manual=false,evidence=listOf(evB),about=MemoryAbout.USER,createdAt=10L)
+        val tie=StoredMemory("tie-id","a",MemoryCategory.STATE_FACT,"tie",manual=false,evidence=listOf(evB.copy(sourceAt=200L)),about=MemoryAbout.USER,createdAt=20L)
+        val scores=mapOf("${backfilledNew.id}@1" to 0.8,"${recentSource.id}@1" to 0.8,"${tie.id}@1" to 0.8)
+        assertEquals(listOf("recent-source","tie-id","new-created-old-source"),
+            semanticSearchResults(listOf(backfilledNew,recentSource,tie),0,scores,minScore=0.35,limit=30).map{it.first.id})
+    }
 }

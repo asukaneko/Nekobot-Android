@@ -66,6 +66,23 @@ class OrderedChatReplyTest {
         assertFalse("旧的负面表述应已移除", "别念书面语、括弧动作或标点" in description)
     }
 
+    @Test fun stickerGuidanceOnlyAppearsWithStickerOfferAndOccupiesExactSlot() {
+        val gson=com.google.gson.Gson()
+        fun desc(def:Map<String,Any>)=JSONObject(gson.toJson(def)).getJSONObject("function").getString("description")
+        val base=desc(OrderedChatReply.definition)
+        assertEquals("default definition must stay byte-identical",gson.toJson(OrderedChatReply.definition),gson.toJson(OrderedChatReply.definition(VoiceDirectorConfig(),withStickers = false)))
+        val stickerLine="本轮若一并发表情包，改用 send_sticker 一次提交整组文字、表情和语音。"
+        val withSticker=desc(OrderedChatReply.definition(VoiceDirectorConfig(),withStickers = true))
+        assertTrue(stickerLine in withSticker)
+        assertEquals("new sentence only slots in before the followup tail",base,withSticker.replace(stickerLine,""))
+        assertTrue(withSticker.endsWith("不写类型标签。$stickerLine"+"开启短时追问时可一并填 followup_minutes。"))
+        assertFalse("positive guidance has no negative examples","不要" in withSticker||"不能" in withSticker||"别" in withSticker)
+        // Director schema still follows the same tier rules; only the description gains the positive line.
+        val autoSticker=OrderedChatReply.definition(VoiceDirectorConfig(true,"",null),withStickers = true)
+        val autoBase=OrderedChatReply.definition(VoiceDirectorConfig(true,"",null),withStickers = false)
+        assertEquals(desc(autoBase),desc(autoSticker).replace(stickerLine,""))
+    }
+
     @Test fun followupMinutesToolParameterOverridesSegmentTailFallsBackAndRejectsUnknownKeys() {
         val tagged=listOf(voice("去洗澡吧\n[[lx-followup:60]]"))
         val plain=listOf(voice("去洗澡吧"))

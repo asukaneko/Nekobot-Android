@@ -119,6 +119,9 @@ class CatalogCapabilitiesTest {
         val entry=ModelDirectoryEntry("limited",setOf("chat-completions"),context=200000,output=16384)
         val suggestion=ModelBudgetDraft().apply("opencode-go",goBase,"limited",entry)
         assertEquals("200000",suggestion.context);assertEquals("16384",suggestion.chat);assertEquals("16384",suggestion.memory)
+        val wideEntry=entry.copy(context=1000000)
+        assertEquals(262144,wideEntry.suggestedDefaults()!!.context)
+        assertEquals("262144",ModelBudgetDraft().apply("opencode-go",goBase,"limited",wideEntry).context)
         val manual=ModelBudgetDraft().manual().copy(automatic=false)
         assertEquals(manual,manual.forModel("opencode-go",goBase,"limited",entry))
         for(bad in listOf(entry.copy(output=200000),entry.copy(output=300000),entry.copy(context=0),entry.copy(output=0))){

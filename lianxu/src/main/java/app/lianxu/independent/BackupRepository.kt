@@ -428,7 +428,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     }
     private fun clearRole(db:SQLiteDatabase,id:String){
         TheaterRepository.clear(db,id)
-        db.delete("research_tasks","friend_id=?",arrayOf(id))
+        ResearchTasks.deleteRoleInTx(db,id)
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
         db.delete("preferences","key IN (?,?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id,ReplyDelay.WAIT_PREFIX+id))
         db.delete("preferences","key IN (SELECT ? || id FROM companion_opportunities WHERE role=?)",
@@ -450,8 +450,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         ImageDisk.clearReadCache()
         // Foreign key order also removes in-flight rows; none are imported or restarted.
         (companionTables.reversed()+listOf("companion_vectors","memory_vectors","image_observations","chat_images","memory_recall_state","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","message_state","memory_current","memory_candidates","memory_retired","memory_progress","memory_batches","processing_policies","chat_memory_pills","role_assets","chat_turns","messages","friends")).forEach{db.delete(it,null,null)}
-        db.delete("research_tasks",null,null)
-        db.delete("research_disabled",null,null)
+        ResearchTasks.clearAllInTx(db)
         db.delete("preferences","key<>?",arrayOf(ToolRegistry.PREF))
     }
     private fun restore(db:SQLiteDatabase,role:JsonObject,id:String,files:Map<String,ByteArray>,checkpoint:()->Unit,hashes:Map<String,String>){

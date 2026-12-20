@@ -25,20 +25,47 @@ internal object ContextSize {
 }
 
 internal data class ThinkingPair(val name: String = "", val value: String = "") {
-    /** 只有单个标量才展开为普通输入框。嵌套对象或多字段沿用原始 JSON。 */
+    /** 支持顶层单键（如 reasoning_effort）或单层点号嵌套（如 thinking.type）配单个标量值；其余复杂 JSON 保留原始 JSON 编辑模式。 */
     companion object {
         private val number = Regex("""-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?""")
+        private fun validSegment(segment: String): Boolean =
+            segment.isNotEmpty() && segment == segment.trim() && '.' !in segment &&
+                segment.none { it.isWhitespace() || it.isISOControl() }
+
+        internal fun parsePath(raw: String): List<String>? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val parts = trimmed.split('.')
+            if (parts.size !in 1..2 || parts.any { !validSegment(it) }) return null
+            return parts
+        }
+
+        private fun isScalar(value: Any?): Boolean = value is String || value is Number || value is Boolean
+
         fun from(raw: String): ThinkingPair? {
             if (raw.isBlank()) return ThinkingPair()
             val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
             val key = obj.keys().asSequence().singleOrNull() ?: return null
+            if (!validSegment(key)) return null
             val v = obj.opt(key)
-            if (v !is String && v !is Number && v !is Boolean) return null
-            val pair = ThinkingPair(key, v.toString())
-            // 数字形字符串、带空格的原值等留在 JSON 编辑器，切换时不改变类型。
-            val encoded = pair.encode() ?: return null
-            if (encoded.isBlank() || JSONObject(encoded).opt(key) != v || key != key.trim()) return null
-            return pair
+            if (isScalar(v)) {
+                val pair = ThinkingPair(key, v.toString())
+                val encoded = pair.encode() ?: return null
+                if (encoded.isBlank() || JSONObject(encoded).opt(key) != v) return null
+                return pair
+            }
+            if (v is JSONObject) {
+                val childKey = v.keys().asSequence().singleOrNull() ?: return null
+                if (!validSegment(childKey)) return null
+                val childValue = v.opt(childKey)
+                if (!isScalar(childValue)) return null
+                val pair = ThinkingPair("$key.$childKey", childValue.toString())
+                val encoded = pair.encode() ?: return null
+                val reparsed = JSONObject(encoded).optJSONObject(key)?.opt(childKey)
+                if (encoded.isBlank() || reparsed != childValue) return null
+                return pair
+            }
+            return null
         }
     }
 
@@ -47,19 +74,24 @@ internal data class ThinkingPair(val name: String = "", val value: String = "") 
         val key = name.trim()
         val v = value.trim()
         if (key.isEmpty() && v.isEmpty()) return ""
-        val field = if (key.isEmpty()) "" else JSONObject.quote(key)
         val encoded = when {
             v.isEmpty() || v.startsWith("{") || v.startsWith("[") -> v
             v == "true" || v == "false" || number.matches(v) -> v
             else -> JSONObject.quote(v)
         }
-        return "{${field}:$encoded}"
+        val parts = parsePath(key)
+        if (parts != null && parts.size == 2) {
+            return "{${JSONObject.quote(parts[0])}:{${JSONObject.quote(parts[1])}:$encoded}}"
+        }
+        val field = if (key.isEmpty()) "" else JSONObject.quote(key)
+        return "{$field:$encoded}"
     }
 
     fun encode(): String? {
         val v = value.trim()
         if (name.isBlank() && v.isEmpty()) return ""
-        if (name.isBlank() || v.isEmpty() || v.startsWith("{") || v.startsWith("[")) return null
+        parsePath(name) ?: return null
+        if (v.isEmpty() || v.startsWith("{") || v.startsWith("[")) return null
         if (number.matches(v) && v.toDoubleOrNull()?.isFinite() != true) return null
         return editorJson().takeIf { it.length <= 4000 }
     }

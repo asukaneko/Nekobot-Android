@@ -215,8 +215,6 @@ class Batch2ScreenshotsTest {
             }
         }
         ui.waitUntil(15000){state.loaded&&state.configs.any{it.id==config.id}}
-        ui.waitUntil(10000){ui.onAllNodesWithTag("config-advanced").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("thinking-picker").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("thinking-picker").performScrollTo()
         ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
@@ -224,18 +222,24 @@ class Batch2ScreenshotsTest {
         ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("reasoning_effort")
         ui.onNodeWithTag("thinking-value").performScrollTo().performTextReplacement("low")
         hideKeyboard()
+        ui.onNodeWithTag("thinking-info").performScrollTo().performClick()
         ui.onNodeWithTag("thinking-note").performScrollTo()
         // Move the section toward the center so the expanded editor sits fully above the navigation bar.
         ui.onNodeWithTag("config-editor").performTouchInput{swipeUp(startY=height*.72f,endY=height*.58f,durationMillis=250)}
         ui.waitForIdle()
         ui.onNodeWithTag("thinking-picker").assertIsDisplayed()
-        ui.onNodeWithTag("thinking-picker-arrow",useUnmergedTree=true).assertExists()
+        ui.onNodeWithTag("thinking-default").assertIsDisplayed()
+        ui.onNodeWithTag("thinking-low").assertIsDisplayed()
+        ui.onNodeWithTag("thinking-high").assertIsDisplayed().assertIsSelected()
+        ui.onNodeWithTag("thinking-max").assertIsDisplayed()
+        ui.onNodeWithTag("thinking-picker-arrow",useUnmergedTree=true).assertDoesNotExist()
         ui.onNodeWithTag("thinking-custom-toggle").assertIsDisplayed()
         ui.onNodeWithTag("thinking-field").assertIsDisplayed()
         capture("model-config-light")
         ui.runOnIdle{dark.value=true}
         ui.waitForIdle()
         ui.onNodeWithTag("thinking-picker").assertIsDisplayed()
+        ui.onNodeWithTag("thinking-high").assertIsSelected()
         capture("model-config-dark")
         ui.runOnIdle{state.clearResult()}
         runCatching{vault.list().forEach{vault.delete(it.id)}}

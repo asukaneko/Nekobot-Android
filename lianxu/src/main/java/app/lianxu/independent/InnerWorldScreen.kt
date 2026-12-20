@@ -44,28 +44,10 @@ internal class LearningNavigation(
     return remember { LearningNavigation(searching, query, detail) }
 }
 
-internal class MemoryNavigation(
-    val detailId: MutableState<String?>,
-    val mode: MutableState<String>,
-    val directMaintenance: Boolean
-) {
-    val inDetail get() = detailId.value != null || mode.value != "browse"
-    val candidates = mutableStateOf(emptyList<ProcessingRepository.Candidate>())
-    val reviews = mutableStateOf(emptyList<MemoryBatchRepository.Review>())
-    val budget = mutableStateOf<CoreBudgetState?>(null)
-}
-
-@Composable private fun rememberMemoryNavigation(openMaintenance: Boolean, initialMode: String? = null): MemoryNavigation {
-    val direct = rememberSaveable { openMaintenance }
-    val detail = rememberSaveable { mutableStateOf<String?>(null) }
-    val mode = rememberSaveable { mutableStateOf(initialMode ?: if (direct) "manage" else "browse") }
-    return remember { MemoryNavigation(detail, mode, direct) }
-}
-
 @Composable internal fun InnerWorldScreen(vm: AppState, entryPage: String = vm.page) {
     val friend = vm.friends.firstOrNull { it.id == vm.activeId } ?: return
-    val initial = when (entryPage) { "role-relationship" -> 0; "role-learning" -> 1; else -> 2 }
-    val tabs = rememberPageTabs(3, initial)
+    val initial = if (entryPage == "role-learning") 1 else 0
+    val tabs = rememberPageTabs(2, initial)
     val context=LocalContext.current.applicationContext
     val prefs=remember(context){LocalWeatherSky.prefs(context)}
     var enabled by remember{mutableStateOf(prefs.getBoolean(LocalWeatherSky.ENABLED,false))}
@@ -88,13 +70,7 @@ internal class MemoryNavigation(
         }
     }
     val learning = rememberLearningNavigation()
-    val requestedMemoryMode = remember { vm.takeMemoryEntryMode() }
-    val memory = rememberMemoryNavigation(vm.maintenanceTarget == friend.id, requestedMemoryMode)
-    val detail = when (tabs.selected) {
-        1 -> learning.detailId.value != null
-        2 -> memory.inDetail
-        else -> false
-    }
+    val detail = tabs.selected == 1 && learning.detailId.value != null
     Column(Modifier.fillMaxSize().background(Chrome)) {
         if (!detail) {
             Column(Modifier.testTag("inner-header")) {
@@ -116,18 +92,16 @@ internal class MemoryNavigation(
                             }, Modifier.testTag("learning-open-search").semantics { contentDescription = "搜索学习" }) {
                                 ControlIcon("search", Muted)
                             }
-                            2 -> MemoryMenu(memory)
                         }
                     }
                 }
                 WorldTabs(tabs)
             }
         }
-        PageTabContent(tabs, enabled = !detail, retainedNeighbours = 2) { page ->
+        PageTabContent(tabs, enabled = !detail, retainedNeighbours = 1) { page ->
             when (page) {
                 0 -> key(friend.id){RelationshipScreen(vm,weather?.sky,animateWeather=canShow)}
                 1 -> LearningRecordsScreen(vm, learning)
-                2 -> MemoryExperience(vm, friend, memory, active = tabs.selected == 2)
             }
         }
     }
@@ -135,9 +109,9 @@ internal class MemoryNavigation(
 
 @Composable private fun WorldTabs(tabs: PageTabs) {
     BoxWithConstraints(Modifier.fillMaxWidth().background(Chrome)) {
-        val tabWidth = maxWidth / 3
+        val tabWidth = maxWidth / 2
         Row(Modifier.fillMaxWidth().selectableGroup()) {
-            listOf("心情", "学习", "记忆").forEachIndexed { index, label ->
+            listOf("心情", "学习").forEachIndexed { index, label ->
                 val active = tabs.selected == index
                 Column(Modifier.weight(1f).selectable(active, role = Role.Tab) { tabs.select(index) }
                     .testTag("inner-tab-$index").heightIn(min = 48.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -151,13 +125,6 @@ internal class MemoryNavigation(
             val position = tabs.pager.currentPage + tabs.pager.currentPageOffsetFraction
             IntOffset((tabWidth.toPx() * (position + .5f) - 12.dp.toPx()).roundToInt(), -9.dp.roundToPx())
         }.size(24.dp, 2.dp).background(GreenText, CircleShape))
-    }
-}
-
-@Composable private fun MemoryMenu(memory: MemoryNavigation) {
-    val attention = memory.reviews.value.any { !it.acknowledged } || memory.budget.value?.overGoal == true || memory.candidates.value.isNotEmpty()
-    SoftTextButton(onClick = { memory.mode.value = "manage" }, modifier = Modifier.testTag("memory-maintenance")) {
-        Text(if (attention) "管理 •" else "管理")
     }
 }
 

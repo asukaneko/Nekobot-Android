@@ -8,20 +8,30 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,65 +84,181 @@ private val ModelUiLine: Color @Composable get() = Line
     }
 }
 
-/** 标签在输入框上方，和设计稿一致；输入框本身保持 Material3 语义。 */
-@Composable internal fun ConfigLabeledField(
+/** 顶部无框下划线大号抬头输入（如模型配置名称），与下方表单字段拉开主次层次。 */
+@Composable internal fun ConfigUnderlineTitleField(
+    value: String,
+    onChange: (String) -> Unit,
+    placeholder: String,
+    tag: String,
+    description: String = "配置名称",
+) {
+    var focused by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 28.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ModelUiInk,
+                ),
+                cursorBrush = SolidColor(GreenText),
+                modifier = Modifier.weight(1f)
+                    .onFocusChanged { focused = it.isFocused }
+                    .testTag(tag)
+                    .semantics { contentDescription = description },
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) {
+                            Text(
+                                placeholder,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 20.sp,
+                                    lineHeight = 28.sp,
+                                    fontWeight = FontWeight.Normal,
+                                ),
+                                color = ModelUiMuted.copy(alpha = .55f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            ControlIcon("edit", if (focused) GreenText else ModelUiMuted.copy(alpha = .65f), 16.dp)
+        }
+        HorizontalDivider(
+            thickness = if (focused) 1.5.dp else 1.dp,
+            color = if (focused) GreenText.copy(alpha = .7f) else ModelUiLine,
+        )
+    }
+}
+
+/** 卡片内无外框满宽输入行：彻底去掉输入框套框，仅保留清晰小标签与整行可编辑区域。 */
+@Composable internal fun ConfigFlatField(
     value: String,
     onChange: (String) -> Unit,
     label: String,
     tag: String,
     placeholder: String = "",
     keyboard: KeyboardType = KeyboardType.Text,
+    monospace: Boolean = false,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingIcon: (@Composable () -> Unit)? = null,
-    supporting: (@Composable () -> Unit)? = null
+    supporting: (@Composable () -> Unit)? = null,
 ) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = ModelUiMuted)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = ModelUiMuted)
             trailing?.invoke(this)
         }
-        OutlinedTextField(
-            value, onChange,
-            placeholder = if (placeholder.isEmpty()) null else { { Text(placeholder) } },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-            visualTransformation = visualTransformation,
-            trailingIcon = trailingIcon,
-            shape = RoundedCornerShape(14.dp),
-            colors = modelFieldColors(),
-            modifier = Modifier.fillMaxWidth().testTag(tag)
-        )
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+                visualTransformation = visualTransformation,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = if (monospace) 13.5.sp else 14.5.sp,
+                    lineHeight = 21.sp,
+                    fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                    color = ModelUiInk,
+                ),
+                cursorBrush = SolidColor(GreenText),
+                modifier = Modifier.weight(1f)
+                    .testTag(tag)
+                    .semantics { contentDescription = label },
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty() && placeholder.isNotEmpty()) {
+                            Text(
+                                placeholder,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = if (monospace) 13.5.sp else 14.5.sp,
+                                    fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                                ),
+                                color = ModelUiMuted.copy(alpha = .58f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            trailingIcon?.invoke()
+        }
         supporting?.invoke()
     }
 }
 
-/** 数字参数行：左侧名称，右侧固定宽度的输入框，和设计稿的「用量上限（Token）」一致。 */
+/** 数字参数行（去框版）：左侧名称与可选说明，右侧右对齐下划线数字输入。 */
 @Composable internal fun ConfigTokenRow(
-    label: String, value: String, onChange: (String) -> Unit, tag: String,
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    tag: String,
     keyboard: KeyboardType = KeyboardType.Number,
+    hint: String = "",
 ) {
+    var focused by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = ModelUiInk)
-        OutlinedTextField(
-            value, onChange, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-            textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.End),
-            shape = RoundedCornerShape(12.dp),
-            colors = modelFieldColors(),
-            modifier = Modifier.widthIn(min = 118.dp, max = 140.dp).testTag(tag)
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = ModelUiInk)
+            if (hint.isNotEmpty()) {
+                Text(hint, style = MaterialTheme.typography.labelSmall, color = ModelUiMuted)
+            }
+        }
+        Column(Modifier.widthIn(min = 88.dp, max = 120.dp)) {
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    color = ModelUiInk,
+                    textAlign = TextAlign.End,
+                ),
+                cursorBrush = SolidColor(GreenText),
+                modifier = Modifier.fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused }
+                    .testTag(tag)
+                    .semantics { contentDescription = label },
+            )
+            Spacer(Modifier.height(3.dp))
+            HorizontalDivider(
+                thickness = if (focused) 1.5.dp else 1.dp,
+                color = if (focused) GreenText.copy(alpha = .7f) else ModelUiLine,
+            )
+        }
     }
 }
-
-@Composable internal fun modelFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedContainerColor = Paper, unfocusedContainerColor = Paper,
-    focusedBorderColor = GreenText, unfocusedBorderColor = ModelUiLine,
-    focusedTextColor = ModelUiInk, unfocusedTextColor = ModelUiInk,
-    focusedPlaceholderColor = ModelUiMuted, unfocusedPlaceholderColor = ModelUiMuted
-)
 
 /** 紧凑动作胶囊：视觉小、热区仍是 48 dp。 */
 @Composable internal fun SoftChip(
@@ -242,9 +368,9 @@ internal fun modelProtocolLabel(preset: ProviderPreset): String = when {
     else -> "OpenAI Chat Completions"
 }
 
-/** 高级摘要里的真实数值：上下文容量缩写 + 当前推理强度。 */
-internal fun advancedSummary(budgets: ModelBudgetDraft, thinking: String): String =
-    "${ContextSize.label(budgets.context)} · $thinking"
+/** 高级设置摘要：直接展示上下文容量缩写与聊天生成上限。 */
+internal fun advancedSummary(budgets: ModelBudgetDraft): String =
+    "${ContextSize.label(budgets.context)} / ${budgets.chat.ifBlank { "0" }}"
 
 /** 配置操作面板：低频动作从主表单退出，危险操作仍保留确认。 */
 @OptIn(ExperimentalMaterial3Api::class)

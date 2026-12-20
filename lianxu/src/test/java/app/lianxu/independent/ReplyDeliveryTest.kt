@@ -323,4 +323,40 @@ class ReplyDeliveryTest {
         assertNull("empty final text bubbles must not absorb",sameHopAbsorbId(lead,emptyList()))
         assertNull(sameHopAbsorbId(null,listOf("先写下来。")))
     }
+
+    @Test fun sameHopAbsorptionMatchesATrailingLeadSequenceAfterEarlierBubbles(){
+        val lead=MemoryWriteLead("先写下来。\n\n已经记下啦。","act-1")
+        assertEquals("act-1",sameHopAbsorbId(lead,listOf("前面回查的气泡","先写下来。","已经记下啦。")))
+        assertEquals("act-1",sameHopAbsorbId(lead,listOf("更早的回复","另一个前序","先写下来。","已经记下啦。")))
+        assertNull("prefix before the lead must not match a suffix",sameHopAbsorbId(lead,listOf("先写下来。","已经记下啦。","后面的独立尾句")))
+        assertNull("non-trailing lead bubbles must not match",sameHopAbsorbId(lead,listOf("先写下来。","已经记下啦。","换了一句")))
+    }
+
+    @Test fun pureSilentWhitelistExcludesPendingConfirmationsAndAppointmentLists(){
+        assertTrue(successfulStickerSideEffect("agent_memory_update",mapOf("success" to true,"status" to "staged_until_reply_commit")))
+        assertFalse(successfulStickerSideEffect("agent_memory_update",mapOf("success" to true,"pending_confirmation" to true)))
+        assertFalse(successfulStickerSideEffect("agent_memory_update",mapOf("success" to false)))
+        assertTrue(successfulStickerSideEffect(AppointmentTool.NAME,mapOf("success" to true,"id" to "R1")))
+        assertFalse(successfulStickerSideEffect(AppointmentTool.NAME,mapOf("success" to true,"appointments" to emptyList<Any>())))
+        assertFalse(successfulStickerSideEffect("agent_recall_search",mapOf("success" to true)))
+    }
+
+    @Test fun responseShownTracksOnlyTheConfirmedCurrentHop(){
+        val d=ReplyDelivery()
+        d.update("本跳第一句\n\n本跳未闭合")
+        assertEquals(0,d.responseShown)
+        d.acknowledge(1)
+        assertEquals(1,d.responseShown)
+        assertEquals(1,d.visible)
+        d.nextResponse()
+        assertEquals(0,d.responseShown)
+        assertEquals(1,d.visible)
+        d.update("下一跳草稿\n\n未闭合")
+        d.acknowledge(0)
+        assertEquals(0,d.responseShown)
+        assertEquals(1,d.visible)
+        d.acknowledge(2)
+        assertEquals(1,d.responseShown)
+        assertEquals(2,d.visible)
+    }
 }

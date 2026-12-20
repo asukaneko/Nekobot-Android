@@ -18,6 +18,8 @@ internal class ReplyDelivery {
     val completed = CompletableDeferred<Unit>()
     val bubbles get() = earlier + current
     val visible get() = if (orderedParts == null) earlier.size + shown else orderedShown
+    /** Confirmed bubbles of the response currently being streamed (excludes earlier rounds). */
+    val responseShown get() = shown
     val pacingSegments get() = orderedParts?.map { it.text } ?: bubbles
     val shownParts get() = orderedParts?.take(orderedShown)
     val spoken get() = shownParts?.let(OrderedChatReply::body) ?: (earlier + current.take(shown)).joinToString("\n\n")

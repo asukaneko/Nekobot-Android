@@ -46,10 +46,10 @@ class SystemBarContrastUiTest {
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isNotEmpty()}
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-review-shortcut").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-review-shortcut").performClick()
-        ui.onNodeWithText("1 条等你确认").assertIsDisplayed()
-        ui.onNodeWithText("来源可核对").assertIsDisplayed()
-        ui.onNodeWithText("目前记着").assertIsDisplayed()
-        ui.onNodeWithText("建议改成").assertIsDisplayed()
+        ui.onNodeWithText("1 / 1").assertIsDisplayed()
+        ui.onNodeWithText("常去城北的旧书店").assertIsDisplayed()
+        ui.onNodeWithText("现在更常去河边的新书店").assertIsDisplayed()
+        ui.onNodeWithText("查看原话").assertIsDisplayed()
         verifyBars("candidate")
         ui.runOnIdle{vm.open("role-archive")}
         ui.onNodeWithTag("backup-page-help").assertIsDisplayed()

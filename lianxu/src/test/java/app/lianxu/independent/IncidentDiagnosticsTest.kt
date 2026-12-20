@@ -53,6 +53,17 @@ class IncidentDiagnosticsTest {
         }
     }
 
+    @Test fun settingsMemoryHubPageSurvivesProcessEvidenceWhitelist() {
+        val directory=temp.newFolder()
+        val evidence=ProcessEvidence(directory,72)
+        evidence.view("settings-memory-hub")
+        evidence.action(ProcessAction.OPEN)
+        val rows=ProcessEvidence.rows(directory)
+        val last=rows.single{it["event"]?.asString=="process.last_action"}
+        assertEquals("settings-memory-hub",last["page"].asString)
+        assertEquals("OPEN",last["action"].asString)
+    }
+
     @Test fun basicFeatureEvidenceKeepsOnlyTypedOperationalValues() {
         DiagnosticJournal(temp.newFolder(),"fixture").use { j ->
             val privateText = "private chat text"

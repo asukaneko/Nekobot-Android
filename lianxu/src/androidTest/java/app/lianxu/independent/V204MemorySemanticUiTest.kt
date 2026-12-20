@@ -263,10 +263,12 @@ class V204MemorySemanticUiTest {
         ui.onNodeWithTag("memory-similar-entry").performClick()
         waitTag("memory-similar-page")
         ui.onNodeWithTag("memory-similar-anchor").assert(hasText("想去海边看日落"))
+        ui.waitUntil(8000){ui.onAllNodesWithTag("similar-memory-sim-near1").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("similar-memory-sim-near1").assertExists().performClick()
         ui.waitUntil(5000){ui.onAllNodesWithTag("memory-edit").fetchSemanticsNodes().isNotEmpty()&&ui.onAllNodesWithText("海边日落真好看").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("back").performClick()
         waitTag("memory-similar-page")
+        ui.waitUntil(8000){ui.onAllNodesWithTag("similar-memory-sim-near2").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("similar-memory-sim-near2").performClick()
         ui.waitUntil(5000){ui.onAllNodesWithText("周末去海边散步").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("back").performClick()

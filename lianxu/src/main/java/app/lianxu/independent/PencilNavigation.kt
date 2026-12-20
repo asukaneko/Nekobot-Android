@@ -45,6 +45,7 @@ private val badgeArt=mapOf(
     "about" to BadgeArt(Color(0xFFF2EAE4),Color(0xFF8A6756),"M12 20C8 17 2 13 3 8C4 3 9 3 12 7C16 2 21 4 21 9C21 13 16 18 12 20Z","M6 9q0-2 2-2"),
     "edit" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M4 19l1-5L16 3q1-1 2 0l3 3L9 18Z","M14 5l4 4 M4 21h16"),
     "chat" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M4 4h15q2 0 2 2v9q0 2-2 2h-8l-5 4v-4H4q-2 0-2-2V6q0-2 2-2Z","M7 9h10 M7 12h7"),
+    "nodes" to BadgeArt(Color(0xFFE4EDF2),Color(0xFF447084),"M12 4.5a2.2 2.2 0 1 0 .01 0Z M5 16a2.2 2.2 0 1 0 .01 0Z M19 16a2.2 2.2 0 1 0 .01 0Z","M10.9 6.6 6.2 14 M13.1 6.6 17.8 14 M7.2 18h9.6"),
     "list" to BadgeArt(Color(0xFFEFE6F2),Color(0xFF7C588C),"M3 5q5-2 9 1q5-3 9-1v14q-5-1-9 2q-4-3-9-2Z","M12 6v15 M5.5 9q2-.5 4 .5 M15 10l3-1")
 )
 

@@ -2,7 +2,15 @@ package app.lianxu.independent
 
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -169,8 +177,12 @@ class ChatDeletionAndroidTest {
                 .use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
         }
         assertEquals(listOf(2L, 2L, 2L, 2L), revisions)
-        assertTrue(repo.sources("a").isEmpty())
-        assertTrue(ledger.context(before.id).recent.isEmpty())
+        val survivors = repo.sources("a")
+        assertEquals(listOf(role.userMessageId), survivors.map { it.source.turnId })
+        assertNull(survivors.single().assistant)
+        assertEquals("保留的用户原话", survivors.single().user.text)
+        assertEquals(listOf("保留的角色回复", "保留的用户原话"), ledger.completedMessages("a").map { it.text })
+        assertEquals(listOf("保留的角色回复", "保留的用户原话"), ledger.context(before.id).recent.map { it.text })
         assertNull(ledger.context(before.id).quote)
         repo.read { db ->
             assertFalse(db.rawQuery("SELECT 1 FROM message_reasoning WHERE message_id=500", null).use { it.moveToFirst() })
@@ -233,7 +245,11 @@ class ChatDeletionAndroidTest {
                 val role = importer.commit(importer.preview(pack, "ADD")).single()
                 val restored = target.messagesFor(role)
                 assertEquals(store.messagesFor("a").map { it.text to it.deleted }, restored.map { it.text to it.deleted })
-                assertTrue(ProcessingRepository(target).sources(role).isEmpty())
+                val survivingSources = ProcessingRepository(target).sources(role)
+                assertEquals(1, survivingSources.size)
+                assertNull(survivingSources.single().assistant)
+                assertEquals("需要作废关联记忆", survivingSources.single().user.text)
+                assertTrue(survivingSources.single().source.version > 1)
             }
         }
         context.deleteDatabase("$name-restored")
@@ -382,4 +398,265 @@ class ChatDeletionAndroidTest {
         assertEquals(manualRole.text, reviewByTarget.getValue(manualRole.id).proposed.text)
         assertFalse(candidates.single { it.id == "stale-role-candidate" }.valid)
     }
+
+    @Test fun singleSideAssistantDeletionKeepsUserVisibleAndProactive() = runBlocking {
+        val original = turn("用户留存原话", "要删的助手回复")
+        val replyId = requireNotNull(original.assistantMessageId)
+        changes.confirmChatDeletion(changes.previewChatDeletion("a", setOf(replyId)), false)
+
+        val sources = repo.sources("a")
+        assertEquals(1, sources.size)
+        val kept = sources.single()
+        assertEquals(original.userMessageId, kept.source.turnId)
+        assertEquals(original.userMessageId, kept.user.id)
+        assertNull(kept.assistant)
+        assertEquals(2L, kept.source.version)
+        val completed = ledger.completedMessages("a")
+        assertEquals(listOf("用户留存原话"), completed.map { it.text })
+        assertTrue(completed.none { it.id == replyId })
+
+        val next = ledger.begin("a", "下一句", "mock")
+        val context = ledger.context(next.id)
+        assertTrue(context.recent.any { it.id == original.userMessageId && it.text == "用户留存原话" })
+        val prompt = CompanionPrompt.build(context.friend, RolePrompts(), context.recent, context.input) as PromptBuild.Ready
+        val wire = CompanionPrompt.forSend(prompt.request, emptyList()).messages
+        assertTrue(wire.any { it.role == "user" && it.content.contains("用户留存原话") })
+        assertFalse(wire.any { it.content.contains("要删的助手回复") })
+
+        val core = CompanionRepository(store) { System.currentTimeMillis() }
+        val recentTurn = core.recentContactTurns("a").single { it.user.id == original.userMessageId }
+        assertNull(recentTurn.assistant)
+        assertTrue(core.recentContactRounds("a").any { it.id == original.userMessageId })
+        assertTrue(core.contactHistory("a").any { it.id == original.userMessageId })
+        assertFalse(core.contactHistory("a").any { it.id == replyId })
+    }
+
+    @Test fun singleSideUserDeletionKeepsAssistantVisibleAndSideValidationAccurate() = runBlocking {
+        val original = turn("要删的用户原话", "留存的助手回复")
+        val replyId = requireNotNull(original.assistantMessageId)
+        changes.confirmChatDeletion(changes.previewChatDeletion("a", setOf(original.userMessageId)), false)
+
+        val messages = store.messagesFor("a")
+        assertTrue(messages.single { it.id == original.userMessageId }.deleted)
+        assertFalse(messages.single { it.id == replyId }.deleted)
+        assertEquals("留存的助手回复", messages.single { it.id == replyId }.text)
+        val completed = ledger.completedMessages("a")
+        assertEquals(listOf("留存的助手回复"), completed.map { it.text })
+        assertTrue(completed.single().mine.not())
+        val next = ledger.begin("a", "看见助手后继续", "mock")
+        val context = ledger.context(next.id)
+        assertTrue(context.recent.any { it.id == replyId && it.text == "留存的助手回复" })
+        assertTrue(ledger.context(next.id).recent.none { it.id == original.userMessageId })
+        val prompt = CompanionPrompt.build(context.friend, RolePrompts(), context.recent, context.input) as PromptBuild.Ready
+        val wire = CompanionPrompt.forSend(prompt.request, emptyList()).messages
+        assertTrue(wire.any { it.role == "assistant" && it.content.contains("留存的助手回复") })
+        assertFalse(wire.any { it.content.contains("要删的用户原话") })
+
+        val db = store.readableDatabase
+        val revision = repo.read { d -> d.rawQuery("SELECT source_revision FROM chat_turns WHERE id=?", arrayOf(original.id)).use { it.moveToFirst(); it.getLong(0) } }
+        val ref = SourceRef("a", original.userMessageId, revision)
+        assertFalse(ProcessingRepository.validSourceOnly(db, ref, "user"))
+        assertFalse(ProcessingRepository.validSourceOnly(db, ref, "image"))
+        assertTrue(ProcessingRepository.validSourceOnly(db, ref, "assistant"))
+        assertFalse(ProcessingRepository.validSourceOnly(db, ref, "other"))
+        val userEvidence = MemoryEvidence(ref, "user", "要删的用户原话", "要删的用户原话", messages.single { it.id == original.userMessageId }.created, timezone())
+        val assistantEvidence = MemoryEvidence(ref, "assistant", "留存的助手回复", "留存的助手回复", messages.single { it.id == replyId }.created, timezone())
+        assertFalse(repo.evidenceValid(db, userEvidence))
+        assertTrue(repo.evidenceValid(db, assistantEvidence))
+        assertFalse(repo.evidenceValid(db, assistantEvidence.copy(side = "bogus")))
+    }
+
+    @Test fun roleArchiveRoundTripKeepsUserMemoryAfterAssistantSingleSideDeletion() = runBlocking {
+        val original = turn("导出仍保留的用户原话", "被单边删除的助手回复")
+        val replyId = requireNotNull(original.assistantMessageId)
+        changes.confirmChatDeletion(changes.previewChatDeletion("a", setOf(replyId)), false)
+        val source = repo.sources("a").single()
+        assertNull(source.assistant)
+        val memory = StoredMemory(
+            "single-side-user-memory", "a", MemoryCategory.STATE_FACT, "用户原话仍然有效",
+            about = MemoryAbout.USER,
+            evidence = listOf(MemoryEvidence(source.source, "user", source.user.text, source.user.text, source.user.created, source.zone))
+        )
+        repo.tx { db -> repo.saveMemory(db, memory) }
+
+        val transfer = RoleArchiveRepository(store)
+        val root = transfer.export("a", true)
+        val archive = RoleArchive.validate(root.toString().toByteArray(Charsets.UTF_8))
+        val restoredId = transfer.commit(transfer.preview(archive, null))
+        val restored = repo.memories(restoredId).single()
+        assertEquals(memory.text, restored.text)
+        assertEquals(memory.category, restored.category)
+        assertEquals(listOf("user"), restored.evidence.map { it.side })
+        assertEquals("导出仍保留的用户原话", restored.evidence.single().quote)
+        assertNull(repo.sources(restoredId).single().assistant)
+        assertTrue(repo.read { db -> repo.evidenceValid(db, restored.evidence.single()) })
+        assertTrue(repo.usableMemories(store.readableDatabase, restoredId).any { it.text == memory.text })
+    }
+
+    @Test fun retiredTurnInheritsRetirementAcrossWholeDeleteAndImpactEdit() = runBlocking {
+        val first = turn("已经退休的原话", "已经退休的回复")
+        val firstSource = repo.sources("a").single { it.source.turnId == first.userMessageId }
+        repo.tx { db ->
+            db.execSQL("INSERT INTO memory_retired(friend_id,source_user_id,source_version,batch_id) VALUES(?,?,?,?)",
+                arrayOf<Any>("a", first.userMessageId, firstSource.source.version, "summary-retired"))
+        }
+        assertTrue(repo.recentSources("a").isEmpty())
+        changes.confirmChatDeletion(changes.previewChatDeletion("a", setOf(requireNotNull(first.assistantMessageId))), false)
+        val revised = repo.sources("a").single { it.source.turnId == first.userMessageId }
+        assertEquals(firstSource.source.version + 1, revised.source.version)
+        assertNull(revised.assistant)
+        assertTrue(repo.recentSources("a").isEmpty())
+        assertEquals(0, repo.recentSourceCount("a"))
+        assertEquals(1, retiredCount(first.userMessageId, revised.source.version))
+
+        val second = turn("第二条退休原话", "第二条回复")
+        val secondSource = repo.sources("a").single { it.source.turnId == second.userMessageId }
+        repo.tx { db ->
+            db.execSQL("INSERT INTO memory_retired(friend_id,source_user_id,source_version,batch_id) VALUES(?,?,?,?)",
+                arrayOf<Any>("a", second.userMessageId, secondSource.source.version, "summary-retired"))
+        }
+        assertTrue(repo.recentSources("a").isEmpty())
+        val impact = changes.preview("a", second.userMessageId, "user", "修改后仍不重新总结", false)
+        changes.confirm(impact)
+        val edited = repo.sources("a").single { it.source.turnId == second.userMessageId }
+        assertEquals(secondSource.source.version + 1, edited.source.version)
+        assertEquals("修改后仍不重新总结", edited.user.text)
+        assertTrue(repo.recentSources("a").isEmpty())
+        assertEquals(1, retiredCount(second.userMessageId, edited.source.version))
+    }
+
+    private suspend fun retiredCount(source: Long, version: Long): Int = repo.read { db ->
+        db.rawQuery("SELECT count(*) FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?",
+            arrayOf("a", source.toString(), version.toString())).use { it.moveToFirst(); it.getInt(0) }
+    }
+
+    @Test fun orphanAssistantRepliesTrimForSmallWindowInsteadOfDeadlockingCapacity() = runBlocking {
+        val oldLong = "旧".repeat(900)
+        val middleLong = "中".repeat(700)
+        val newer = "新".repeat(40)
+        val first = turn("删掉的用户一", oldLong)
+        val second = turn("删掉的用户二", middleLong)
+        val third = turn("删掉的用户三", newer)
+        val a1 = requireNotNull(first.assistantMessageId)
+        val a2 = requireNotNull(second.assistantMessageId)
+        val a3 = requireNotNull(third.assistantMessageId)
+        for (turn in listOf(first, second, third)) {
+            changes.confirmChatDeletion(changes.previewChatDeletion("a", setOf(turn.userMessageId)), false)
+        }
+        val next = ledger.begin("a", "短消息", "mock")
+        val context = ledger.context(next.id)
+        assertEquals(setOf(a1, a2, a3), context.orphanAssistantIds)
+        assertEquals(listOf(oldLong, middleLong, newer), context.recent.filter { !it.mine }.map { it.text })
+        assertEquals("短消息", context.input)
+
+        val output = 1024
+        val empty = CompanionPrompt.build(context.friend, RolePrompts(), emptyList(), "短消息") as PromptBuild.Ready
+        val keepCost = ConservativeTokens.tokens(middleLong) + ConservativeTokens.tokens(newer) + 180
+        val target = empty.estimatedInputTokens + keepCost
+        val plain = CompanionPrompt.build(context.friend, RolePrompts(), context.recent, context.input,
+            capacity = target + output, outputLimit = output, orphanAssistantIds = context.orphanAssistantIds)
+        assertTrue(plain is PromptBuild.Ready)
+        plain as PromptBuild.Ready
+        assertEquals(listOf(a2, a3), plain.request.messages.filter { it.sourceMessageId.isNotBlank() }.map { it.sourceMessageId.toLong() })
+        assertFalse(plain.request.messages.any { it.content == oldLong })
+        assertTrue(plain.request.messages.any { it.content == middleLong })
+        assertTrue(plain.request.messages.any { it.content == newer })
+        assertTrue(plain.request.messages.any { it.role == "user" && it.content == "短消息" })
+
+        var adaptiveCapacity = 4096
+        while (AdaptiveContext.inputLimit(adaptiveCapacity, output) < target) adaptiveCapacity += 256
+        val adaptive = CompanionPrompt.build(context.friend, RolePrompts(), context.recent, context.input,
+            capacity = adaptiveCapacity, outputLimit = output, adaptive = true, orphanAssistantIds = context.orphanAssistantIds)
+        assertTrue(adaptive is PromptBuild.Ready)
+        adaptive as PromptBuild.Ready
+        assertEquals(listOf(a2, a3), adaptive.request.messages.filter { it.sourceMessageId.isNotBlank() }.map { it.sourceMessageId.toLong() })
+        assertFalse(adaptive.request.messages.any { it.content == oldLong })
+        assertTrue(ledger.cancel(next.id, next.attempt))
+    }
+
+    @Test fun retiredBoundaryDropsEarlierOrphanAssistantRepliesAndKeepsLaterOnes() = runBlocking {
+        val first = turn("删掉的用户一", "第一条孤立助手回复")
+        val second = turn("删掉的用户二", "第二条孤立助手回复")
+        val third = turn("保留的用户三", "第三条正常回复")
+        val fourth = turn("删掉的用户四", "第四条晚于边界的孤立回复")
+        val a1 = requireNotNull(first.assistantMessageId)
+        val a2 = requireNotNull(second.assistantMessageId)
+        val a3 = requireNotNull(third.assistantMessageId)
+        val a4 = requireNotNull(fourth.assistantMessageId)
+        for (turn in listOf(first, second, fourth)) {
+            changes.confirmChatDeletion(changes.previewChatDeletion("a", setOf(turn.userMessageId)), false)
+        }
+        val beforeIds = ledger.completedMessages("a").map { it.id }
+        assertTrue(beforeIds.containsAll(listOf(a1, a2, third.userMessageId, a3, a4)))
+        val thirdSource = repo.sources("a").first { it.source.turnId == third.userMessageId }
+        repo.tx { db ->
+            db.execSQL("INSERT INTO memory_retired(friend_id,source_user_id,source_version,batch_id) VALUES(?,?,?,?)",
+                arrayOf<Any>("a", third.userMessageId, thirdSource.source.version, "summary-boundary"))
+        }
+        val after = ledger.completedMessages("a")
+        assertEquals(listOf("第四条晚于边界的孤立回复"), after.map { it.text })
+        assertEquals(listOf(a4), after.map { it.id })
+        assertEquals(listOf(a4), ledger.completedWithVoiceNotes("a").first.map { it.id })
+        val next = ledger.begin("a", "退休边界后的短消息", "mock")
+        val context = ledger.context(next.id)
+        assertEquals(setOf(a4), context.orphanAssistantIds)
+        assertEquals(listOf(a4), context.recent.map { it.id })
+        assertTrue(ledger.cancel(next.id, next.attempt))
+    }
+
+    @Test fun runnerBuildTrimsOrphansWhenPromptPassesButPlannerOrFirstPacketStillBlocks() = runBlocking {
+        // 默认关闭自适应；先在大窗口产生多轮对话，再仅删用户留下多条长孤立助手回复。
+        repo.saveMemoryRules(MemoryRules(adaptiveContext = false))
+        val oldest = "早".repeat(18000)
+        val middle = "中".repeat(15800)
+        val newest = "新".repeat(300)
+        val first = turn("最早的用户原话", oldest)
+        val second = turn("中间的用户原话", middle)
+        val third = turn("最新的用户原话", newest)
+        val a1 = requireNotNull(first.assistantMessageId)
+        val a2 = requireNotNull(second.assistantMessageId)
+        val a3 = requireNotNull(third.assistantMessageId)
+        for (t in listOf(first, second, third)) {
+            changes.confirmChatDeletion(changes.previewChatDeletion("a", setOf(t.userMessageId)), false)
+        }
+        val vault = ModelVault(context, "deletion-budget-${System.nanoTime()}", store)
+        val cfg = ModelConfig("budget-small", "小窗口合成", "custom", "https://example.invalid/v1", "small", 32768, 4096, streamReplies = false)
+        vault.save(cfg, "synthetic-only")
+        vault.setPurpose(ModelPurpose.CHAT, cfg.id)
+        val requests = mutableListOf<TextChatRequest>()
+        val client = object : TextChatClient {
+            override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
+                requests += request
+                syntheticCompanionStage(request)?.let { return it }
+                return TextChatResult.Success("短消息已收到。")
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val engine = MemoryEngine(scope, repo, ModelAccess(vault), client, {})
+            val runner = ConversationRunner(scope, store, vault, client, repo, engine, {}, {})
+            assertTrue(withContext(Dispatchers.Main) { runner.send("a", "短消息") {} })
+            withTimeout(20000) { while (withContext(Dispatchers.Main) { runner.sending.isNotEmpty() }) delay(20) }
+            val completedTurn = ledger.all().last()
+            assertEquals("failure=${completedTurn.failure} detail=${completedTurn.failureDetail}", TurnState.COMPLETED, completedTurn.state)
+            assertNull(completedTurn.failure)
+            assertEquals("短消息已收到。", requireNotNull(store.message(requireNotNull(completedTurn.assistantMessageId))).text)
+            val chat = requests.last { req -> req.messages.any { it.role == "user" && it.content == "短消息" } }
+            val body = chat.messages.joinToString("\n") { it.content }
+            assertFalse("earliest orphan must be trimmed from the outgoing prompt", body.contains(oldest))
+            assertFalse("runner must trim again when the planner/first-packet budget still blocks", body.contains(middle))
+            assertTrue("the newest fitting orphan assistant reply must remain", body.contains(newest))
+            assertTrue(chat.messages.any { it.role == "user" && it.content == "短消息" })
+            val retained = store.messagesFor("a").filter { it.id in setOf(a1, a2, a3) }
+            assertEquals(3, retained.size)
+            assertTrue("prompt trimming must never delete ledger messages", retained.none { it.deleted })
+            assertEquals(listOf(oldest, middle, newest), retained.sortedBy { it.id }.map { it.text })
+        } finally {
+            scope.cancel()
+            scope.coroutineContext[Job]?.join()
+            vault.list().forEach { vault.delete(it.id) }
+        }
+    }
+
+    private fun timezone(): String = java.time.ZoneId.systemDefault().id
 }

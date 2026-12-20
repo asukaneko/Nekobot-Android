@@ -199,6 +199,45 @@ internal class ResearchTasks(val store:Store) {
             ResearchJournal.put(db,id,progress)
             return message
         }
+
+        /** 任务行删除后的孤儿进度/布局偏好清理；只允许在调用方已有事务内调用。 */
+        private fun prune(db:SQLiteDatabase) {
+            db.execSQL("DELETE FROM preferences WHERE key LIKE '${ResearchJournal.PREFIX}%' AND substr(key,${ResearchJournal.PREFIX.length+1}) NOT IN (SELECT id FROM research_tasks)")
+            db.execSQL("DELETE FROM preferences WHERE key LIKE '${ResearchDelivery.PREFIX}%' AND substr(key,${ResearchDelivery.PREFIX.length+1}) NOT IN (SELECT id FROM research_tasks)")
+        }
+
+        /** 删除一个角色的全部查资料任务；必须在调用方事务内执行，供删角/记录覆盖提交点使用。 */
+        internal fun deleteRoleInTx(db:SQLiteDatabase, role:String) {
+            val backends=db.rawQuery("SELECT DISTINCT backend FROM research_tasks WHERE friend_id=?",arrayOf(role)).use { c ->
+                buildSet { while(c.moveToNext()) add(c.getString(0)) }
+            }
+            db.delete("research_tasks","friend_id=?",arrayOf(role))
+            for(backend in backends) {
+                val stillUsed=exists(db,"SELECT 1 FROM research_tasks WHERE backend=? LIMIT 1",backend)
+                if(!stillUsed) db.delete("research_disabled","backend=?",arrayOf(backend))
+            }
+            prune(db)
+        }
+
+        /** 仅删除角色未投递的挂起查资料任务，保留所有已投递（message_id IS NOT NULL）回执。 */
+        internal fun deletePendingRoleInTx(db:SQLiteDatabase, role:String) {
+            val backends=db.rawQuery("SELECT DISTINCT backend FROM research_tasks WHERE friend_id=? AND message_id IS NULL",arrayOf(role)).use { c ->
+                buildSet { while(c.moveToNext()) add(c.getString(0)) }
+            }
+            db.delete("research_tasks","friend_id=? AND message_id IS NULL",arrayOf(role))
+            for(backend in backends) {
+                val stillUsed=exists(db,"SELECT 1 FROM research_tasks WHERE backend=? LIMIT 1",backend)
+                if(!stillUsed) db.delete("research_disabled","backend=?",arrayOf(backend))
+            }
+            prune(db)
+        }
+
+        /** 清空全部查资料任务与停用来源记录；必须在调用方事务内执行。 */
+        internal fun clearAllInTx(db:SQLiteDatabase) {
+            db.delete("research_tasks",null,null)
+            db.delete("research_disabled",null,null)
+            prune(db)
+        }
     }
     fun active(id:String) = exists(store.readableDatabase, "SELECT 1 $ACTIVE_SOURCE", id)
 
@@ -347,11 +386,6 @@ internal class ResearchTasks(val store:Store) {
             prune(db)
         }else db.delete("research_disabled","backend=?",arrayOf(backend))
     }
-    /** 任务行没了，跟着它的进度记录也一并收掉，preferences 里不留孤儿行。 */
-    private fun prune(db:SQLiteDatabase) {
-        db.execSQL("DELETE FROM preferences WHERE key LIKE '${ResearchJournal.PREFIX}%' AND substr(key,${ResearchJournal.PREFIX.length+1}) NOT IN (SELECT id FROM research_tasks)")
-        db.execSQL("DELETE FROM preferences WHERE key LIKE '${ResearchDelivery.PREFIX}%' AND substr(key,${ResearchDelivery.PREFIX.length+1}) NOT IN (SELECT id FROM research_tasks)")
-    }
     suspend fun recover(owner:String)=repo.tx { db ->
         // 同轮工具查询只有真正失去原进程所有权、且没有待投递冷恢复收据的临时行才回收；
         // 当前进程仍在运行或已有 received_chat_replies 的行必须保留。
@@ -398,16 +432,9 @@ internal class ResearchTasks(val store:Store) {
     suspend fun markInline(id:String)=repo.tx { db -> markInline(db,id) }
     suspend fun notified(id:String)=repo.tx { it.execSQL("UPDATE research_tasks SET notified=1 WHERE id=?",arrayOf(id)) }
     suspend fun deleteRole(role:String, backends:Set<String>) = repo.tx { db ->
-        db.delete("research_tasks","friend_id=?",arrayOf(role))
-        for(backend in backends) {
-            val stillUsed=exists(db,"SELECT 1 FROM research_tasks WHERE backend=? LIMIT 1",backend)
-            if(!stillUsed) db.delete("research_disabled","backend=?",arrayOf(backend))
-        }
-        prune(db)
+        deleteRoleInTx(db,role)
     }
     suspend fun clearAll() = repo.tx { db ->
-        db.delete("research_tasks",null,null)
-        db.delete("research_disabled",null,null)
-        prune(db)
+        clearAllInTx(db)
     }
 }

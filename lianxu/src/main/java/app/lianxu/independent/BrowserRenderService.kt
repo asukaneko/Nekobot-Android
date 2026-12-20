@@ -140,18 +140,24 @@ class BrowserRenderService : Service() {
     }
 }
 
-private object BrowserWebProcess {
+internal object BrowserWebProcess {
     private var prepared = false
 
-    fun isIsolated(context: Context): Boolean {
-        val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Application.getProcessName()
-        } else {
-            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            manager?.runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName.orEmpty()
+    private fun processName(context: Context): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Application.getProcessName()?.takeIf { it.isNotEmpty() }?.let { return it }
         }
-        return name == context.packageName + ":lianxu_web"
+        // API 26-27 has no Application.getProcessName(); cmdline is reliable for our own process.
+        runCatching {
+            val bytes = File("/proc/self/cmdline").readBytes()
+            val end = bytes.indexOf(0.toByte()).let { if (it < 0) bytes.size else it }
+            String(bytes, 0, end, Charsets.UTF_8).takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        return manager?.runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName.orEmpty()
     }
+
+    fun isIsolated(context: Context): Boolean = processName(context) == context.packageName + ":lianxu_web"
 
     @Synchronized
     fun prepare(context: Context): Boolean {

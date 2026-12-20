@@ -376,22 +376,20 @@ internal object ResearchRuntime {
             runCatching { manager.cancelUniqueWork("research-receipt-$id") }
         }
     }
-    /** Stops live work for one role before its local rows are deleted or overwritten. */
+    /** Stops live work for one role before its local rows are deleted or overwritten; database rows are only removed inside the caller's transaction. */
     suspend fun cancelRole(store:Store, roleId:String) {
         val tasks=ResearchTasks(store)
         OnDemandBrowser.closeRole(roleId)
         ResearchDepot.clearRole(roleId)
         val rows=tasks.list().filter { it.role==roleId }
         cancelJobs(store, rows.map { it.id })
-        tasks.deleteRole(roleId, rows.map { it.backend }.toSet())
     }
-    /** Used by a full backup replacement: every role and every source is being replaced. */
+    /** Used by a full backup replacement: stops every live job and clears memory; database rows are cleared only by the committed transaction. */
     suspend fun cancelAll(store:Store) {
         val tasks=ResearchTasks(store)
         OnDemandBrowser.closeAll()
         ResearchDepot.clearAll()
         cancelJobs(store, tasks.list().map { it.id })
-        tasks.clearAll()
     }
     private fun enqueue(store:Store,vault:ModelVault,id:String,needsNetwork:Boolean=true){
         val builder=OneTimeWorkRequestBuilder<ResearchWorker>()

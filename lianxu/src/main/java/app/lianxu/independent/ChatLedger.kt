@@ -27,7 +27,7 @@ data class ChatTurn(val id:String,val friendId:String,val userMessageId:Long,val
 /** Local exactly-once persistence, not a promise of remote provider billing idempotency. */
 class ChatLedger(private val store:Store,private val session:String=processSession) {
     companion object {
-        internal const val RECENT_PROACTIVE = """
+        internal const val RETIRED_CUTOFF = """
             WITH retired AS (
                 SELECT source_user_id, source_version FROM memory_retired WHERE friend_id=?1
             ), cutoff AS (
@@ -35,6 +35,8 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
                 FROM retired r JOIN chat_turns t ON t.friend_id=?1
                     AND t.user_message_id=r.source_user_id AND t.source_revision=r.source_version
             )
+        """
+        internal const val RECENT_PROACTIVE = RETIRED_CUTOFF + """
             SELECT m.id,m.friend_id,m.body,m.mine,m.created,o.source_id,o.revision,o.kind
             FROM messages m JOIN companion_receipts r ON r.message_id=m.id
             JOIN companion_opportunities o ON o.id=r.opportunity_id
@@ -429,7 +431,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         if(changed)Diagnostics.event("chat.transition",mapOf("turn" to id,"attempt" to attempt,"state" to state.name,"reason" to error?.name))
         changed
     }
-    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp) {
+    data class Context(val friend:Friend,val recent:List<Message>,val input:String,val rawPrompts:String,val stamp:String,val persona:UserPersona=UserPersona(),val openingEligible:Boolean=false,val image:ChatImageRef?=null,val quote:ChatReplyQuote?=null,val recentQuotes:Map<Long,ChatReplyQuote> = emptyMap(),val sticker:StickerSnapshot?=null,val recentVoiceNotes:Map<Long,String> = emptyMap(),val legacyStamp:String = stamp,val orphanAssistantIds:Set<Long> = emptySet()) {
         fun matchesStamp(expected:String):Boolean=expected==stamp||expected==legacyStamp
     }
     /** Persisted assistant voice layouts only; never reads local audio cache files. */
@@ -461,7 +463,7 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
     private fun snapshot(db:SQLiteDatabase,id:String):Context {
         val t=turn(db,id)?:error("Missing turn")
         val friend=db.rawQuery("SELECT id,name,bio,prompt,tone FROM friends WHERE id=?",arrayOf(t.friendId)).use{c->check(c.moveToFirst());Friend(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4))}
-        val recent=completed(db,t.friendId)
+        val (recent,orphanAssistantIds)=completedWithOrphans(db,t.friendId)
         val input=db.rawQuery("SELECT body FROM messages WHERE id=?",arrayOf(t.userMessageId.toString())).use{c->check(c.moveToFirst());c.getString(0)}
         val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(t.friendId))).use{c->if(c.moveToFirst())c.getString(0) else ""}
         val persona=store.persona(db)
@@ -493,17 +495,36 @@ class ChatLedger(private val store:Store,private val session:String=processSessi
         fun sha(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString(""){"%02x".format(it)}
         val legacyStamp=sha(withQuotes)
         val stamp=if(recentVoiceNotes.isEmpty())legacyStamp else sha(withQuotes+recentVoiceNotes.entries.sortedBy{it.key}.joinToString { (mid, note) -> "$mid:$note" })
-        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp)
+        return Context(friend,recent,input,prompts,stamp,persona,openingEligible,image,quote,recentQuotes,sticker,recentVoiceNotes,legacyStamp,orphanAssistantIds)
     }
     suspend fun context(id:String):Context=withContext(Dispatchers.IO){atomic{snapshot(it,id)}}
-    private fun completed(db:SQLiteDatabase,friendId:String,omittingSource:Long?=null):List<Message> {
-        val dialogue=db.rawQuery("SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id,${Stickers.snapshotColumns("st")} FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id LEFT JOIN message_stickers st ON st.message_id=m.id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision) AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id IN(t.user_message_id,t.assistant_message_id) AND ms.deleted=1) ORDER BY m.id",arrayOf(friendId)).use{c->buildList{while(c.moveToNext())if(c.getLong(5)!=omittingSource && CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0)),sticker=Stickers.readSnapshot(c,6)))}}
+    internal fun completedWithOrphans(db:SQLiteDatabase,friendId:String,omittingSource:Long?=null):Pair<List<Message>,Set<Long>> {
+        val orphanAssistantIds=hashSetOf<Long>()
+        val dialogue=db.rawQuery("""$RETIRED_CUTOFF
+            SELECT m.id,m.friend_id,m.body,m.mine,m.created,t.user_message_id,${Stickers.snapshotColumns("st")},
+                CASE WHEN m.id=t.assistant_message_id AND COALESCE(us.deleted,0)=1 THEN 1 ELSE 0 END
+            FROM messages m JOIN chat_turns t ON m.id=t.user_message_id OR m.id=t.assistant_message_id
+            LEFT JOIN message_stickers st ON st.message_id=m.id
+            LEFT JOIN message_state us ON us.message_id=t.user_message_id
+            WHERE t.friend_id=?1 AND t.state IN ('COMPLETED','SUPERSEDED')
+              AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)
+              AND NOT EXISTS(SELECT 1 FROM message_state ms WHERE ms.message_id=m.id AND ms.deleted=1)
+              AND NOT (m.id=t.assistant_message_id AND COALESCE(us.deleted,0)=1 AND m.id<=COALESCE((SELECT last_id FROM cutoff),0))
+            ORDER BY m.id""",arrayOf(friendId)).use{c->buildList{
+                while(c.moveToNext()){
+                    if(c.getInt(10)!=0)orphanAssistantIds.add(c.getLong(0))
+                    if(c.getLong(5)!=omittingSource && CompanionRepository.aiAllowed(db,friendId,c.getLong(5)))
+                        add(Message(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3)==1,c.getLong(4),image=ChatImages.ref(db,c.getLong(0)),sticker=Stickers.readSnapshot(c,6)))
+                }
+            }}
         val proactive=db.rawQuery(RECENT_PROACTIVE,arrayOf(friendId)).use{c->buildList{while(c.moveToNext()){
             val allowed=if(c.isNull(5)) c.getString(7) in setOf("history","say","remind","wake","followup") else ProcessingRepository(store).sourceValid(db,SourceRef(friendId,c.getLong(5),c.getLong(6)))
             if(CompanionRepository.aiAllowed(db,friendId,c.getLong(0))&&allowed)add(Message(c.getLong(0),c.getString(1),c.getString(2),false,c.getLong(4)))
         }}}
-        return (dialogue+proactive+ResearchTasks.history(db,friendId)).sortedBy{it.id}
+        return (dialogue+proactive+ResearchTasks.history(db,friendId)).sortedBy{it.id} to orphanAssistantIds
     }
+    private fun completed(db:SQLiteDatabase,friendId:String,omittingSource:Long?=null):List<Message> =
+        completedWithOrphans(db,friendId,omittingSource).first
     /** Real conversation: completed replies and the actually spoken prefix of stopped replies. */
     suspend fun completedMessages(friendId:String,omittingSource:Long?=null):List<Message> = withContext(Dispatchers.IO){completed(store.readableDatabase,friendId,omittingSource)}
     suspend fun completedWithVoiceNotes(friendId:String,omittingSource:Long?=null):Pair<List<Message>,Map<Long,String>> = withContext(Dispatchers.IO){atomic{db->

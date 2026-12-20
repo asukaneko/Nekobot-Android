@@ -41,6 +41,10 @@ internal sealed interface ChatThinkingPart {
     data class Text(val text:String):ChatThinkingPart
     data class Tool(val item:ChatToolActivity):ChatThinkingPart
 }
+/** A research call shown by the top live card or merged into the finished receipt stays out of inline capsules while pending. */
+internal fun ChatToolActivity.pendingResearchInlineHidden():Boolean =
+    tool==ResearchRuntime.TOOL&&state!=ChatToolActivity.SUPERSEDED&&state!="failed"
+
 /** Splits accumulated thinking at the recorded receipts. Null means "no receipt yet": one text block. */
 internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:List<ChatToolActivity>):List<ChatThinkingPart>? {
     if(breaks.isEmpty())return null
@@ -186,16 +190,20 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
     val owner="${turn.id}-${turn.attempt}"
     val tools=current?.tools
     val rawItems=tools?:turn.toolActivities
-    // Active-turn recall/write/appointment receipts moved to the single top slot stay out of the body stream.
+    // Active-turn recall/write/appointment receipts moved to the single top slot stay out of the body stream;
+    // a pending research call is already represented by its live card, so its inline pill and break also stay out.
     val hosted=if(turn.state==TurnState.PENDING)topSlotToolActivities(turn.toolActivities+rawItems)else emptyList()
     val hostedIds=hosted.mapTo(hashSetOf()){it.id}
-    val items=rawItems.filter{it.id !in hostedIds}
-    val hostedBefore=hosted.filter{it.before.isNotBlank()}
-    val breaks=current?.thinkingBreaks.orEmpty().filter{it.toolId !in hostedIds}
+    val hiddenResearch=if(turn.state==TurnState.PENDING)(rawItems+turn.toolActivities).distinctBy{it.id}.filter{it.pendingResearchInlineHidden()}else emptyList()
+    val hiddenResearchIds=hiddenResearch.mapTo(hashSetOf()){it.id}
+    val items=rawItems.filter{it.id !in hostedIds && it.id !in hiddenResearchIds}
+    val beforeOnly=(rawItems+hosted+hiddenResearch).distinctBy{it.id}
+        .filter{(it.id in hostedIds || it.id in hiddenResearchIds)&&it.before.isNotBlank()}
+    val breaks=current?.thinkingBreaks.orEmpty().filter{it.toolId !in hostedIds && it.toolId !in hiddenResearchIds}
     // Once there is thinking to cut into, receipts move out of the card and into the chat flow.
     val interleaved=current?.let{chatThinkingInterleaved(it.hasReasoning,breaks,items)}==true
     val shown=current?.bubbles?.take(visible).orEmpty()
-    val hasUpper=items.isNotEmpty()||hostedBefore.isNotEmpty()||current?.hasReasoning==true
+    val hasUpper=items.isNotEmpty()||beforeOnly.isNotEmpty()||current?.hasReasoning==true
     val statusText=when(current?.phase){
         ChatReplyPhase.REPLYING->"正在回复…"
         ChatReplyPhase.THINKING->"正在接收回复…"
@@ -209,7 +217,7 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
             }
         }
         ChatToolActivities(items,mod,capsules=!interleaved,loadRecall=loadRecall)
-        ChatToolActivities(hostedBefore,mod,capsules=false,loadRecall=loadRecall)
+        ChatToolActivities(beforeOnly,mod,capsules=false,loadRecall=loadRecall)
     }
     Column(modifier.testTag("reply-preview-$owner"),verticalArrangement=Arrangement.spacedBy(4.dp)){
         if(shown.isEmpty()){

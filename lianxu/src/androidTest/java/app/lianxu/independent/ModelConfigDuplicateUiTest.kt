@@ -140,11 +140,13 @@ class ModelConfigDuplicateUiTest {
         field("config-name", "尚未保存的修改")
         closeKeyboard()
         val copy = duplicate(chat, "日常聊天 · 副本")
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("config-duplicate-toast").fetchSemanticsNodes().isEmpty() }
         assertTrue(state.tests[chat.id]?.ok == true)
         tag("config-name").assertTextContains(copy.name)
         field("config-model", "another-chat")
         closeKeyboard()
         click("config-advanced")
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("config-context").fetchSemanticsNodes().isNotEmpty() }
         field("config-context", "70000")
         field("config-output", "4200")
         closeKeyboard()

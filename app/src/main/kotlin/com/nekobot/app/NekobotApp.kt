@@ -556,6 +556,7 @@ object ServiceContainer {
 class NekobotApp : Application(), coil.ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        if (app.lianxu.independent.LianxuModule.isIsolatedWebProcess(this)) return
         // 最先安装：启动阶段（含 localRepository 初始化）的崩溃同样能被记录下来
         CrashRecorder.install(this)
         app.lianxu.independent.LianxuModule.initialize(this, NekobotModelBridge(this), NekobotRoleBridge(this), ::NekobotPrivacyGate) { context ->

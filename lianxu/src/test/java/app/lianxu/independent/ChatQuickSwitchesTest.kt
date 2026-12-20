@@ -8,15 +8,29 @@ import org.junit.Test
 
 /** 快捷布局、开关影响范围与输入区按钮取舍的纯逻辑。 */
 class ChatQuickSwitchesTest {
-    @Test fun defaultLayoutIsTwoRoleItemsAndFirstFourSharedTools() {
+    @Test fun defaultLayoutIsTwoRoleItemsAndFirstFiveSharedTools() {
         assertEquals(
-            listOf("voice", "contact", "search", "read", "browser", "theater"),
+            listOf("voice", "contact", "search", "read", "browser", "theater", "vision"),
             ChatQuickSwitches.defaultLayout,
         )
         assertEquals(ChatQuickSwitches.defaultLayout, ChatQuickSwitches.parse(""))
         assertEquals(ChatQuickSwitches.defaultLayout, ChatQuickSwitches.parse(null))
         // 存了内容但一个都不认识：当作全部移出，不偷偷回到默认。
         assertTrue(ChatQuickSwitches.parse("[1,2]").isEmpty())
+    }
+
+    @Test fun visionQuickSwitchIsSharedWithImageSetupAndNeverRevokesBackends() {
+        val vision = requireNotNull(ChatQuickSwitches.switch(ChatQuickSwitches.VISION))
+        assertEquals("辅助看图", vision.title)
+        assertEquals(ChatQuickScope.SHARED, vision.scope)
+        assertEquals("eye", vision.icon)
+        assertEquals("先用看图模型理解画面，再交给聊天模型", vision.hint)
+        assertEquals("toolbox-image", vision.setup)
+        val section = ChatQuickSwitches.sections(listOf(ChatQuickSwitches.VISION)).single()
+        assertEquals(ChatQuickScope.SHARED, section.first)
+        assertEquals(listOf(ChatQuickSwitches.VISION), section.second.map { it.id })
+        assertTrue(ChatQuickSwitches.available(ChatQuickSwitches.defaultLayout - ChatQuickSwitches.VISION).any { it.id == ChatQuickSwitches.VISION })
+        assertTrue(ChatQuickSwitches.revokedBackends(setOf(ChatQuickSwitches.VISION), readEnabled = true, searchEnabled = true).isEmpty())
     }
 
     @Test fun storedLayoutKeepsOnlyKnownIdsOnceInTheFixedOrder() {
@@ -28,10 +42,10 @@ class ChatQuickSwitchesTest {
     @Test fun addAndRemoveAreIdempotentAndDoNotDisturbTheOthers() {
         val before = ChatQuickSwitches.defaultLayout
         val removed = ChatQuickSwitches.remove(before, "read")
-        assertEquals(listOf("voice", "contact", "search", "browser", "theater"), removed)
+        assertEquals(listOf("voice", "contact", "search", "browser", "theater", "vision"), removed)
         assertEquals(removed, ChatQuickSwitches.remove(removed, "read"))
         val back = ChatQuickSwitches.add(removed, "read")
-        assertEquals(listOf("voice", "contact", "search", "read", "browser", "theater"), back)
+        assertEquals(listOf("voice", "contact", "search", "read", "browser", "theater", "vision"), back)
         assertEquals(back, ChatQuickSwitches.add(back, "read"))
     }
 

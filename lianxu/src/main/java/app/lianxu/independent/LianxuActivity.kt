@@ -192,7 +192,8 @@ class LianxuActivity : FragmentActivity() {
             "detail"->Detail(vm)
             "role-card"->key(route.second){RoleCardScreen(vm)}
             "role-prompts"->RolePromptsScreen(vm)
-            "role-learning","role-relationship","processing-role"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}
+            "role-learning","role-relationship"->key(route.second,route.first){InnerWorldScreen(vm, route.first)}
+            "processing-role"->key(route.second){MemoryHubScreen(vm, route.second)}
             "role-companion"->CompanionSettingsScreen(vm)
             "toolbox"->ToolboxScreen(vm)
             "role-voice"->BreezeRoleSettings(vm)
@@ -219,6 +220,7 @@ class LianxuActivity : FragmentActivity() {
                 onInitialHandled={vm.clearModelsTarget()},
             )
             "models-purposes"->ModelConfigScreen(onBack={vm.back()},startAtPurposes=true)
+            "settings-memory-hub"->MemoryRoleDirectoryScreen(vm)
             "settings-memory"->MemoryRulesScreen(vm)
             "settings-info"->DataAndVersion({vm.back()})
             }
@@ -486,7 +488,9 @@ internal fun ReturnHomeButton(
                 DirectoryDivider()
                 DirectoryRow("chat","聊天设置","允许发语音与绑定音色","role-voice-open",chevron=true){vm.open("role-voice",friend.id)}
                 DirectoryDivider()
-                DirectoryRow("heart","内心与记忆","心情、学习与记住的事","role-inner-world-open",chevron=true){vm.open("role-relationship",friend.id)}
+                DirectoryRow("heart","内心世界","心情日记与跨日学习","role-inner-world-open",chevron=true){vm.open("role-relationship",friend.id)}
+                DirectoryDivider()
+                DirectoryRow("nodes","记忆与向量","回忆列表、记忆星图与本地向量库","role-memory-open",chevron=true){vm.open("processing-role",friend.id)}
                 DirectoryDivider()
                 DirectoryRow("memory","纪念册","你和${friend.name}的陪伴点滴","role-keepsake-open",chevron=true){vm.open("role-keepsake",friend.id)}
             }

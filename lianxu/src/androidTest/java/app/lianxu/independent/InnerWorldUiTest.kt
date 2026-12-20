@@ -83,7 +83,7 @@ class InnerWorldUiTest {
         shot("mood")
         val header = ui.onNodeWithTag("inner-header")
         val title = ui.onNodeWithText("林间")
-        val tabs = (0..2).map { ui.onNodeWithTag("inner-tab-$it") }
+        val tabs = (0..1).map { ui.onNodeWithTag("inner-tab-$it") }
         fun bounds() = (listOf(header, title) + tabs).map { it.fetchSemanticsNode().boundsInRoot }
         val positions = bounds()
         val panel = ui.onNodeWithTag("tab-panel-0")
@@ -101,30 +101,31 @@ class InnerWorldUiTest {
         ui.onNodeWithTag("memory-browser").assertDoesNotExist()
         val listId = ui.onNodeWithTag("learning-list").fetchSemanticsNode().id
         shot("learning")
+        ui.onAllNodesWithTag("inner-tab-2").assertCountEquals(0)
+        // Swiping past the last world tab must stay on learning and never reveal memory.
         swipe("learning-list", true)
-        tabs[2].assertIsSelected()
-        ui.onNodeWithTag("learning-open-search").assertDoesNotExist()
-        ui.onNodeWithText("管理").assertIsDisplayed()
-        ui.onAllNodesWithContentDescription("返回").assertCountEquals(1)
-        assertEquals(positions, bounds())
-        shot("memory")
-        ui.onNodeWithTag("memory-flowers").performClick()
-        ui.onNodeWithText("记忆详情").assertIsDisplayed()
-        header.assertDoesNotExist()
-        swipe("tab-panel-2", false)
-        ui.onNodeWithText("记忆详情").assertIsDisplayed()
-        instrument.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        tabs[2].assertIsSelected()
-        swipe("memory-browser", false)
+        ui.waitForIdle()
         tabs[1].assertIsSelected()
-        ui.onNodeWithTag("learning-loading").assertDoesNotExist()
+        ui.onNodeWithTag("learning-open-search").assertIsDisplayed()
+        ui.onNodeWithTag("memory-browser").assertDoesNotExist()
+        assertEquals(positions, bounds())
+        // Switching back to mood and returning keeps the learning list instance.
+        swipe("learning-list", false)
+        awaitTag("mood-hero")
+        tabs[0].assertIsSelected()
+        assertEquals(positions, bounds())
+        ui.onNodeWithTag("inner-tab-1").performClick()
+        awaitTag(item)
+        tabs[1].assertIsSelected()
         assertEquals(listId, ui.onNodeWithTag("learning-list").fetchSemanticsNode().id)
         ui.onNodeWithTag(item).performClick()
         header.assertDoesNotExist()
-        swipe("tab-panel-1", true)
         ui.onNodeWithText("学习详情").assertIsDisplayed()
         ui.onNodeWithTag("detail-back").performClick()
         tabs[1].assertIsSelected()
+        ui.onNodeWithTag("learning-list").assertExists()
+        ui.onNodeWithTag("learning-open-search").assertIsDisplayed()
+        ui.onNodeWithTag("memory-browser").assertDoesNotExist()
     }
 
     @Test fun roleEditorKeepsDraftWhenSwipedAwayAndBack() {

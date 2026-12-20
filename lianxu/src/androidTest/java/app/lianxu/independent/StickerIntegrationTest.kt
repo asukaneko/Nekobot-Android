@@ -1397,4 +1397,400 @@ class StickerIntegrationTest {
         assertTrue(ChatLedger(store).all().isEmpty())
         assertTrue(store.messagesFor(role.id).isEmpty())
     }
+
+    @Test fun shownSilentMemoryWriteProseFinishesInTheSameHopWithoutASecondRequest() = runBlocking {
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val prose="已经记下啦。"
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                check(++requests==1)
+                assertTrue(request.tools.map(::toolNameOf).contains("agent_memory_update"))
+                onEvent(TextStreamEvent.Content(prose+"\n\n"))
+                withContext(Dispatchers.Main){
+                    val preview=runner.previews.getValue(role.id)
+                    check(preview.bubbles==listOf(prose))
+                    runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                }
+                withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                return TextChatResult.Success(prose,listOf(writeCall(input)))
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(1,requests)
+        val turn=ChatLedger(store).all().last()
+        assertEquals(TurnState.COMPLETED,turn.state)
+        assertEquals(prose,store.messagesFor(role.id).single{!it.mine}.text)
+        assertEquals(input,repo.memories(role.id).single().text)
+        val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("",receipt.before)
+        assertEquals("success",receipt.state)
+    }
+
+    @Test fun partiallyConfirmedSilentWritePrefixFinishesWithoutRewritingTheShownBubble() = runBlocking {
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val first="刚才那件事我记下了。"
+        val second="还有别的也可以告诉我。"
+        val prose="$first\n\n$second"
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                check(++requests==1)
+                onEvent(TextStreamEvent.Content(first+"\n\n"))
+                withContext(Dispatchers.Main){
+                    val preview=runner.previews.getValue(role.id)
+                    check(preview.bubbles==listOf(first))
+                    runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+                }
+                withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.visible}!=1)delay(10)}
+                return TextChatResult.Success(prose,listOf(writeCall(input)))
+            }
+        }
+        runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+        withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+        withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        assertEquals(1,requests)
+        val turn=ChatLedger(store).all().last()
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val saved=store.messagesFor(role.id).single{!it.mine}
+        assertEquals(prose,saved.text)
+        assertEquals(listOf(first,second),ChatBubbleSegments.split(saved.text))
+        assertEquals(input,repo.memories(role.id).single().text)
+        assertEquals("",turn.toolActivities.single{it.tool=="agent_memory_update"}.before)
+    }
+
+    @Test fun silentAppointmentWithFollowupTailFinishesInTheSameHopWithoutASecondRequest() = runBlocking {
+        val repo=ProcessingRepository(store)
+        val core=CompanionRepository(store)
+        core.setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val input="半小时后提醒我泡茶"
+        val prose="好呀，到点叫你。"
+        var requests=0
+        val turn=parallelReply(repo,input){request->
+            assertEquals(1,++requests)
+            assertTrue(AppointmentTool.NAME in request.tools.map(::toolNameOf))
+            TextChatResult.Success("$prose\n[[lx-followup:60]]",
+                listOf(ChatToolCall("remind",AppointmentTool.NAME,"""{"action":"set","when":"30分钟后","content":"提醒我泡茶"}""")))
+        }
+        assertEquals(1,requests)
+        assertEquals(TurnState.COMPLETED,turn.state)
+        assertEquals(prose,store.messagesFor(role.id).single{!it.mine}.text)
+        val receipt=turn.toolActivities.single{it.tool==AppointmentTool.NAME}
+        assertEquals("",receipt.before)
+        assertEquals("success",receipt.state)
+        assertTrue(core.queuedForRole(role.id).any{it.kind=="remind"})
+    }
+
+    @Test fun unshownSilentWriteDraftIsReplacedByRewrittenPlainFinalReplyAndClearsBefore() = runBlocking {
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val draft=listOf("我试一下","准备好了","发送啦","等一会","能看见吗","这是最后一句")
+        val rewritten=listOf("我试一下","准备好了","发送啦","等一会儿","能看见吗","这是最后一句")
+        val write=writeCall(input)
+        var requests=0
+        val turn=parallelReply(repo,input){request->
+            when(++requests){
+                1->{
+                    assertTrue(request.tools.map(::toolNameOf).contains("agent_memory_update"))
+                    TextChatResult.Success(draft.joinToString("\n\n"),listOf(write))
+                }
+                else->{
+                    assertEquals(2,requests)
+                    val result=toolResults(request,listOf(write)).single()
+                    assertEquals("staged_until_reply_commit",result.getString("status"))
+                    TextChatResult.Success(rewritten.joinToString("\n\n"))
+                }
+            }
+        }
+        assertEquals(2,requests)
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val message=store.messagesFor(role.id).single{!it.mine}
+        assertEquals(rewritten.joinToString("\n\n"),message.text)
+        assertEquals(input,repo.memories(role.id).single().text)
+        val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("",receipt.before)
+        assertEquals("success",receipt.state)
+        assertFalse(message.text.contains("等一会\n"))
+    }
+
+    @Test fun unshownSilentWriteDraftIsPrependedBeforeAPureStickerFinalReply() = runBlocking {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val draft="已经记下啦。"
+        val write=writeCall(input)
+        val sticker=stickerCall(text=null,stickerOnly=true)
+        var requests=0
+        val turn=parallelReply(repo,input){request->
+            val offered=request.tools.map(::toolNameOf)
+            when(++requests){
+                1->{
+                    assertTrue("agent_memory_update" in offered)
+                    TextChatResult.Success(draft,listOf(write))
+                }
+                2->{
+                    val result=toolResults(request,listOf(write)).single()
+                    assertEquals("staged_until_reply_commit",result.getString("status"))
+                    assertTrue(SendSticker.NAME in offered)
+                    TextChatResult.Success("",listOf(sticker))
+                }
+                else->error("pure sticker must finish in step 1")
+            }
+        }
+        assertEquals(2,requests)
+        assertEquals(TurnState.COMPLETED,turn.state)
+        assertStickerReply(turn,entry,draft,1)
+        assertEquals(listOf(ReplyPart(draft,false),ReplyPart("",false,true)),
+            OrderedChatReply.decode(draft,turn.replyLayout))
+        assertEquals(input,repo.memories(role.id).single().text)
+        val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("",receipt.before)
+        assertEquals("success",receipt.state)
+    }
+
+    @Test fun rewrittenStickerReplyReplacesUnshownSilentWriteDraftAndClearsBefore() = runBlocking {
+        val entry=item("拥抱")
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val draft="第一段\n\n第二段"
+        val rewritten="改写第一段\n\n改写第二段"
+        val write=writeCall(input)
+        val sticker=stickerCall(text=rewritten)
+        var requests=0
+        val turn=parallelReply(repo,input){request->
+            when(++requests){
+                1->{
+                    assertTrue(request.tools.map(::toolNameOf).contains("agent_memory_update"))
+                    TextChatResult.Success(draft,listOf(write))
+                }
+                else->{
+                    assertEquals(2,requests)
+                    val result=toolResults(request,listOf(write)).single()
+                    assertEquals("staged_until_reply_commit",result.getString("status"))
+                    assertTrue(SendSticker.NAME in request.tools.map(::toolNameOf))
+                    TextChatResult.Success("",listOf(sticker))
+                }
+            }
+        }
+        assertEquals(2,requests)
+        assertEquals(TurnState.COMPLETED,turn.state)
+        assertStickerReply(turn,entry,rewritten,2)
+        val message=store.messagesFor(role.id).single{!it.mine}
+        assertEquals(rewritten,message.text)
+        assertEquals(listOf("改写第一段","改写第二段"),ChatBubbleSegments.split(message.text))
+        assertFalse(message.text.contains("第一段\n\n第二段"))
+        assertEquals(listOf(ReplyPart("改写第一段",false),ReplyPart("改写第二段",false),ReplyPart("",false,true)),
+            OrderedChatReply.decode(message.text,turn.replyLayout))
+        assertEquals(input,repo.memories(role.id).single().text)
+        val receipt=turn.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("",receipt.before)
+        assertEquals("success",receipt.state)
+    }
+
+    @Test fun pendingConfirmationAppointmentListAndMixedToolChainsStillNeedASecondReply() = runBlocking {
+        val repo=ProcessingRepository(store)
+        val ledger=ChatLedger(store)
+        val input="我喜欢吃意大利面"
+        suspend fun runTools(build:suspend()->Pair<MemoryTools,TextChatClient>):Triple<TextChatResult.Success,Int,MemoryTools> {
+            val (tools,transport)=build()
+            var requests=0
+            val counting=object:TextChatClient {
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
+                    requests++
+                    return transport.complete(config,key,request)
+                }
+            }
+            val result=tools.run(config,"mock",TextChatRequest(listOf(WireMessage("system","设定"),WireMessage("user",input)),outputLimit=256),counting) as TextChatResult.Success
+            return Triple(result,requests,tools)
+        }
+        // 1) Pending confirmation is not a settled side effect.
+        repo.saveMemoryTools(true,true)
+        var pendingRequests=0
+        val pendingCall=writeCall(input).let{call->call.copy(arguments=JSONObject(call.arguments).put("doubt","还没确定").toString())}
+        val pendingTurn=ledger.begin(role.id,input,config.id)
+        val pendingResult=runTools {
+            MemoryTools(repo,pendingTurn,input,repo.references(role.id,input,pendingTurn.userMessageId)){true} to object:TextChatClient{
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                    pendingRequests++
+                    return if(pendingRequests==1)TextChatResult.Success("先记着。\n[[lx-followup:60]]",listOf(pendingCall))
+                    else{assertTrue(request.messages.any{it.role=="tool"});TextChatResult.Success("等确认后再记住。")}
+                }
+            }
+        }
+        assertEquals(2,pendingRequests);assertEquals(2,pendingResult.second)
+        assertEquals("等确认后再记住。",pendingResult.first.text);assertNull(pendingResult.third.writeLead)
+        assertTrue(ledger.cancel(pendingTurn.id,pendingTurn.attempt))
+
+        // 2) Appointment list is a read, never a silent side effect.
+        CompanionRepository(store).setPolicy(role.id,true,"test")
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val listTurn=ledger.begin(role.id,"看看还有哪些预约",config.id)
+        val listCall=ChatToolCall("list",AppointmentTool.NAME,"""{"action":"list"}""")
+        var listRequests=0
+        val listResult=runTools {
+            MemoryTools(repo,listTurn,"看看还有哪些预约",repo.references(role.id,"看看还有哪些预约",listTurn.userMessageId),
+                contactChanged={},contactScheduling=true){true} to object:TextChatClient{
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                    listRequests++
+                    return if(listRequests==1)TextChatResult.Success("我看看。\n[[lx-followup:60]]",listOf(listCall))
+                    else{
+                        val result=toolResults(request,listOf(listCall)).single()
+                        assertTrue(result.has("appointments"))
+                        TextChatResult.Success("暂时没有预约。")
+                    }
+                }
+            }
+        }
+        assertEquals(2,listRequests);assertEquals(2,listResult.second)
+        assertEquals("暂时没有预约。",listResult.first.text);assertNull(listResult.third.writeLead)
+        assertTrue(ledger.cancel(listTurn.id,listTurn.attempt))
+
+        // 3) A mixed write+recall batch is not a pure silent whitelist.
+        val mixedInput="今天喜欢吃意大利面"
+        val mixedTurn=ledger.begin(role.id,mixedInput,config.id)
+        val write=writeCall(mixedInput)
+        val recall=ChatToolCall("recall","agent_recall_search","""{"query":"意大利面"}""")
+        var mixedRequests=0
+        val mixedResult=runTools {
+            MemoryTools(repo,mixedTurn,mixedInput,repo.references(role.id,mixedInput,mixedTurn.userMessageId)){true} to object:TextChatClient{
+                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                    mixedRequests++
+                    return if(mixedRequests==1)TextChatResult.Success("记一下，再找找。\n[[lx-followup:60]]",listOf(write,recall))
+                    else{
+                        assertEquals(2,toolResults(request,listOf(write,recall)).size)
+                        TextChatResult.Success("记下也查过了。")
+                    }
+                }
+            }
+        }
+        assertEquals(2,mixedRequests);assertEquals(2,mixedResult.second)
+        assertEquals("记下也查过了。",mixedResult.first.text);assertNull(mixedResult.third.writeLead)
+        assertTrue(ledger.cancel(mixedTurn.id,mixedTurn.attempt))
+    }
+
+    @Test fun inflightAckForSilentMemoryWriteStillFinishesWithoutSecondRequest() = runBlocking {
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val ackEntered=CompletableDeferred<Unit>()
+        val ackRelease=CompletableDeferred<Unit>()
+        val hopDecision=CompletableDeferred<Boolean>()
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                check(++requests==1)
+                assertTrue(request.tools.map(::toolNameOf).contains("agent_memory_update"))
+                onEvent(TextStreamEvent.Content("第一句\n\n"))
+                ackEntered.await()
+                return TextChatResult.Success("第一句\n\n第二句",listOf(writeCall(input)))
+            }
+        }
+        ChatReplyTestProbe.beforeRecordSpoken={ackEntered.complete(Unit);ackRelease.await()}
+        ChatReplyTestProbe.onHopShown={hopDecision.complete(it)}
+        try{
+            runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+            withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+            withTimeout(4000){while(withContext(Dispatchers.Main){runner.previews[role.id]?.bubbles}!=listOf("第一句"))delay(10)}
+            withContext(Dispatchers.Main){
+                val preview=runner.previews.getValue(role.id)
+                runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+            }
+            assertTrue(withTimeout(8000){hopDecision.await()})
+            assertEquals(1,requests)
+            ackRelease.complete(Unit)
+            withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        }finally{
+            ackRelease.complete(Unit)
+            ChatReplyTestProbe.beforeRecordSpoken=null
+            ChatReplyTestProbe.onHopShownMiss=null
+            ChatReplyTestProbe.onHopShown=null
+        }
+        val turn=ChatLedger(store).all().last()
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val saved=store.messagesFor(role.id).single{!it.mine}
+        assertEquals("第一句\n\n第二句",saved.text)
+        assertEquals(listOf("第一句","第二句"),ChatBubbleSegments.split(saved.text))
+        assertEquals(input,repo.memories(role.id).single().text)
+        assertEquals("",turn.toolActivities.single{it.tool=="agent_memory_update"}.before)
+    }
+
+    @Test fun lateAckAfterSilentWriteMissIsSealedBeforeStepOne() = runBlocking {
+        val repo=ProcessingRepository(store)
+        repo.saveMemoryTools(true,true)
+        val input="我喜欢吃意大利面"
+        val missSeen=CompletableDeferred<Unit>()
+        var lateAckCalls=0
+        var requests=0
+        lateinit var runner:ConversationRunner
+        val transport=object:TextChatClient {
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult =
+                syntheticCompanionStage(request)?:error("stream expected")
+            override suspend fun streamEvents(config:ModelConfig,key:String,request:TextChatRequest,onEvent:suspend(TextStreamEvent)->Unit):TextChatResult {
+                syntheticCompanionStage(request)?.let{return it}
+                when(++requests){
+                    1->{
+                        assertTrue(request.tools.map(::toolNameOf).contains("agent_memory_update"))
+                        onEvent(TextStreamEvent.Content("第一句\n\n"))
+                        return TextChatResult.Success("第一句\n\n第二句",listOf(writeCall(input)))
+                    }
+                    else->{
+                        assertEquals(2,requests)
+                        assertTrue(request.messages.any{it.role=="tool"})
+                        return TextChatResult.Success("改过的第一句\n\n第二句")
+                    }
+                }
+            }
+        }
+        ChatReplyTestProbe.onHopShownMiss={
+            lateAckCalls++
+            val preview=runner.previews.getValue(role.id)
+            assertEquals("",preview.text)
+            assertTrue(preview.bubbles.isEmpty())
+            assertEquals(0,preview.visible)
+            runner.acknowledge(role.id,preview.turnId,preview.attempt,1)
+            missSeen.complete(Unit)
+        }
+        try{
+            runner=ConversationRunner(scope,store,vault,transport,repo,MemoryEngine(scope,repo,ModelAccess(vault),transport,{}),{}, {})
+            withContext(Dispatchers.Main){assertTrue(runner.send(role.id,input){})}
+            withTimeout(20000){while(withContext(Dispatchers.Main){runner.sending.isNotEmpty()})delay(20)}
+        }finally{
+            ChatReplyTestProbe.onHopShownMiss=null
+            ChatReplyTestProbe.beforeRecordSpoken=null
+            ChatReplyTestProbe.onHopShown=null
+        }
+        withTimeout(1000){missSeen.await()}
+        assertEquals(1,lateAckCalls)
+        assertEquals(2,requests)
+        val turn=ChatLedger(store).all().last()
+        assertEquals(TurnState.COMPLETED,turn.state)
+        val saved=store.messagesFor(role.id).single{!it.mine}
+        assertEquals("改过的第一句\n\n第二句",saved.text)
+        assertEquals(listOf("改过的第一句","第二句"),ChatBubbleSegments.split(saved.text))
+        assertFalse(saved.text.contains("第一句\n\n第一句"))
+        assertEquals(input,repo.memories(role.id).single().text)
+        assertEquals("",turn.toolActivities.single{it.tool=="agent_memory_update"}.before)
+    }
 }

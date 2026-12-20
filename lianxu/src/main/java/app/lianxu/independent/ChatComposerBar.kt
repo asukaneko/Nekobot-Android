@@ -40,19 +40,21 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun ChatComposerBar(
@@ -277,30 +279,44 @@ private fun SendFace(
         if (reduced) snap() else tween(120),
         label = "发送底色",
     )
+    val fontScale = LocalDensity.current.fontScale
+    val sendTextSize = (13.5f * fontScale.coerceAtMost(1.22f) / fontScale).sp
     Box(
-        Modifier.size(48.dp).clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
-            if (stopping) {
-                if (android.os.SystemClock.uptimeMillis() - submittedAt > android.view.ViewConfiguration.getDoubleTapTimeout()) onStop()
-            } else onSend()
-        }.testTag(if (stopping) "cancel-turn-${openTurnId.orEmpty()}" else "send-message")
-            .semantics { contentDescription = if (stopping) "停止回复" else "发送" },
+        Modifier
+            .then(if (stopping) Modifier.size(48.dp) else Modifier.height(48.dp).widthIn(min = 56.dp))
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
+                if (stopping) {
+                    if (android.os.SystemClock.uptimeMillis() - submittedAt > android.view.ViewConfiguration.getDoubleTapTimeout()) onStop()
+                } else onSend()
+            }
+            .testTag(if (stopping) "cancel-turn-${openTurnId.orEmpty()}" else "send-message")
+            .semantics { contentDescription = if (stopping) "停止回复" else "发送" }
+            .then(if (stopping) Modifier else Modifier.padding(start = 2.dp, end = 6.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier.size(36.dp).scale(faceScale).clip(CircleShape).background(faceColor).testTag("chat-send-face"),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (stopping) {
-                Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.dp)).background(stopIcon))
-            } else {
-                Canvas(Modifier.size(16.dp)) {
-                    val pen = 1.8.dp.toPx()
-                    val ink = onPrimary.copy(alpha = if (enabled) 1f else .5f)
-                    val centerX = size.width / 2
-                    drawLine(ink, Offset(centerX, size.height - 1.5.dp.toPx()), Offset(centerX, 2.dp.toPx()), pen, StrokeCap.Round)
-                    drawLine(ink, Offset(centerX, 2.dp.toPx()), Offset(centerX - size.width * .28f, size.height * .28f), pen, StrokeCap.Round)
-                    drawLine(ink, Offset(centerX, 2.dp.toPx()), Offset(centerX + size.width * .28f, size.height * .28f), pen, StrokeCap.Round)
-                }
+        if (stopping) {
+            Box(
+                Modifier.size(36.dp).scale(faceScale).clip(CircleShape).background(faceColor).testTag("chat-send-face"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(11.dp).clip(RoundedCornerShape(3.dp)).background(stopIcon))
+            }
+        } else {
+            Box(
+                Modifier.height(36.dp).widthIn(min = 52.dp).scale(faceScale)
+                    .clip(RoundedCornerShape(18.dp)).background(faceColor).testTag("chat-send-face")
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "发送",
+                    fontSize = sendTextSize,
+                    lineHeight = (13.5f * fontScale.coerceAtMost(1.22f) / fontScale + 4f).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (enabled) onPrimary else primary.copy(alpha = .5f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }

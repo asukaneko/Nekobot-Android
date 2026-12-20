@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.rules.ExternalResource
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -29,6 +30,7 @@ class ChatReplyStreamingUiTest {
     private var braceReply=false
     private var failReply=false
     private var toolMode=false
+    private var silentWriteMode=false
     private var toolReasoning=false
     private val reply="那今晚先休息一下\n\n我陪你聊点轻松的。"
     private val firstPart="那今晚先休息一下"
@@ -65,6 +67,18 @@ class ChatReplyStreamingUiTest {
                 if(!toolReasoning)finish.await()
                 return TextChatResult.Success(correction,displayReasoning=if(toolReasoning)"先去翻翻旧记录。翻完了，没找到。" else "")
             }
+            if(silentWriteMode){
+                if(call==1){
+                    val prose="已经记下啦。"
+                    onEvent(TextStreamEvent.Content(prose+"\n\n"))
+                    allowBody.await()
+                    val input=request.messages.last{it.role=="user"}.content
+                    val args=JSONObject().put("op","add").put("category","PREFERENCE_BOUNDARY").put("about","USER")
+                        .put("content",input).put("quote",input).toString()
+                    return TextChatResult.Success(prose,listOf(ChatToolCall("synthetic-write","agent_memory_update",args)))
+                }
+                error("shown silent write must finish in the same hop")
+            }
             if(emitReasoning)onEvent(TextStreamEvent.Reasoning(reasoning))
             allowBody.await()
             // Plain-text answer: no JSON envelope to decode.
@@ -95,7 +109,7 @@ class ChatReplyStreamingUiTest {
     private fun start(input:String="今天有点累，想聊点轻松的。"){
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
         ui.waitUntil(15000){vm.ready}
-        if(toolMode)kotlinx.coroutines.runBlocking{vm.processing.saveMemoryRules(vm.processing.memoryRules().first.copy(immediateWrite=true))}
+        if(toolMode||silentWriteMode)kotlinx.coroutines.runBlocking{vm.processing.saveMemoryRules(vm.processing.memoryRules().first.copy(immediateWrite=true))}
         ui.runOnIdle{vm.open("chat","seed-lin");assertTrue(vm.send(input))}
         ui.waitUntil(15000){calls.get()==1&&vm.turns.any{it.friendId=="seed-lin"}}
     }
@@ -425,6 +439,20 @@ class ChatReplyStreamingUiTest {
         ui.onNodeWithTag("send-message").assertIsEnabled()
         assertTrue(vm.messages.none{it.text==reply});assertTrue(kotlinx.coroutines.runBlocking{vm.processing.store.messages().any{it.text==firstPart}})
         screenshot("04-cancelled-draft-not-a-message")
+    }
+    @Test fun shownSilentMemoryWriteFinishesStreamingReplyOnceWithoutCorrectionStep(){
+        silentWriteMode=true
+        val input="我喜欢吃意大利面"
+        start(input)
+        val turn=vm.turns.single{it.friendId=="seed-lin"}
+        ui.waitUntil(10000){vm.chatPreview?.visible==1}
+        allowBody.complete(Unit)
+        ui.waitUntil(15000){vm.turns.single{it.id==turn.id}.state==TurnState.COMPLETED}
+        assertEquals(1,calls.get())
+        val saved=vm.messages.single{it.friendId=="seed-lin"&&!it.mine&&it.text=="已经记下啦。"}
+        val receipt=vm.turns.single{it.id==turn.id}.toolActivities.single{it.tool=="agent_memory_update"}
+        assertEquals("",receipt.before)
+        assertEquals("success",receipt.state)
     }
     @Test fun failedToolCapsuleSeparatesLivePreambleFromModelCorrection(){
         toolMode=true;start("忘记之前那件事")

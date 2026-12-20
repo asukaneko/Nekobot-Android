@@ -62,8 +62,10 @@ class LearningRecordsUiTest {
             ui.onNodeWithTag("learning-filter-$kind").performScrollTo().performClick().assertIsSelected()
         }
         ui.onNodeWithTag("learning-list").performTouchInput{swipe(Offset(width*.80f,height*.78f),Offset(width*.20f,height*.78f),380)}
-        awaitTag("memory-timeline");ui.onNodeWithTag("inner-tab-2").assertIsSelected()
-        ui.onNodeWithTag("memory-browser").performTouchInput{swipe(Offset(width*.20f,height*.72f),Offset(width*.80f,height*.72f),380)}
+        ui.waitForIdle()
+        ui.onNodeWithTag("inner-tab-1").assertIsSelected()
+        ui.onAllNodesWithTag("inner-tab-2").assertCountEquals(0)
+        ui.onNodeWithTag("memory-browser").assertDoesNotExist()
         awaitTag(item)
         ui.onNodeWithTag(item).performScrollTo().performClick()
         fun act(tag:String){awaitTag(tag);ui.onNodeWithTag(tag).performScrollTo().performClick()}
@@ -156,12 +158,17 @@ class LearningRecordsUiTest {
     @Test fun roleEntryOpensMoodAndBackReturnsToRole(){
         start()
         ui.runOnIdle{vm.open("detail","seed-lin")}
-        ui.onAllNodesWithText("内心与记忆").assertCountEquals(1)
-        ui.onNodeWithText("心情、学习与记住的事").assertExists()
-        listOf("记忆","学习","心情").forEach{ui.onNodeWithText(it).assertDoesNotExist()}
+        ui.onAllNodesWithText("内心与记忆").assertCountEquals(0)
+        ui.onNodeWithText("内心世界").assertExists()
+        ui.onNodeWithText("心情日记与跨日学习").assertExists()
+        ui.onNodeWithText("记忆与向量").assertExists()
+        ui.onNodeWithText("回忆列表、记忆星图与本地向量库").assertExists()
+        ui.onNodeWithTag("role-memory-open").performScrollTo().assertExists()
         ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick()
         awaitTag("mood-hero")
         ui.onNodeWithTag("inner-tab-0").assertIsSelected()
+        ui.onNodeWithTag("inner-tab-1").assertExists()
+        ui.onAllNodesWithTag("inner-tab-2").assertCountEquals(0)
         ui.onNodeWithTag("mood-hero").assertIsDisplayed()
         if (InstrumentationRegistry.getArguments().getString("captureMoodHero") == "true") {
             shot("04-mood-hero")

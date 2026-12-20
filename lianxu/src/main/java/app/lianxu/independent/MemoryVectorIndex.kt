@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.sqrt
 
@@ -107,13 +108,6 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         if(texts.isEmpty())return emptyList()
         val cap=minOf(limits.items,16)
         return limits.batches(config,texts).flatMap{it.chunked(cap)}
-    }
-    private fun safeScore(a:DoubleArray,b:DoubleArray):Double? {
-        if(!valid(a)||!valid(b)||a.size!=b.size)return null
-        val an=sqrt(a.sumOf{it*it});val bn=sqrt(b.sumOf{it*it})
-        if(!an.isFinite()||an<=0.0||!bn.isFinite()||bn<=0.0)return null
-        val dot=a.indices.sumOf{a[it]*b[it]}
-        return (dot/(an*bn)).coerceIn(0.0,1.0)
     }
     private suspend fun semanticCurrent(taskCurrent:()->Boolean,credential:ModelCredential) {
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -279,16 +273,22 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         Diagnostics.event("memory.semantic.vectors",mapOf("character" to friend,"documents" to (fresh.size+old.size),"missing_fresh" to missingFreshRaw.size,"missing_old" to missingOldRaw.size,"small_merge" to smallMerge,"embedding_calls" to batches.size,"matched_old" to matchedOld.size))
         return SemanticVectorResult(byText.toMap(),matchedOld,capExceeded)
     }
-    internal suspend fun rememberSemantic(friend:String,snapshots:List<StoredMemory>,byText:Map<String,DoubleArray>,credential:ModelCredential,taskCurrent:()->Boolean)=repo.tx{db->
-        if(!taskCurrent()||!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx
-        val latest=repo.usableMemories(db,friend).associateBy{it.id}
-        val saved=MemoryVectorStore.fingerprints(db,friend,credential.stamp)
-        for(m in snapshots){
-            val vector=byText[text(m)]?:continue
-            val stamp=fingerprint(m)
-            if(saved[m.id]!=stamp && latest[m.id]?.let(::fingerprint)==stamp)
-                MemoryVectorStore.put(db,friend,m.id,credential.stamp,stamp,vector)
+    internal suspend fun rememberSemantic(friend:String,snapshots:List<StoredMemory>,byText:Map<String,DoubleArray>,credential:ModelCredential,taskCurrent:()->Boolean){
+        var wrote=false
+        repo.tx{db->
+            if(!taskCurrent()||!access.current(ModelPurpose.EMBEDDING,credential.stamp))return@tx
+            val latest=repo.usableMemories(db,friend).associateBy{it.id}
+            val saved=MemoryVectorStore.fingerprints(db,friend,credential.stamp)
+            for(m in snapshots){
+                val vector=byText[text(m)]?:continue
+                val stamp=fingerprint(m)
+                if(saved[m.id]!=stamp && latest[m.id]?.let(::fingerprint)==stamp){
+                    MemoryVectorStore.put(db,friend,m.id,credential.stamp,stamp,vector)
+                    wrote=true
+                }
+            }
         }
+        if(wrote)notifyVectorWritten(friend)
     }
     suspend fun index(friend:String){
         if(VectorBackfillCoordinator.isActive(friend))return
@@ -312,13 +312,18 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                 if(!access.current(ModelPurpose.EMBEDDING,credentials.stamp))return@withLock
                 if(!memoriesCurrent(friend,batch))return@withLock
                 val vectors=client.embed(credentials,inputs,15000);require(vectors.size==batch.size&&vectors.all(::valid)&&vectors.map{it.size}.distinct().size==1)
+                var wrote=false
                 repo.tx{db->if(access.current(ModelPurpose.EMBEDDING,credentials.stamp)&&db.rawQuery("SELECT 1 FROM friends WHERE id=?",arrayOf(friend)).use{it.moveToFirst()}){
                     val latest=repo.usableMemories(db,friend).associateBy{it.id}
                     batch.zip(vectors).forEach{(m,v)->
                         val stamp=fingerprint(m)
-                        if(latest[m.id]?.let(::fingerprint)==stamp) MemoryVectorStore.put(db,friend,m.id,credentials.stamp,stamp,v)
+                        if(latest[m.id]?.let(::fingerprint)==stamp){
+                            MemoryVectorStore.put(db,friend,m.id,credentials.stamp,stamp,v)
+                            wrote=true
+                        }
                     }
                 }}
+                if(wrote)notifyVectorWritten(friend)
                 afterIndexBatch()
             }
         }}.also{if(it==null)Diagnostics.event("embedding.index.timeout",mapOf("character" to friend))}}catch(e:CancellationException){Diagnostics.event("embedding.index.cancelled",mapOf("character" to friend));throw e}catch(e:Exception){Diagnostics.failure("embedding.index.fallback",e,mapOf("character" to friend))/* Rebuildable cache. Raw dialogue and memory transactions are unaffected. */}
@@ -535,6 +540,7 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
                         }
                         count to totalBytes
                     }
+                    if(added>0)notifyVectorWritten(friend)
                     BackfillBatchOutcome(remaining,added,addedBytes)
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){BackfillBatchOutcome(remaining,failed=true,timeout=isBackfillTimeout(e))}
@@ -557,9 +563,99 @@ internal class MemoryVectorIndex(private val repo:ProcessingRepository,private v
         if(failures>0)return failureMessage(lastTimeout)
         return null
     }
+    private class StarMapStale : Exception()
+
+    private fun starMapSignatureRows(memories:List<StoredMemory>) = memories.map { memory ->
+        StarMapSignatureRow(memory.id, memory.version, fingerprint(memory), memory.core, memory.category, memory.tags)
+    }
+
+    /** Lightweight cache check: usable indexable memories + fingerprint map, never decodes vectors or networks. */
+    internal suspend fun starMapSignatureInfo(friend:String):StarMapSignatureInfo? {
+        val credential=access.credential(ModelPurpose.EMBEDDING)?:return null
+        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config)
+        return repo.read{db->
+            val usable=repo.usableMemories(db,friend)
+            val indexable=usable.filter{limits.accepts(config,text(it))}
+            val expected=indexable.associate{it.id to fingerprint(it)}
+            val saved=MemoryVectorStore.fingerprints(db,friend,credential.stamp)
+            val matched=indexable.filter{saved[it.id]==expected[it.id]}
+            StarMapSignatureInfo(
+                credential.stamp,
+                starMapSignature(starMapSignatureRows(matched)),
+                indexable.size,
+                matched.size
+            )
+        }
+    }
+
+    /**
+     * Offline star-map build. Reads only cached vectors page by page (32 rows) under short locks;
+     * decodes/projects outside the lock and keeps only 64-d float projections per node until pagination.
+     * Never calls [client], never writes memory body text anywhere. Cancels promptly on model change.
+     */
+    internal suspend fun buildStarMap(friend:String):StarMapLoadResult {
+        val credential=access.credential(ModelPurpose.EMBEDDING)?:return StarMapLoadResult.NotConfigured
+        val config=credential.config;val limits=MemoryEmbeddingLimits.of(config);val stamp=credential.stamp
+        val (indexable,expected,signature)=repo.read{db->
+            val usable=repo.usableMemories(db,friend)
+            val indexable=usable.filter{limits.accepts(config,text(it))}
+            val expected=indexable.associate{it.id to fingerprint(it)}
+            val saved=MemoryVectorStore.fingerprints(db,friend,stamp)
+            val matched=indexable.filter{saved[it.id]==expected[it.id]}
+            Triple(indexable,expected,starMapSignature(starMapSignatureRows(matched)))
+        }
+        val byId=indexable.associateBy{it.id}
+        val nodes=mutableListOf<StarMapLightNode>()
+        var after:String?=null
+        while(true){
+            currentCoroutineContext().ensureActive()
+            if(!access.current(ModelPurpose.EMBEDDING,stamp))return StarMapLoadResult.Cancelled
+            val page=repo.read{db->MemoryVectorStore.page(db,friend,stamp,after,expected,32)}
+            afterCachePage("starmap")
+            for((id,raw) in page.rows){
+                currentCoroutineContext().ensureActive()
+                val memory=byId[id]?:continue
+                val vector=MemoryVectorStore.decodeVector(raw)?:continue
+                nodes+=StarMapLightNode(memory,vector.size,projectStarVector(vector))
+            }
+            val next=page.nextAfter?:break
+            after=next
+        }
+        currentCoroutineContext().ensureActive()
+        if(!access.current(ModelPurpose.EMBEDDING,stamp))return StarMapLoadResult.Cancelled
+        if(nodes.size<3)return StarMapLoadResult.Insufficient(nodes.size,indexable.size,signature,stamp)
+        val assembled=try{
+            assembleStarMap(friend,nodes,indexable.size,signature,stamp){pageNodes->
+                currentCoroutineContext().ensureActive()
+                if(!access.current(ModelPurpose.EMBEDDING,stamp))throw StarMapStale()
+                val rawByNode=repo.read{db->
+                    pageNodes.associate{node->
+                        node.id to MemoryVectorStore.get(db,friend,stamp,node.id,expected[node.id]?:fingerprint(node.memory))
+                    }
+                }
+                if(!access.current(ModelPurpose.EMBEDDING,stamp))throw StarMapStale()
+                rawByNode.mapNotNull{(id,raw)->raw?.let{MemoryVectorStore.decodeVector(it)?.let{vector->id to vector}}}.toMap()
+            }
+        }catch(_:StarMapStale){return StarMapLoadResult.Cancelled}
+        currentCoroutineContext().ensureActive()
+        if(!access.current(ModelPurpose.EMBEDDING,stamp))return StarMapLoadResult.Cancelled
+        return assembled
+    }
+
     companion object {
         private val mutexes=ConcurrentHashMap<String,Mutex>()
+        private val vectorWrittenListeners=CopyOnWriteArrayList<(String)->Unit>()
+        internal fun addVectorWriteListener(listener:(String)->Unit){if(!vectorWrittenListeners.contains(listener))vectorWrittenListeners.add(listener)}
+        internal fun removeVectorWriteListener(listener:(String)->Unit){vectorWrittenListeners.remove(listener)}
+        private fun notifyVectorWritten(friend:String){vectorWrittenListeners.forEach{listener->runCatching{listener(friend)}}}
         internal fun valid(v:DoubleArray)=v.isNotEmpty()&&v.size<=8192&&v.all{it.isFinite()}&&v.any{it!=0.0}&&v.sumOf{it*it}.let{it.isFinite()&&it>0}
+        internal fun safeScore(a:DoubleArray,b:DoubleArray):Double? {
+            if(!valid(a)||!valid(b)||a.size!=b.size)return null
+            val an=sqrt(a.sumOf{it*it});val bn=sqrt(b.sumOf{it*it})
+            if(!an.isFinite()||an<=0.0||!bn.isFinite()||bn<=0.0)return null
+            val dot=a.indices.sumOf{a[it]*b[it]}
+            return (dot/(an*bn)).coerceIn(0.0,1.0)
+        }
         // Independent numerical implementation; LocalKnowledgeSearch is not a dependency.
         internal fun cosine(a:DoubleArray,b:DoubleArray):Double {
             require(a.size==b.size&&valid(a)&&valid(b));val norm=sqrt(a.sumOf{it*it})*sqrt(b.sumOf{it*it});require(norm.isFinite()&&norm>0)

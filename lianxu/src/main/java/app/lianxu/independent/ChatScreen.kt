@@ -1108,8 +1108,12 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                     ChatReasoningPanel("${turn.id}-${turn.attempt}",turn.partialReasoning,false)
                                     val hosted=if(turn.state==TurnState.PENDING)topSlotToolActivities(turn.toolActivities)else emptyList()
                                     val hostedIds=hosted.mapTo(hashSetOf()){it.id}
-                                    ChatToolActivities(turn.toolActivities.filter{it.id !in hostedIds},loadRecall=recallReader)
-                                    ChatToolActivities(hosted.filter{it.before.isNotBlank()},capsules=false,loadRecall=recallReader)
+                                    val hiddenResearch=if(turn.state==TurnState.PENDING)turn.toolActivities.filter{it.pendingResearchInlineHidden()}else emptyList()
+                                    val hiddenIds=hiddenResearch.mapTo(hashSetOf()){it.id}
+                                    val inline=turn.toolActivities.filter{it.id !in hostedIds && it.id !in hiddenIds}
+                                    val beforeOnly=(hosted+hiddenResearch).distinctBy{it.id}.filter{it.before.isNotBlank()}
+                                    ChatToolActivities(inline,loadRecall=recallReader)
+                                    ChatToolActivities(beforeOnly,capsules=false,loadRecall=recallReader)
                                 }
                                 ChatTurnControls(vm,turn,sticker,guard.sendBlocked)}
                             }

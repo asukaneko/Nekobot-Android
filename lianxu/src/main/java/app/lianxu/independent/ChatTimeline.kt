@@ -33,21 +33,37 @@ internal fun clusterMessages(messages:List<Message>,zone:ZoneId=ZoneId.systemDef
     }
 }
 internal fun chatTimeline(messages:List<Message>,pills:List<MemoryPill> = emptyList(),standalone:Set<Long> = emptySet()):List<ChatRow> = buildList {
-    val groups=clusterMessages(messages.filterNot{it.deleted},standalone=standalone)
+    val visible=messages.filterNot{it.deleted}
+    val groups=clusterMessages(visible,standalone=standalone)
     // Defensive: a batch id is unique in storage, and a duplicated input may never repeat a list key.
-    val remaining=pills.distinctBy{it.batchId}.toMutableList()
+    val orderedPills=pills.distinctBy{it.batchId}
+    // A deleted old anchor falls back to the latest visible message at or before it; a batch older than
+    // every visible message stays before the first message instead of sinking below the newest reply.
+    val anchors=linkedMapOf<String,Long>()
+    val leading=mutableListOf<MemoryPill>()
+    if(visible.isNotEmpty()){
+        for(pill in orderedPills){
+            val fallback=visible.filter{it.id<=pill.afterMessageId}.maxOfOrNull{it.id}
+            if(fallback!=null)anchors[pill.batchId]=fallback else leading+=pill
+        }
+    }
+    leading.forEach{add(ChatRow.Pill(it))}
+    val remaining=orderedPills.filter{it.batchId in anchors}.toMutableList()
     groups.forEachIndexed {index,group->
         val previous=groups.getOrNull(index-1)
         val firstAt=group.messages.first().created
         if(previous==null||previous.day!=group.day||firstAt-previous.messages.last().created>=CHAT_TIME_DIVIDER_GAP_MS)
             add(ChatRow.Date(group.day,group.id,firstAt))
         val showTime=previous==null||previous.minute!=group.minute
-        val anchored=remaining.filter{p->group.messages.any{it.id==p.afterMessageId}}
-        if(anchored.isEmpty()){add(ChatRow.Group(group,showTime));return@forEachIndexed}
         // A pill is a boundary inside the merged group: later same-side messages must stay after it.
+        // Stable sort by position inside the group: out-of-order input pills never rewind `start`.
+        val anchored=remaining.mapNotNull{p->
+            val at=group.messages.indexOfFirst{it.id==anchors.getValue(p.batchId)}
+            if(at>=0)at to p else null
+        }.sortedBy{it.first}
+        if(anchored.isEmpty()){add(ChatRow.Group(group,showTime));return@forEachIndexed}
         var start=0;var firstPart=true
-        anchored.forEach{p->
-            val at=group.messages.indexOfFirst{it.id==p.afterMessageId}
+        anchored.forEach{(at,p)->
             if(at>=start){
                 add(ChatRow.Group(group.copy(id=group.messages[start].id,messages=group.messages.subList(start,at+1).toList()),showTime&&firstPart))
                 firstPart=false
@@ -56,8 +72,9 @@ internal fun chatTimeline(messages:List<Message>,pills:List<MemoryPill> = emptyL
         }
         if(start<group.messages.size)add(ChatRow.Group(group.copy(id=group.messages[start].id,messages=group.messages.subList(start,group.messages.size).toList()),false))
     }
-    // A withdrawn anchor must not hide a committed batch: keep the pill, at the end.
+    // With no visible message left, committed batches are still kept; the list is empty, so they are the timeline.
     remaining.forEach{add(ChatRow.Pill(it))}
+    if(visible.isEmpty())orderedPills.forEach{add(ChatRow.Pill(it))}
 }
 internal fun formatChatTimeDivider(created:Long,today:LocalDate=LocalDate.now(),zone:ZoneId=ZoneId.systemDefault()):String {
     val local=Instant.ofEpochMilli(created).atZone(zone)

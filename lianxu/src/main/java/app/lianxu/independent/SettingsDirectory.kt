@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,8 +16,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -43,6 +47,9 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
             DirectoryRow("model","大模型配置",tag="settings-models",descriptionTag="settings-model-summary",value=summary){vm.open("models")}
             DirectoryDivider()
             DirectoryRow("purposes","模型用途",tag="settings-purposes"){vm.open("models-purposes")}
+            DirectoryDivider()
+            DirectoryRow("nodes","记忆与向量",tag="settings-memory-hub",
+                value=if(vm.friends.isEmpty())"暂无角色" else "${vm.friends.size} 位角色"){vm.open("settings-memory-hub")}
             DirectoryDivider()
             DirectoryRow("memory","记忆规则",tag="settings-memory-rules"){vm.open("settings-memory")}
             DirectoryDivider()
@@ -130,6 +137,123 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
             InformationRow("开源许可", AppInformation.LICENSE)
             InformationRow("查看许可", "›") { uri.openUri(AppInformation.LICENSE_URL) }
             InformationRow("第三方致谢", "›", last=true) { uri.openUri(AppInformation.NOTICES_URL) }
+        }
+    }
+}
+
+/** Independent role directory entered from Settings -> 记忆与向量. */
+@Composable internal fun MemoryRoleDirectoryScreen(vm: AppState) {
+    val friends = vm.friends
+    val vectorStates by vm.vectorBackfillStates.collectAsState()
+    var memoryCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    LaunchedEffect(friends.map { it.id }, vm.processingRevision) {
+        val counts = mutableMapOf<String, Int>()
+        friends.forEach { friend ->
+            counts[friend.id] = runCatching { vm.processing.memories(friend.id).size }.getOrDefault(0)
+            vm.refreshVectorStatus(friend.id)
+        }
+        memoryCounts = counts
+    }
+    Column(
+        Modifier.fillMaxSize().background(SettingsPaper).testTag("settings-memory-hub-page")
+    ) {
+        AppTopBar("记忆与向量", { vm.back() }, "settings-back", "返回设置")
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (friends.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Paper,
+                    border = BorderStroke(.5.dp, Line),
+                    modifier = Modifier.fillMaxWidth().testTag("settings-memory-hub-empty")
+                ) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("还没有角色", style = MaterialTheme.typography.titleMedium, color = SettingsInk)
+                        Text(
+                            "创建角色后，就可以直接在这里查看她的记忆列表、记忆星图与本地向量建档。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SettingsMuted
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        PrimaryAction("创建角色", modifier = Modifier.testTag("settings-memory-hub-create")) {
+                            vm.open("create")
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    "选择一位角色，查看她的记忆列表、星图与本地向量",
+                    Modifier.padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SettingsMuted
+                )
+                friends.forEach { friend ->
+                    val count = memoryCounts[friend.id]
+                    val vectorState = vectorStates[friend.id]
+                    val shape = RoundedCornerShape(18.dp)
+                    Surface(
+                        shape = shape,
+                        color = Paper,
+                        border = BorderStroke(.5.dp, Line),
+                        modifier = Modifier.fillMaxWidth().clip(shape)
+                            .clickable(role = Role.Button) { vm.open("processing-role", friend.id) }
+                            .testTag("settings-memory-role-${friend.id}")
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Avatar(friend, 44)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    friend.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SettingsInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val subtitle = buildAnnotatedString {
+                                    when {
+                                        count == null -> append("读取中…")
+                                        count == 0 -> append("还没有记下什么")
+                                        else -> {
+                                            append("${vectorCount(count)} 条记忆")
+                                            if (vectorState != null) {
+                                                append(" · ")
+                                                when {
+                                                    vectorState.running -> withStyle(SpanStyle(color = GreenText, fontWeight = FontWeight.Medium)) {
+                                                        append("向量补建中 ${vectorPercent(vectorState.indexed, vectorState.indexable)}%")
+                                                    }
+                                                    !vectorState.configured -> append("未配置向量")
+                                                    vectorState.indexable > 0 && vectorState.indexed >= vectorState.indexable ->
+                                                        withStyle(SpanStyle(color = GreenText, fontWeight = FontWeight.Medium)) {
+                                                            append("向量已全部建档")
+                                                        }
+                                                    vectorState.indexable > 0 ->
+                                                        append("向量 ${vectorCount(vectorState.indexed)} / ${vectorCount(vectorState.indexable)}")
+                                                    else -> append("暂无可建档向量")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SettingsMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text("›", color = SettingsMuted, fontSize = 19.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }

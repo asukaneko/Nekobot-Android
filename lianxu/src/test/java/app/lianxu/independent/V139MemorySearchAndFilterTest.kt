@@ -21,9 +21,10 @@ class V139MemorySearchAndFilterTest {
         val legacyHers=memory("legacy","旧版非手写记忆",manual=false,createdAt=30)
         val mine=memory("mine","我亲手写的便签",manual=true,createdAt=40)
         val all=listOf(mine,hers,core,legacyHers)
-        assertEquals(listOf("mine","legacy","hers","core"),filterMemories(all,0,"").map{it.id})
+        // 列表按 memoryDisplayTime() 严格倒序：hers 的展示时间来自原话 sourceAt=1000，优先于手写 createdAt。
+        assertEquals(listOf("hers","mine","legacy","core"),filterMemories(all,0,"").map{it.id})
         assertEquals(listOf("core"),filterMemories(all,1,"").map{it.id})
-        assertEquals(listOf("legacy","hers"),filterMemories(all,2,"").map{it.id})
+        assertEquals(listOf("hers","legacy"),filterMemories(all,2,"").map{it.id})
         assertEquals(listOf("mine","core"),filterMemories(all,3,"").map{it.id})
         assertTrue(hers.memoryGroupHers());assertTrue(legacyHers.memoryGroupHers())
         assertFalse(mine.memoryGroupHers());assertFalse(core.memoryGroupHers())
@@ -68,6 +69,26 @@ class V139MemorySearchAndFilterTest {
         val items=listOf(memory("old","旧",createdAt=1),memory("new","新",createdAt=3),memory("mid","中",createdAt=2))
         assertEquals(listOf("new","mid","old"),filterMemories(items,0,"   ").map{it.id})
         assertEquals(listOf("new","mid","old"),filterMemories(items,0,"").map{it.id})
+    }
+
+    @Test fun filterMemoriesOrdersStrictlyByDisplayTimeAndTieBreaksStably(){
+        // 补记旧聊：createdAt 最新，但首条原话 sourceAt 最旧，必须按展示时间排在最后。
+        val backfilled=memory("backfilled", "补记的旧聊天", manual=false,
+            evidence=listOf(quote("很久以前的话").copy(sourceAt=100L)), createdAt=900L)
+        val plainNew=memory("plain-new", "新近手写", manual=true, createdAt=700L)
+        val tieA=memory("tie-a", "同展示时间A", manual=false,
+            evidence=listOf(quote("A").copy(sourceAt=800L)), createdAt=300L)
+        val tieB=memory("tie-b", "同展示时间B", manual=false,
+            evidence=listOf(quote("B").copy(sourceAt=800L)), createdAt=300L)
+        val chatLowCreated=memory("chat-low-created", "原话时间新但记录早", manual=false,
+            evidence=listOf(quote("C").copy(sourceAt=800L)), createdAt=10L)
+        val items=listOf(backfilled,plainNew,chatLowCreated,tieB,tieA)
+        assertEquals(100L,backfilled.memoryDisplayTime())
+        assertEquals(700L,plainNew.memoryDisplayTime())
+        assertEquals(800L,tieA.memoryDisplayTime())
+        // 800 组内 createdAt 倒序，同 createdAt 时按 id 升序稳定收尾；然后是 700，最后是补记旧聊 100。
+        assertEquals(listOf("tie-a","tie-b","chat-low-created","plain-new","backfilled"),filterMemories(items,0,"").map{it.id})
+        assertEquals(listOf("tie-a","tie-b","chat-low-created","plain-new","backfilled"),filterMemories(items,0,"   ").map{it.id})
     }
 
     @Test fun highlightRangesHandleEmptyTermsCaseInsensitivitySpecialCharactersAndMerging(){

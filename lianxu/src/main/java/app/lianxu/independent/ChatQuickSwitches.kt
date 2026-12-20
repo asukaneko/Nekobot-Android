@@ -33,6 +33,7 @@ internal object ChatQuickSwitches {
     const val READ = "read"
     const val BROWSER = "browser"
     const val THEATER = "theater"
+    const val VISION = "vision"
     const val RECALL = "recall"
     const val RECORD = "record"
 
@@ -43,12 +44,13 @@ internal object ChatQuickSwitches {
         ChatQuickSwitch(READ, "读正文", ChatQuickScope.SHARED, "document", "你给的链接直接读正文", "toolbox-network"),
         ChatQuickSwitch(BROWSER, "浏览器", ChatQuickScope.SHARED, "browser", "需要渲染的网页用它打开", "toolbox-network"),
         ChatQuickSwitch(THEATER, "小剧场", ChatQuickScope.SHARED, "film", "换个场景一起演一段", "toolbox-theater"),
+        ChatQuickSwitch(VISION, "辅助看图", ChatQuickScope.SHARED, "eye", "先用看图模型理解画面，再交给聊天模型", "toolbox-image"),
         ChatQuickSwitch(RECALL, "回查记忆", ChatQuickScope.SHARED, "memory", "聊天时主动翻看相关记忆与原话", "toolbox-memory"),
         ChatQuickSwitch(RECORD, "当场记录", ChatQuickScope.SHARED, "edit", "聊到重点当场记下，不必等总结", "toolbox-memory"),
     )
 
-    /** 第九版样稿的初始布局：两项当前角色，加前四项共用工具。 */
-    val defaultLayout = listOf(VOICE, CONTACT, SEARCH, READ, BROWSER, THEATER)
+    /** 初始布局：两项当前角色，加前五项共用工具。 */
+    val defaultLayout = listOf(VOICE, CONTACT, SEARCH, READ, BROWSER, THEATER, VISION)
 
     fun switch(id: String) = all.firstOrNull { it.id == id }
 

@@ -195,7 +195,7 @@ internal object ModelCatalogCache {
 
 internal fun ModelDirectoryEntry.suggestedDefaults(): ModelTokenDefaults? {
     val (context, output) = suggestedLimits() ?: return null
-    return ModelTokenDefaults(context, min(ModelTokenPolicy.DEFAULT_CHAT, output), min(ModelTokenPolicy.DEFAULT_MEMORY, output))
+    return ModelTokenDefaults(minOf(ModelTokenPolicy.DEFAULT_CONTEXT, context), min(ModelTokenPolicy.DEFAULT_CHAT, output), min(ModelTokenPolicy.DEFAULT_MEMORY, output))
 }
 
 /** Parse only whitelist fields from one raw directory object; malformed fields are ignored, never copied raw. */

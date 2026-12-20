@@ -5,6 +5,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,24 +108,34 @@ import kotlinx.coroutines.*
     val store=vm.processing.store
     val context=LocalContext.current
     val prefs=remember(context){context.getSharedPreferences("chat-emoji-tray",android.content.Context.MODE_PRIVATE)}
-    var tab by rememberSaveable{ mutableStateOf(prefs.getString("tab","stickers").takeIf{it=="emoji"||it=="stickers"}?:"stickers") }
-    var category by rememberSaveable{ mutableStateOf("常用") }
-    var recent by remember{ mutableStateOf(readRecentEmojis(prefs)) }
+    val initialTab=remember(prefs){prefs.getString("tab","stickers").takeIf{it=="emoji"||it=="stickers"}?:"stickers"}
+    val pagerState=rememberPagerState(initialPage=if(initialTab=="emoji")0 else 1){2}
+    val scope=rememberCoroutineScope()
+    val tab=if(pagerState.currentPage==0)"emoji" else "stickers"
+    LaunchedEffect(pagerState.settledPage){
+        prefs.edit{putString("tab",if(pagerState.settledPage==0)"emoji" else "stickers")}
+    }
+    var category by rememberSaveable{ mutableStateOf("全部") }
     var preview by remember { mutableStateOf<StickerEntry?>(null) }
-    fun selectTab(next:String){tab=next;prefs.edit{putString("tab",next)}}
+    fun selectTab(next:String){
+        scope.launch{pagerState.animateScrollToPage(if(next=="emoji")0 else 1)}
+    }
     val dark=Paper.luminance()<.5f
     val selectedBg=if(dark)Color(0xFF2B3A30) else Color(0xFFE7F0E8)
     val selectedFg=if(dark)Color(0xFF9ED0AC) else Color(0xFF3F6B4E)
-    val common=(recent+EmojiCuratedCommon).distinct().take(EmojiRecentLimit)
-    val shownEmojis=if(category=="常用")common else (EmojiCategories.firstOrNull{it.first==category}?.second?:EmojiCuratedCommon).distinct()
+    // 旧保存态里的「常用」等已下线分类自动回落到「全部」。
+    val activeCategory=EmojiCategories.firstOrNull{it.first==category}?.first?:"全部"
+    val shownEmojis=EmojiCategories.firstOrNull{it.first==activeCategory}?.second?:EmojiAll
+    val gridState=rememberLazyGridState()
+    LaunchedEffect(activeCategory){gridState.scrollToItem(0)}
     Column(Modifier.fillMaxWidth().height(height).background(Paper).testTag("chat-expression-tray")) {
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            if(tab=="emoji"){
+        HorizontalPager(state=pagerState,modifier=Modifier.fillMaxWidth().weight(1f)){page->
+            if(page==0){
                 Column(Modifier.fillMaxWidth().fillMaxSize().background(Paper).testTag("emoji-tray")) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=10.dp,vertical=6.dp),
                         horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
                         EmojiCategories.forEach{(name,_)->
-                            val selected=category==name
+                            val selected=activeCategory==name
                             Box(Modifier.clip(RoundedCornerShape(50)).background(if(selected)selectedBg else Color.Transparent)
                                 .selectable(selected,role=Role.Tab){category=name}
                                 .testTag("emoji-category-$name").heightIn(min=30.dp).padding(horizontal=10.dp,vertical=5.dp),contentAlignment=Alignment.Center){
@@ -131,23 +143,18 @@ import kotlinx.coroutines.*
                             }
                         }
                     }
-                    LazyVerticalGrid(GridCells.Fixed(7),Modifier.fillMaxWidth().weight(1f).testTag("emoji-grid"),
+                    LazyVerticalGrid(GridCells.Fixed(7),Modifier.fillMaxWidth().weight(1f).testTag("emoji-grid"),state=gridState,
                         contentPadding=PaddingValues(horizontal=8.dp,vertical=2.dp),
                         horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                         items(shownEmojis,key={it}){emoji->
                             Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
-                                .clickable(role=Role.Button){
-                                    onInsertEmoji(emoji)
-                                    val next=(listOf(emoji)+recent.filterNot{it==emoji}).distinct().take(EmojiRecentLimit)
-                                    recent=next
-                                    prefs.edit{putString("recent",next.joinToString("\u001F"))}
-                                }.testTag("emoji-cell-$emoji").semantics{contentDescription="表情 $emoji"},contentAlignment=Alignment.Center){
+                                .clickable(role=Role.Button){onInsertEmoji(emoji)}.testTag("emoji-cell-$emoji").semantics{contentDescription="表情 $emoji"},contentAlignment=Alignment.Center){
                                 Text(emoji,fontSize=24.sp,lineHeight=28.sp,textAlign=TextAlign.Center,color=Ink,maxLines=1)
                             }
                         }
                     }
                 }
-            } else {
+            }else{
                 StickerGrid(store,items,false,false,emptySet(),Modifier.fillMaxWidth().fillMaxSize().background(Paper),
                     {vm.open("toolbox-stickers",role)},tap,{preview=it})
             }
@@ -185,32 +192,63 @@ import kotlinx.coroutines.*
     }
 }
 
-private const val EmojiRecentLimit=24
-private val EmojiCuratedCommon=listOf(
+internal val EmojiCuratedCommon=listOf(
     "😊","😂","🤭","😌","😴","🥺","😭","😳","🤔","😅","😉","🙂",
     "😋","🤗","😢","😍","😘","😄","😃","😆","🥰","😎","🙈","🙏"
 )
-private val EmojiCategories=listOf(
-    "常用" to EmojiCuratedCommon,
+private val EmojiNamedCategories=listOf(
     "情绪" to listOf(
         "😊","😂","🤭","😌","😴","🥺","😭","😳","🤔","😅","😉","🙂","😋","🤗","😢","😍","😘","😄","😃","😆","🥰","😎",
-        "😤","😡","😱","😨","🥳","😔","😞","😶","🙃","😇","🤩","😬","🫠","🥹","😑","🫡","🤯","😮‍💨","🥲","😪"
+        "😤","😡","😱","😨","🥳","😔","😞","😶","🙃","😇","🤩","😬","🫠","🥹","😑","🫡","🤯","😮‍💨","🥲","😪",
+        "😀","😁","😏","😒","😓","😕","😖","😗","😙","😚","😛","😜","😝","😟","😠","😣","😥","😦","😧","😩","😫","😮",
+        "😯","😰","😲","😵","😷","🙁","🙄","😈","🤐","😐","🤑","🤒","🤓","🤕","🤖","🤠","🤡","🤢","🤣","🤤","🤥","🤦",
+        "🤧","🤨","🤪","🤫","🤮","🥴","🥵","🥶"
     ),
     "亲密" to listOf(
         "❤️","❤️‍🔥","💕","💞","💓","💗","💖","💘","💝","💟","😘","🥰","😍","🤗","🫶","🫶🏻","🤝","👨‍👩‍👧",
-        "👩‍❤️‍👨","💑","👩‍❤️‍💋‍👨","😚","😙","🤍","💌","🌹","💐","🧸","🎁"
+        "👩‍❤️‍👨","💑","👩‍❤️‍💋‍👨","😚","😙","🤍","💌","🌹","💐","🧸","🎁",
+        "💏","💋","💄","👠","👜","💃","🕺","👫","👬","👭","👪","👶","👼","🤰","🤱","💒","💍","💎","🌷","🎂","🎀","🎈",
+        "🎉","🥂","🍫","🍬","🍭","🍓","🍒","🍑","🍯","🍩","🍰","🕯️","🛏️"
     ),
     "日常" to listOf(
         "☀️","🌙","🌟","✨","🌧️","☁️","🌈","🍵","☕","🍰","🍜","🍚","🥗","🍎","🌱","🌿","🌷","📖","✏️","📝",
-        "🎧","🎵","🏠","🛏️","🚿","🧹","🧺","🕯️","🪴"
+        "🎧","🎵","🏠","🛏️","🚿","🧹","🧺","🕯️","🪴",
+        "🌤️","🌥️","⛅","🌦️","🌩️","⛈️","❄️","☃️","⛄","🌊","🍃","🍂","🍁","🌸","🌼","🌻","🌺","🌵","🌲","🌳","🌴","🌾",
+        "🌽","🥕","🥔","🍞","🧀","🥚","🥛","🍲","🍛","🍝","🍣","🍱","🍔","🍟","🍕","🥪","🥙","🌮","🌯","🥘","🍳","🥞",
+        "🍩","🍪","🍫","🍬","🍭","🍮","🍯","🍼","🥤","🍺","🍻","🍷","📚","🛒","🚲","🚌","🚇","🚗","⏰","🔔","🔑","💡",
+        "🛁","🚽"
     ),
     "手势" to listOf(
         "👍","👎","👌","✌️","🤞","🤟","🤘","👏","🙌","🤝","🙏","👋","🫡","🫰","🫶","🫶🏻","💪","👊","✊",
-        "🤛","🤜","👈","👉","👆","👇","☝️","✋","🤚","🖐️","🖖"
+        "🤛","🤜","👈","👉","👆","👇","☝️","✋","🤚","🖐️","🖖",
+        "🤲","✍️","💅","👂","👃","👀","👁️","👅","👄","🧠","👣","👤","👥","🗣️","🙋","🙅","🙆","🙇","💁","🙍","🙎",
+        "🤷","🤦","👐","🤙"
+    ),
+    "萌宠" to listOf(
+        "🐶","🐱","🐭","🐹","🐰","🦊","🐻","🐼","🐨","🐯","🦁","🐮","🐷","🐸","🐵","🐔","🐧","🐦","🐤","🐣","🐥","🦆",
+        "🦅","🦉","🦇","🐺","🐗","🐴","🦄","🐝","🐛","🦋","🐌","🐞","🐜","🦗","🕷️","🕸️","🦂","🐢","🐍","🦎","🦖","🦕",
+        "🐙","🦑","🦐","🦀","🐡","🐠","🐟","🐬","🐳","🐋","🦈","🐊","🐅","🐆","🦓","🦍","🐘","🦏","🐪","🐫","🦒","🐃",
+        "🐂","🐄","🐎","🐖","🐏","🐑","🐐","🦌","🐕","🐩","🐈","🐓","🦃","🕊️","🐇","🐁","🐀","🐿️","🐾","🐉","🐲"
+    ),
+    "美食" to listOf(
+        "🍏","🍎","🍐","🍊","🍋","🍌","🍉","🍇","🍓","🍈","🍒","🍑","🥭","🍍","🥥","🥝","🍅","🍆","🥑","🥦","🥒","🌶️",
+        "🌽","🥕","🥔","🍠","🥐","🍞","🥖","🥨","🧀","🥚","🍳","🥞","🥓","🥩","🍗","🍖","🌭","🍔","🍟","🍕","🥪","🌮",
+        "🌯","🥙","🍜","🍝","🍲","🍛","🍣","🍱","🥟","🍤","🍙","🍚","🍘","🍥","🥠","🥡","🥢","🥫","🍦","🍧","🍨","🍩",
+        "🍪","🎂","🍰","🍮","🍯","🍼","🥛","☕","🍵","🍶","🍺","🍻","🥂","🍷","🥃","🍸","🍹","🍾","🥤","🥄","🥣","🍽️",
+        "🍴"
+    ),
+    "符号" to listOf(
+        "⭐","🌟","✨","⚡","🔥","💥","💫","💦","💨","💤","💬","💭","💯","✅","❌","❎","➕","➖","➗","✖️","➡️","⬅️",
+        "⬆️","⬇️","↗️","↘️","↙️","↖️","↩️","↪️","⤴️","⤵️","🔄","🔁","🔀","🔂","▶️","⏩","⏪","⏫","⏬","⏭️","⏮️","⏯️",
+        "🔼","🔽","⏸️","⏹️","⏺️","⏰","⏱️","⏲️","🔔","🔕","📢","📣","♠️","♥️","♦️","♣️","🃏","🎲","🎯","🎳","🎮","🎰",
+        "⚽","🏀","🏈","⚾","🎾","🏐","🏉","🎱","🏓","🏸","🥅","🏆","🥇","🥈","🥉","🏅","🎖️","🎗️","🎫","🎟️","🎪","🎭",
+        "🎨","🎬","🎤","🎼","🎹","🥁","🎷","🎺","🎸","🎻","📱","💻","⌚","📷","📹","🎥","📺","📻","🔋","🔌","💡","🔦",
+        "💰","💳","💎","⚖️","🔧","🔨","⚒️","🛠️","⚙️","🔬","🔭","🔮","🔍","🔎","🔒","🔓","🔐","🔑","🗝️","🛡️","🏹","⛏️",
+        "🗡️","⚔️","📌","📍","📎","🖇️","📏","📐","✂️","🗑️","📁","📂","📅","📆","📈","📉","📊","📋","🗒️","🗓️","📇"
     )
 )
-private fun readRecentEmojis(prefs:android.content.SharedPreferences):List<String> =
-    prefs.getString("recent","").orEmpty().split('\u001F').filter{it.isNotBlank()}.distinct().take(EmojiRecentLimit)
+internal val EmojiAll: List<String> = (EmojiCuratedCommon+EmojiNamedCategories.flatMap{it.second}).distinct()
+internal val EmojiCategories: List<Pair<String,List<String>>> = listOf("全部" to EmojiAll)+EmojiNamedCategories
 
 @Composable internal fun StickerLibrary(vm:AppState){
     val store=vm.processing.store;val resolver=LocalContext.current.contentResolver

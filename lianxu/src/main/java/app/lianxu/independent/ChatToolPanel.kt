@@ -61,6 +61,8 @@ internal data class ChatToolsState(
     val recall: Boolean = true,
     val record: Boolean = false,
     val theater: Boolean = false,
+    val vision: Boolean = false,
+    val visionReady: Boolean = false,
     val delay: Int = ReplyDelay.DEFAULT,
     val layout: List<String> = ChatQuickSwitches.defaultLayout,
     val running: Map<String, Int> = emptyMap(),
@@ -72,6 +74,7 @@ internal data class ChatToolsState(
         ChatQuickSwitches.READ -> read
         ChatQuickSwitches.BROWSER -> browser
         ChatQuickSwitches.THEATER -> theater
+        ChatQuickSwitches.VISION -> vision
         ChatQuickSwitches.RECALL -> recall
         ChatQuickSwitches.RECORD -> record
         else -> false
@@ -81,6 +84,7 @@ internal data class ChatToolsState(
     fun missing(id: String): String = when (id) {
         ChatQuickSwitches.SEARCH -> if (!keyed) "当前搜索服务还没填密钥" else ""
         ChatQuickSwitches.VOICE -> voiceSetup
+        ChatQuickSwitches.VISION -> if (!visionReady) "还没选辅助看图模型或没填密钥" else ""
         else -> ""
     }
 }
@@ -168,6 +172,16 @@ internal fun ChatToolsPanelHost(
                         )
                     }
                     ChatQuickSwitches.THEATER -> awaitTheater(vm, next)
+                    ChatQuickSwitches.VISION -> {
+                        val ok = withContext(Dispatchers.IO) {
+                            AppMutationGate.read {
+                                ChatImages.setEnabled(store.writableDatabase, next)
+                                ChatImages.enabled(store.readableDatabase) == next
+                            }
+                        }
+                        if (!ok) throw IllegalStateException("保存辅助看图开关失败，请重试。")
+                        vm.refreshProcessing()
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -334,6 +348,7 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
     return withContext(Dispatchers.IO) {
         val tools = ToolRegistry(store).snapshot()
         val rules = vm.processing.memoryRules().first
+        val visionReady = vm.modelAccess.credential(ModelPurpose.AUX_VISION) != null
         ChatToolsState(
             voice = account.enabled(role),
             voiceSetup = when(account.manualSpeechStatus(role)) {
@@ -349,6 +364,8 @@ private suspend fun loadChatTools(vm: AppState, role: String, account: BreezeVoi
             recall = rules.proactiveRecall,
             record = rules.immediateWrite,
             theater = ToolboxPreferences.theaterEnabled(store),
+            vision = ChatImages.enabled(store.readableDatabase),
+            visionReady = visionReady,
             delay = ReplyDelay.seconds(store),
             layout = ChatQuickSwitches.load(store),
             running = runningByBackend(store.readableDatabase),

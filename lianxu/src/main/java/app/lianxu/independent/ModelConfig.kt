@@ -33,7 +33,7 @@ object ProviderPresets {
     )
     fun get(id:String)=all.firstOrNull {it.id==id} ?: all.last()
 }
-data class ModelConfig(val id:String,val name:String,val providerId:String,val baseUrl:String,val modelId:String,val contextTokens:Int=1048576,val outputTokens:Int=65536,val memoryOutputTokens:Int=0,
+data class ModelConfig(val id:String,val name:String,val providerId:String,val baseUrl:String,val modelId:String,val contextTokens:Int=ModelTokenPolicy.DEFAULT_CONTEXT,val outputTokens:Int=65536,val memoryOutputTokens:Int=0,
     /** 思考设置：default 跟随服务商、off 关闭、on 开启；老配置缺这两个字段时按默认读。 */
     val thinkingMode:String="default",val thinkingCustom:String="",val streamReplies:Boolean=true,val stickerTextOnly:Boolean=false,
     val embedding:Boolean=false) {

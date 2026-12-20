@@ -50,7 +50,8 @@ private enum class ReceiptIcon { Recall, Write, Source, Chevron }
 }
 
 internal fun ChatToolActivity.belowReply() = state !in setOf("running","staged",ChatToolActivity.SUPERSEDED) &&
-    (tool in ChatToolActivity.RECALL_TOOLS || tool=="agent_memory_update")
+    (tool in ChatToolActivity.RECALL_TOOLS || tool=="agent_memory_update" ||
+        (tool==ResearchRuntime.TOOL && state=="success"))
 
 internal fun visibleReceiptBatches(batches:List<MemoryPill>,hasOtherActivity:Boolean):List<MemoryPill> {
     val positive=batches.filter{it.savedCount>0}.sortedWith(compareBy<MemoryPill>({it.created},{it.batchId}))

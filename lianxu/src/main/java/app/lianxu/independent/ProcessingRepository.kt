@@ -85,7 +85,7 @@ class ProcessingRepository(val store:Store) {
 
     private fun sourceDialogues(db:SQLiteDatabase,friendId:String,after:Long,boundary:Long,recentOnly:Boolean):List<SourceDialogue> {
         val recent = if(recentOnly) NOT_RETIRED else ""
-        val sql = """SELECT t.id,t.user_message_id,t.assistant_message_id,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created,${Stickers.snapshotColumns("st")},${Stickers.snapshotColumns("ast")}
+        val sql = """SELECT t.id,t.user_message_id,CASE WHEN COALESCE(ats.deleted,0)=1 THEN NULL ELSE t.assistant_message_id END,t.source_revision,t.source_zone,u.body,u.created,a.body,a.created,${Stickers.snapshotColumns("st")},${Stickers.snapshotColumns("ast")}
             FROM chat_turns t JOIN messages u ON u.id=t.user_message_id LEFT JOIN messages a ON a.id=t.assistant_message_id
             LEFT JOIN message_stickers st ON st.message_id=u.id AND st.position=0
             LEFT JOIN message_stickers ast ON ast.message_id=a.id
@@ -101,7 +101,7 @@ class ProcessingRepository(val store:Store) {
     }
     internal fun recentSources(db:SQLiteDatabase,friendId:String)=sourceDialogues(db,friendId,0,Long.MAX_VALUE,recentOnly=true)
     private fun recentMessageIds(db:SQLiteDatabase,friendId:String):Set<Long> =
-        db.rawQuery("""SELECT t.user_message_id,t.assistant_message_id FROM chat_turns t JOIN messages u ON u.id=t.user_message_id
+        db.rawQuery("""SELECT t.user_message_id,CASE WHEN COALESCE(ats.deleted,0)=1 THEN NULL ELSE t.assistant_message_id END FROM chat_turns t JOIN messages u ON u.id=t.user_message_id
             $SOURCE_JOINS WHERE $VALID_SOURCE AND t.user_message_id>0 $NOT_RETIRED""",arrayOf(friendId)).use{c->buildSet{
             while(c.moveToNext()){add(c.getLong(0));if(!c.isNull(1))add(c.getLong(1))}
         }}
@@ -117,7 +117,14 @@ class ProcessingRepository(val store:Store) {
         return targets.all{current[it.source.turnId]==it}
     }
     internal fun sourceValid(db:SQLiteDatabase,ref:SourceRef):Boolean=validSourceOnly(db,ref)
-    internal fun evidenceValid(db:SQLiteDatabase,e:MemoryEvidence)=sourceValid(db,e.source)&&ImageMemory.valid(db,e)
+    internal fun evidenceValid(db:SQLiteDatabase,e:MemoryEvidence):Boolean {
+        if(e.side !in setOf("user","assistant","image"))return false
+        val sideOk=when(e.side){
+            "assistant"->validSourceOnly(db,e.source,"assistant")
+            else->validSourceOnly(db,e.source,"user")
+        }
+        return sideOk&&ImageMemory.valid(db,e)
+    }
     internal fun cursor(db:SQLiteDatabase,friendId:String)=db.rawQuery("SELECT cursor FROM memory_progress WHERE friend_id=?",arrayOf(friendId)).use{if(it.moveToFirst())it.getLong(0) else 0L}
     suspend fun cursor(friendId:String)=read{cursor(it,friendId)}
     /** An imported cursor has no version stamp, so it only covers untouched original sources. */
@@ -337,12 +344,20 @@ class ProcessingRepository(val store:Store) {
         internal const val SOURCE_JOINS = """LEFT JOIN message_state us ON us.message_id=t.user_message_id
             LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id"""
         internal const val VALID_SOURCE = """t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED')
-            AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0
+            AND COALESCE(us.deleted,0)=0
             AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=t.friend_id AND b.source_id=t.user_message_id)"""
         private const val NOT_RETIRED = """AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id
             AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)"""
 
-        internal fun validSourceOnly(db:SQLiteDatabase,ref:SourceRef):Boolean = CompanionRepository.aiAllowed(db,ref.characterId,ref.turnId)&&db.rawQuery("SELECT 1 FROM chat_turns t LEFT JOIN message_state us ON us.message_id=t.user_message_id LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id WHERE t.friend_id=? AND t.user_message_id=? AND t.source_revision=? AND t.state IN ('COMPLETED','SUPERSEDED') AND COALESCE(us.deleted,0)=0 AND COALESCE(ats.deleted,0)=0",arrayOf(ref.characterId,ref.turnId.toString(),ref.version.toString())).use{it.moveToFirst()}
+        internal fun validSourceOnly(db:SQLiteDatabase,ref:SourceRef,side:String="user"):Boolean {
+            if(!CompanionRepository.aiAllowed(db,ref.characterId,ref.turnId))return false
+            val messageFilter=when(side){
+                "assistant"->"t.assistant_message_id IS NOT NULL AND COALESCE(ats.deleted,0)=0"
+                "user","image"->"COALESCE(us.deleted,0)=0"
+                else->return false
+            }
+            return db.rawQuery("SELECT 1 FROM chat_turns t LEFT JOIN message_state us ON us.message_id=t.user_message_id LEFT JOIN message_state ats ON ats.message_id=t.assistant_message_id WHERE t.friend_id=? AND t.user_message_id=? AND t.source_revision=? AND t.state IN ('COMPLETED','SUPERSEDED') AND $messageFilter",arrayOf(ref.characterId,ref.turnId.toString(),ref.version.toString())).use{it.moveToFirst()}
+        }
         private val keywordPattern = Regex("[a-z0-9]{2,}|[\\p{sc=Han}]{2,}")
         fun keywordScore(query:String,text:String):Int {
             val q=query.lowercase();val t=text.lowercase();val tokens=keywordPattern.findAll(q).flatMap{m->if(m.value.first().code>127)m.value.windowed(2).asSequence() else sequenceOf(m.value)}.toSet()
