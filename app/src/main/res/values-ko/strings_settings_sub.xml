@@ -458,4 +458,6 @@
     <string name="style_original_thinking">기존 생각 표시</string>
     <string name="style_original_thinking_hint">기존 생각 표시 및 펼침 방식을 유지해요.</string>
     <string name="style_effects_scope_hint">외형만 바꾸며 모델의 생각 기능을 켜지 않아요. Agent 캐릭터의 생각 표시 여부는 계속 채팅 설정의 “생각 표시”로 조절해요.</string>
+    <string name="style_preview_short_user">좋은 아침</string>
+    <string name="style_preview_short_reply">안녕!</string>
 </resources>

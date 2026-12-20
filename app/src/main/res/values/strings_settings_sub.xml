@@ -471,4 +471,6 @@
     <string name="sandbox_settings_reset_confirm_message">将清除 apk / pip / npm 安装的软件与 /root 数据，无法恢复；会话工作区文件不受影响。</string>
     <string name="sandbox_settings_reset_confirm_action">重置</string>
     <string name="sandbox_settings_reset_done">沙箱已重置为初始状态</string>
+    <string name="style_preview_short_user">早上好</string>
+    <string name="style_preview_short_reply">早安！</string>
 </resources>

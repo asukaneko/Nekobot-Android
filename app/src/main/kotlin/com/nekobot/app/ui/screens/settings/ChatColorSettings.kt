@@ -1,6 +1,11 @@
 package com.nekobot.app.ui.screens.settings
 
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import coil.compose.AsyncImage
 
 import com.nekobot.app.R
 
@@ -118,21 +123,61 @@ private fun ColorChoiceDialog(title: String, selected: String?, options: List<Pa
 }
 
 @Composable
-internal fun ChatAppearancePreview(messageColor: String?, assistantMessageColor: String? = null) {
-    val textResources = LocalResources.current
+internal fun ChatAppearancePreview(
+    messageColor: String?,
+    assistantMessageColor: String?,
+    compact: Boolean,
+    textStyle: TextStyle,
+    fontColor: Color?,
+    background: Any?,
+    opacity: Float
+) {
+    val resources = LocalResources.current
     val appearance = chatBubbleAppearance(messageColor, assistantMessageColor)
-    GlassCard(Modifier.fillMaxWidth()) {
-        Text(textResources.getString(R.string.single_role_chat_preview), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Box(Modifier.clip(chatBubbleShape(true)).background(appearance.userBrush).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(textResources.getString(R.string.single_role_how_was_your_day), color = appearance.textColor(true), style = MaterialTheme.typography.bodyMedium)
-            }
+    val colors = MaterialTheme.colorScheme
+    val bubblePadding = if (compact) 8.dp else 12.dp
+    val bubble: @Composable (Boolean) -> Unit = { user ->
+        val shape = chatBubbleShape(user)
+        val fill = if (user) Modifier.background(appearance.userBrush)
+            else Modifier.background(appearance.assistantColor).border(1.dp, appearance.assistantBorder, shape)
+        Text(
+            text = resources.getString(when {
+                compact && user -> R.string.style_preview_short_user
+                compact -> R.string.style_preview_short_reply
+                user -> R.string.single_role_how_was_your_day
+                else -> R.string.single_role_pretty_good_i_was_just_thinking_of_talking_to_you
+            }),
+            modifier = Modifier.clip(shape).then(fill).padding(horizontal = 14.dp, vertical = bubblePadding),
+            style = textStyle,
+            color = if (!user && assistantMessageColor.isNullOrBlank() && fontColor != null) fontColor
+                else appearance.textColor(user),
+            maxLines = if (compact) 1 else 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(20.dp))
+            .background(colors.surfaceVariant.copy(alpha = 0.45f)).animateContentSize()
+    ) {
+        if (background != null) {
+            AsyncImage(
+                model = background, contentDescription = null, alpha = opacity,
+                contentScale = if (background is Int) ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
         }
-        Spacer(Modifier.height(12.dp))
-        Box(Modifier.clip(chatBubbleShape(false)).background(appearance.assistantColor)
-            .border(1.dp, appearance.assistantBorder, chatBubbleShape(false)).padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text(textResources.getString(R.string.single_role_pretty_good_i_was_just_thinking_of_talking_to_you), color = appearance.assistantText, style = MaterialTheme.typography.bodyMedium)
+        if (compact) {
+            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f)) { bubble(false) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { bubble(true) }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(resources.getString(R.string.single_role_chat_preview), style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurfaceVariant)
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { bubble(true) }
+                bubble(false)
+            }
         }
     }
 }

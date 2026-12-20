@@ -465,4 +465,6 @@
     <string name="style_original_thinking">Original thinking</string>
     <string name="style_original_thinking_hint">Keep the original thinking display and expansion behavior.</string>
     <string name="style_effects_scope_hint">Only changes the appearance; it does not enable model thinking. For Agent characters, visibility is still controlled by “Show thinking” in chat settings.</string>
+    <string name="style_preview_short_user">Morning!</string>
+    <string name="style_preview_short_reply">Hi there!</string>
 </resources>

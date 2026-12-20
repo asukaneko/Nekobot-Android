@@ -458,4 +458,6 @@
     <string name="style_original_thinking">従来の思考表示</string>
     <string name="style_original_thinking_hint">従来の思考表示と展開方法を維持します。</string>
     <string name="style_effects_scope_hint">外観のみを変更し、モデルの思考は有効にしません。Agent キャラクターの思考表示は、引き続きチャット設定の「思考を表示」で切り替えます。</string>
+    <string name="style_preview_short_user">おはよう</string>
+    <string name="style_preview_short_reply">おはよう！</string>
 </resources>

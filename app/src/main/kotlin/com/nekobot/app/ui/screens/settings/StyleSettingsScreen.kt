@@ -49,6 +49,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -226,20 +229,44 @@ fun StyleSettingsScreen(onBack: () -> Unit) {
         }
     }
 
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current
+    val shortScreen = LocalConfiguration.current.screenHeightDp < 540
+    val collapseAt = with(density) { 64.dp.roundToPx() }
+    val scrolled by remember(scroll, collapseAt) { derivedStateOf { scroll.value > collapseAt } }
+    val previewTypography = remember(fontFamily, fontScale, customFontPath, followSystemFontScale, density.fontScale) {
+        buildTypography(fontFamily, fontScale, followSystemFontScale, density.fontScale)
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.style_title), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface
+            Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                TopAppBar(
+                    title = { Text(stringResource(R.string.style_title), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                    )
                 )
-            )
+                ChatAppearancePreview(
+                    messageColor = messageColorOverride,
+                    assistantMessageColor = assistantMessageColorOverride,
+                    compact = shortScreen || scrolled,
+                    textStyle = previewTypography.bodyMedium,
+                    fontColor = parseHexColor(fontColorOverride),
+                    background = when (chatBackgroundMode) {
+                        PrefsManager.CHAT_BACKGROUND_CUSTOM -> customChatBackgroundPath
+                        PrefsManager.CHAT_BACKGROUND_PORTRAIT -> R.drawable.neko
+                        else -> null
+                    },
+                    opacity = chatBackgroundOpacity
+                )
+            }
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
@@ -247,7 +274,7 @@ fun StyleSettingsScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -282,7 +309,6 @@ fun StyleSettingsScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            ChatAppearancePreview(messageColorOverride, assistantMessageColorOverride)
             ChatColorSettings(themeColorOverride, messageColorOverride, assistantMessageColorOverride, themeColorOptions,
                 onThemeColor = { themeColorOverride = it; prefs.themeColorOverride = it },
                 onUserMessageColor = { messageColorOverride = it; prefs.messageColorOverride = it },
@@ -344,7 +370,6 @@ fun StyleSettingsScreen(onBack: () -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(Modifier.height(8.dp))
-                            val previewTypography = buildTypography(fontFamily, fontScale)
                             val previewColor = parseHexColor(fontColorOverride) ?: MaterialTheme.colorScheme.onSurface
                             Text(stringResource(R.string.style_preview_title), style = previewTypography.titleLarge, color = previewColor)
                             Spacer(Modifier.height(4.dp))

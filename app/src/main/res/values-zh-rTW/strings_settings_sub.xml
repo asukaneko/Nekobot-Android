@@ -471,4 +471,6 @@
     <string name="style_original_thinking">原有思考</string>
     <string name="style_original_thinking_hint">保留原有思考顯示與展開方式。</string>
     <string name="style_effects_scope_hint">只改變外觀，不開啟模型思考。Agent 角色仍由聊天設定中的「顯示思考」控制是否顯示。</string>
+    <string name="style_preview_short_user">早安</string>
+    <string name="style_preview_short_reply">早安！</string>
 </resources>
