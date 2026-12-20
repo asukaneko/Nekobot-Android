@@ -37,6 +37,11 @@ data class ModelConfig(val id:String,val name:String,val providerId:String,val b
     /** 思考设置：default 跟随服务商、off 关闭、on 开启；老配置缺这两个字段时按默认读。 */
     val thinkingMode:String="default",val thinkingCustom:String="",val streamReplies:Boolean=true,val stickerTextOnly:Boolean=false,
     val embedding:Boolean=false) {
+    /** Immutable directory capability bound for this request instance only; not part of equality, toString, copy or backups. */
+    @Transient internal var catalogEntry:ModelDirectoryEntry?=null
+    internal fun withCatalog(entry:ModelDirectoryEntry?):ModelConfig=copy().also{
+        it.catalogEntry=entry?.takeIf{ providerId=="opencode-go"&&ProviderRequestMetadata.verifiedGoBase(baseUrl) }
+    }
     // A received v18 reply can still be waiting on its final transaction at upgrade time.
     internal fun matchesReceivedStamp(stamp: String): Boolean {
         val current = toString()
@@ -65,7 +70,7 @@ internal fun validModelMetadata(config:ModelConfig)=
         && ConfigRules.validate(config,"validation-placeholder")==null
         && ThinkingMode.entries.any{it.key==config.thinkingMode}
         && config.thinkingCustom.length<=4000
-        && ThinkingFields.customError(config.thinkingCustom, ChatWireProtocol.of(config) == ChatWireProtocol.ANTHROPIC_MESSAGES, ChatWireProtocol.of(config) == ChatWireProtocol.OPENAI_RESPONSES)==null
+        && ThinkingFields.persistedCustomError(config.thinkingCustom, ChatWireProtocol.staticOf(config) == ChatWireProtocol.ANTHROPIC_MESSAGES, ChatWireProtocol.staticOf(config) == ChatWireProtocol.OPENAI_RESPONSES)==null
 
 object ConfigRules {
     fun urlError(value:String):String? = try {
@@ -97,7 +102,7 @@ enum class ConfigError(val messageText:String) {
     UNSUPPORTED("此预设尚未适配无生成的认证/目录测试。可保存并手填模型 ID；连接尚未验证。")
 }
 sealed interface ConfigResult {
-    data class Success(val modelIds:List<String> = emptyList()):ConfigResult
+    data class Success(val modelIds:List<String> = emptyList(), val directory:List<ModelDirectoryEntry> = emptyList()):ConfigResult
     data class Failure(val error:ConfigError,val httpStatus:Int?=null):ConfigResult
 }
 interface ModelDirectoryClient { suspend fun request(config:ModelConfig,key:String,fetchModels:Boolean):ConfigResult }

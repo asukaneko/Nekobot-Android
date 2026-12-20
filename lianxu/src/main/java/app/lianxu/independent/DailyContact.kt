@@ -50,8 +50,8 @@ internal suspend fun ProcessingRepository.saveQuietHours(value:QuietHours)=tx{db
 
 internal data class ContactPace(val lastUser:Long,val streak:Int,val today:Int,val lastProactive:Long=0L){
     val wakeAfter:Long get()=maxOf(lastUser,lastProactive).let{if(it>0) it+900_000 else 0}
-    fun skip(at:Long,maxPerDay:Int=0)=streak>=3 || (maxPerDay>0 && today>=maxPerDay) || lastUser>0 && at-lastUser<900_000
-    fun facts(at:Long,maxPerDay:Int=0)="上次用户发言："+(if(lastUser>0)ProactiveMaterial.ago(at-lastUser)+"前" else "尚无记录")+"。此后连续主动发出 $streak 条，今天共主动 $today 条。"+(if(maxPerDay>0)"每日上限 $maxPerDay 条。" else "当天次数不限。")
+    fun skip(at:Long,maxPerDay:Int=0)=(maxPerDay>0 && today>=maxPerDay) || lastUser>0 && at-lastUser<900_000
+    fun facts(at:Long,maxPerDay:Int=0)="上次用户发言："+(if(lastUser>0)ProactiveMaterial.ago(at-lastUser)+"前" else "尚无记录")+"。此后连续主动发出 $streak 条"+(if(streak>0 && lastProactive>0)"（最近一条在 "+ProactiveMaterial.ago(at-lastProactive)+"前）" else "")+"，今天共主动 $today 条。"+(if(maxPerDay>0)"每日上限 $maxPerDay 条。" else "当天次数不限。")
     companion object {
         fun read(db:SQLiteDatabase,role:String,at:Long):ContactPace {
             val last=db.rawQuery("""SELECT m.id,m.created FROM messages m LEFT JOIN message_state s ON s.message_id=m.id

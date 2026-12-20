@@ -72,4 +72,15 @@ class MemoryEvidenceRulesTest {
         assertFalse(containsDateExpression("计划1月2","1月2","计划1月20日"))
         assertTrue(containsDateExpression("1月2日做检查","1月2日","11月2日做检查，改成1月2日做检查"))
     }
+    @Test fun inlineTimeOfDayPhrasesUseSharedSourcePositionBoundaries(){
+        val source="明天白天把书还你"
+        for(expression in listOf("明天","明天白天","明天白天把书还你"))
+            assertTrue(expression,containsDateExpression(source,expression,source))
+        assertFalse(containsDateExpression("大前天白天去医院","前天白天"))
+        assertFalse(containsDateExpression("前天白天","前天白天","大前天白天去医院"))
+        assertFalse(containsDateExpression("11月2日白天做检查","1月2日白天"))
+        assertFalse(containsDateExpression("1月2日白天","1月2日白天","11月2日白天做检查"))
+        assertFalse(containsDateExpression("2025年1月2日白天","1月2日白天"))
+        assertFalse(containsDateExpression("1月2日白天","1月2日白天","2025年1月2日白天"))
+    }
 }

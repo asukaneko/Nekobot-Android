@@ -63,6 +63,7 @@ class HttpsTextChatClient(
         if(!ImageWire.fits(request)){continuation.resume(TextChatResult.Failure(if(ImageWire.hasVideo(request))ChatFailure.VIDEO_PREPARATION else ChatFailure.IMAGE_LIMIT));return@suspendCancellableCoroutine}
         if(ChatWireProtocol.of(config)==ChatWireProtocol.ANTHROPIC_MESSAGES&&request.messages.any{it.videos.isNotEmpty()}){continuation.resume(TextChatResult.Failure(ChatFailure.VIDEO_PREPARATION,detail="Anthropic Messages 协议暂不发送视频原件；本次没有发出，视频没有被删除、压缩或改写。"));return@suspendCancellableCoroutine}
         if(ChatWireProtocol.of(config)==ChatWireProtocol.OPENAI_RESPONSES&&request.messages.any{it.videos.isNotEmpty()}){continuation.resume(TextChatResult.Failure(ChatFailure.VIDEO_PREPARATION,detail="OpenAI Responses 协议暂不发送视频原件；本次没有发出，视频没有被删除、压缩或改写。"));return@suspendCancellableCoroutine}
+        ThinkingFields.runtimeConflict(config)?.let{continuation.resume(TextChatResult.Failure(ChatFailure.INVALID_CONFIG,detail=it));return@suspendCancellableCoroutine}
         val connection=AtomicReference<HttpsURLConnection?>(null)
         val deadline=System.nanoTime()+budget*1_000_000L
         val task=workers.submit {

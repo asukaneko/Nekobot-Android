@@ -103,12 +103,17 @@ internal object MemoryForgetting:MemoryRecallSink {
         else->m.trace.orEmpty()
     }
     fun core(repo:ProcessingRepository,db:SQLiteDatabase,role:String,values:List<StoredMemory>,clarity:Map<String,Double>):List<StoredMemory>{
+        val chosen=coreReadOnly(repo,db,role,values,clarity)
+        val key="memory-core-set:$role"
+        db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key);put("value",org.json.JSONArray(chosen.map{it.id}).toString())},SQLiteDatabase.CONFLICT_REPLACE)
+        return chosen
+    }
+    /** Same selection as core(), without persisting the core-set preference (safe for read-only proactive context). */
+    fun coreReadOnly(repo:ProcessingRepository,db:SQLiteDatabase,role:String,values:List<StoredMemory>,clarity:Map<String,Double>):List<StoredMemory>{
         val key="memory-core-set:$role"
         val previous=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key)).use{if(it.moveToFirst())runCatching{org.json.JSONArray(it.getString(0))}.getOrNull()else null}
         val ids=previous?.let{a->(0 until a.length()).map{a.optString(it)}.toSet()}.orEmpty()
-        val chosen=selectCore(values,clarity,ids,repo.policy(db,role).first.coreGoal){repo.describe(it)}
-        db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key);put("value",org.json.JSONArray(chosen.map{it.id}).toString())},SQLiteDatabase.CONFLICT_REPLACE)
-        return chosen
+        return selectCore(values,clarity,ids,repo.policy(db,role).first.coreGoal){repo.describe(it)}
     }
     fun selectCore(values:List<StoredMemory>,clarity:Map<String,Double>,ids:Set<String>,goal:Int,describe:(StoredMemory)->String):List<StoredMemory>{
         val pinned=values.filter{it.manual&&it.core&&text(it,clarity.getValue(it.id)){describe(it)}.isNotBlank()};val chosen=pinned.toMutableList()

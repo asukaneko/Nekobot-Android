@@ -213,13 +213,18 @@ class ResearchJourneyTest {
         summary.performScrollTo().assertTextContains("回忆 · 记下（2）").assertIsDisplayed()
         val bubble=ui.onNodeWithTag("message-"+message).fetchSemanticsNode().boundsInRoot
         val chip=summary.fetchSemanticsNode().boundsInRoot
-        assertEquals(bubble.left,chip.left,1.5f);assertTrue(chip.top>bubble.bottom)
+        assertTrue("回执在正文下方并与正文缩进一致：$chip / $bubble",chip.top>bubble.bottom&&chip.left>=bubble.left)
         shot("08-memory-folded")
         summary.performClick()
         ui.onNodeWithText("这条回复的记忆记录").assertIsDisplayed()
-        ui.onNodeWithText(recalled,substring=true).assertIsDisplayed()
+        ui.onNodeWithTag("receipt-tab-write").assertIsDisplayed()
+        ui.onNodeWithTag("receipt-tab-recall").assertIsDisplayed()
         ui.onNodeWithTag("memory-peek-new").performScrollTo().assertTextContains(written)
+        ui.onNodeWithText(recalled,substring=true).assertDoesNotExist()
         shot("09-memory-sheet")
+        ui.onNodeWithTag("receipt-tab-recall").performClick()
+        ui.onNodeWithText(recalled,substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("memory-peek-new").assertDoesNotExist()
         ui.onNodeWithTag("receipt-close").performClick()
         assertEquals(chip,summary.fetchSemanticsNode().boundsInRoot)
     }

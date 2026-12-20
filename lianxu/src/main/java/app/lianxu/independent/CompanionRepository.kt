@@ -10,10 +10,21 @@ internal data class CompanionSnapshot(val role:String,val epoch:Long,val policyV
     val sources:List<SourceRef>,val prompt:String,val policy:String,val overview:String="",val learning:List<RoleLearningState> = emptyList(),val references:List<PromptReference> = emptyList(),
     val persona:UserPersona=UserPersona(),val roleProfile:String="",val replyPrompt:String="",val hasExperiences:Boolean=false,
     /** Proactive contact: shared numeric state and evidence, no canned summary or template tone. */
-    val proactivePrompt:String="",val contactMemories:Map<String,Int>?=null,val innerVersions:List<String>?=null,val wakeCare:String?=null,val wakeCareLine:String?=null)
+    val proactivePrompt:String="",val contactMemories:Map<String,Int>?=null,val innerVersions:List<String>?=null,val wakeCare:String?=null,val wakeCareLine:String?=null,
+    val historySources:List<SourceRef> = emptyList(),val recentTopics:String?=null,val rulesVersion:Int?=null,val rulesStamp:String?=null,val proactiveRecent:List<Message>?=null,val recentSentStamp:String?=null)
 internal data class CompanionOpportunity(val id:String,val role:String,val source:Long,val revision:Long,val epoch:Long,
     val policyVersion:Long,val notBefore:Long,val expiresAt:Long,val reason:String,val state:String,val attempt:Int,val kind:String="history",val number:Int?=null,val repeats:Boolean=false,val memoryId:String?=null,val localMinute:Int=0)
 internal data class CompanionReceipt(val messageId:Long,val readAt:Long?,val requestedAt:Long?,val observedAt:Long?,val clickedAt:Long?,val delivery:String)
+internal data class RecentContactTurn(val user:Message,val assistant:Message,val source:SourceRef)
+internal data class ProactiveQueryMessage(val id:Long,val body:String,val source:SourceRef?=null)
+internal data class ProactiveQueryDependencies(
+    val recentMessages:List<ProactiveQueryMessage> = emptyList(),
+    val proactiveMessages:List<ProactiveQueryMessage> = emptyList(),
+    val wakeCareId:String? = null,
+    val boundMemoryId:String? = null,
+    val boundMemoryVersion:Int? = null
+)
+internal data class ProactiveQueryPlan(val query:String,val dependencies:ProactiveQueryDependencies)
 
 
 /** One phone-local authority. Network work must happen outside these transactions. */
@@ -208,17 +219,33 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     }
     internal fun current(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val st=state(db,s.role)
-        return st.second==s.policyVersion&&chatCurrent(db,s)
+        if(!(st.second==s.policyVersion&&chatCurrent(db,s)))return false
+        if(s.wakeCare!=null && availableCares(db,s.role).none{it.id==s.wakeCare})return false
+        return true
     }
+    private fun proactiveRulesStamp(rules:MemoryRules)=rules.toString()
+    private fun historySourceCurrent(db:SQLiteDatabase,role:String,ref:SourceRef):Boolean =
+        ref.characterId==role && repo.sourceValid(db,ref) &&
+            !db.rawQuery("SELECT 1 FROM memory_retired WHERE friend_id=? AND source_user_id=? AND source_version=?",arrayOf(role,ref.turnId.toString(),ref.version.toString())).use{it.moveToFirst()}
     private fun contactMemoriesCurrent(db:SQLiteDatabase,s:CompanionSnapshot):Boolean {
         val versions=s.contactMemories?:return true
         if(s.learning.isNotEmpty()){
             val available=roleContext(db,s.role,innerReview=true).learning.filter{it.eligible}.associateBy{it.id}
             if(s.learning.any{prior->available[prior.id]?.let{it.source==prior.source && it.version==prior.version}!=true})return false
         }
-        if(versions.isEmpty())return true
-        val rows=versions.keys.mapNotNull{repo.memory(db,s.role,it)}
-        return repo.usableMemories(db,s.role,rows).filter{it.life==MemoryLife.ACTIVE && (it.expiresAt?:Long.MAX_VALUE)>now()}.associate{it.id to it.version}==versions
+        if(versions.isNotEmpty()){
+            val rows=versions.keys.mapNotNull{repo.memory(db,s.role,it)}
+            if(repo.usableMemories(db,s.role,rows).filter{it.life==MemoryLife.ACTIVE && (it.expiresAt?:Long.MAX_VALUE)>now()}.associate{it.id to it.version}!=versions)return false
+        }
+        if(s.historySources.any{!historySourceCurrent(db,s.role,it)})return false
+        if(s.recentTopics!=null && recentTopicsText(db,s.role)!=s.recentTopics)return false
+        if(s.recentSentStamp!=null && recentSentStamp(db,s.role)!=s.recentSentStamp)return false
+        if(s.rulesVersion!=null || s.rulesStamp!=null){
+            val pair=repo.memoryRules(db)
+            if(s.rulesVersion!=null && pair.second!=s.rulesVersion)return false
+            if(s.rulesStamp!=null && proactiveRulesStamp(pair.first)!=s.rulesStamp)return false
+        }
+        return true
     }
     suspend fun current(s:CompanionSnapshot)=repo.tx{current(it,s)}
     /** C1 is keyed by the real source revision, independent of chat retries. */
@@ -333,56 +360,275 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         return candidates.filter{care->care.id !in used && care.evidence.none{it.ref.turnId in scheduledSources} &&
             appointments.none{care.topic=="promise" && MemoryRecall.relevance(it.reason,care.line)>=0.35}}
     }
-    internal suspend fun contactSnapshot(o:CompanionOpportunity,query:String,budget:Int)=repo.read{db->
+    internal suspend fun contactSnapshot(
+        o:CompanionOpportunity,
+        query:String,
+        budget:Int,
+        vectors:Map<String,Double> = emptyMap(),
+        readFacts:String = "",
+        config:ModelConfig? = null,
+        decisionAt:Long = clock()
+    )=repo.read{db->contactSnapshot(db,o,query,budget,vectors,readFacts,config,decisionAt)}
+    private fun contactSnapshot(
+        db:SQLiteDatabase,
+        o:CompanionOpportunity,
+        query:String,
+        budget:Int,
+        vectors:Map<String,Double>,
+        readFacts:String,
+        config:ModelConfig?,
+        decisionAt:Long
+    ):CompanionSnapshot {
         val role=o.role
         val policy=state(db,role)
+        val rulesPair=repo.memoryRules(db)
+        val rules=rulesPair.first
         val persona=store.persona(db)
         val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(role))).use{if(it.moveToFirst())RolePromptStore.decode(it.getString(0)) else RolePrompts()}
-        val rows=db.rawQuery("SELECT json FROM memory_current WHERE friend_id=? AND valid=1 ORDER BY rowid DESC LIMIT 64",arrayOf(role)).use{c->
-            buildList{while(c.moveToNext())add(StoredMemory.from(org.json.JSONObject(c.getString(0))))}
-        }
-        val bound=o.memoryId?.let{repo.memory(db,role,it)}
-        val usable=repo.usableMemories(db,role,(listOfNotNull(bound)+rows).distinctBy{it.id})
-        val ranked=MemoryRecall.select(role,query,usable,emptyList(),6).map{it.memory}
-        var remaining=minOf(1600,budget.coerceAtLeast(0))
-        val chosen=(usable.filter{it.id==o.memoryId}+ranked).distinctBy{it.id}.filter{
-            val cost=ConservativeTokens.tokens(it.text)
-            if(cost<=remaining){remaining-=cost;true}else false
-        }
-        val care=if(o.kind=="wake")availableCares(db,role).firstOrNull{ConservativeTokens.tokens(InnerEvents.material(it,now()))+8<=remaining} else null
-        if(care!=null)remaining-=ConservativeTokens.tokens(InnerEvents.material(care,now()))+8
+        val profile=CompanionPrompt.profile(repo.friend(db,role),prompts,persona)
+        val materialNow=now()
+        val topicsText=recentTopicsText(db,role)
+        val sentStamp=recentSentStamp(db,role)
+        val usable=repo.usableMemories(db,role).associateBy{it.id}
+        val refs=repo.proactiveReferences(db,role,query,vectors,materialNow,o.memoryId)
+        data class MemoryItem(val ref:PromptReference,val memory:StoredMemory,val text:String,val tier:Int)
+        val memoryItems=refs.mapNotNull{ref->
+            val memory=usable[ref.memoryId]?:return@mapNotNull null
+            if(ref.text.isBlank())return@mapNotNull null
+            val tier=when {
+                memory.id==o.memoryId || memory.manual&&memory.core -> 1
+                memory.core || !ref.related -> 3
+                else -> 5
+            }
+            MemoryItem(ref,memory,ref.text,tier)
+        }.distinctBy{it.memory.id}
+        val mandatoryMem=memoryItems.filter{it.tier==1}
+        val otherCore=memoryItems.filter{it.tier==3}
+        val normalMem=memoryItems.filter{it.tier==5}
+        val learningKinds=setOf("wake","followup","remind")
+        val roleState=roleContext(db,role,innerReview=true)
+        val learningCandidates=if(o.kind in learningKinds)roleState.learning.filter{it.eligible}
+            .sortedWith(compareByDescending<RoleLearningState>{MemoryRecall.relevance(query,it.scope+" "+it.content)}.thenBy{it.id}) else emptyList()
         fun learnedLine(item:RoleLearningState)="变化 ${item.id}（${item.evidenceLabel}，适用范围：${item.scope}）：${item.content}"
-        val learning=if(o.kind=="wake" && remaining>0)roleContext(db,role,innerReview=true).learning
-            .filter{it.eligible}.sortedByDescending{MemoryRecall.relevance(query,it.scope+" "+it.content)}
-            .take(2).filter{item->
-                val cost=ConservativeTokens.tokens(learnedLine(item))+8
-                if(cost<=remaining){remaining-=cost;true}else false
-            } else emptyList()
-        CompanionSnapshot(role,policy.first,policy.second,repo.characterStamp(db,role),emptyList(),"",policy.third,learning=learning,
-            persona=persona,roleProfile=CompanionPrompt.profile(repo.friend(db,role),prompts,persona),
-            proactivePrompt=(chosen.map{it.text}+learning.map(::learnedLine)).joinToString("\n"),wakeCare=care?.id,wakeCareLine=care?.let{InnerEvents.material(it,now())},contactMemories=chosen.associate{it.id to it.version})
+        val inner=InnerEvents.view(db,role,InnerPurpose.WAKE,materialNow)
+        val atmosphere=if(o.kind in learningKinds)inner.atmosphere else null
+        val atmosphereLine=atmosphere?.let{InnerEvents.material(it,materialNow)}
+        val careCandidates=if(o.kind=="wake")availableCares(db,role) else emptyList()
+        val recentTurns=recentContactTurns(db,role,rules)
+        val zone=java.time.ZoneId.systemDefault()
+        fun sourceFor(turns:List<RecentContactTurn>)=turns.flatMap{listOf(it.user,it.assistant)}.firstOrNull{it.id==o.source}
+        fun build(
+            memories:List<MemoryItem>,
+            learning:List<RoleLearningState>,
+            atmosphereText:String?,
+            care:InnerEvent?,
+            turns:List<RecentContactTurn>
+        ):CompanionSnapshot {
+            val prompt=buildList{
+                memories.forEach{add(it.text)}
+                learning.forEach{add(learnedLine(it))}
+                if(atmosphereText!=null)add(atmosphereText)
+            }.joinToString("\n")
+            val innerVersions=listOfNotNull(atmosphere?.takeIf{atmosphereText!=null}?.id,care?.id).takeIf{it.isNotEmpty()}
+            return CompanionSnapshot(role,policy.first,policy.second,repo.characterStamp(db,role),emptyList(),"",policy.third,
+                learning=learning,persona=persona,roleProfile=profile,proactivePrompt=prompt,
+                contactMemories=memories.associate{it.memory.id to it.memory.version},innerVersions=innerVersions,
+                wakeCare=care?.id,wakeCareLine=care?.let{InnerEvents.material(it,materialNow)},
+                historySources=turns.map{it.source},recentTopics=topicsText,
+                rulesVersion=rulesPair.second,rulesStamp=proactiveRulesStamp(rules),
+                proactiveRecent=turns.flatMap{listOf(it.user,it.assistant)},recentSentStamp=sentStamp)
+        }
+        val inputLimit=if(config==null) null else
+            if(rules.adaptiveContext)AdaptiveContext.inputLimit(config.contextTokens,config.outputTokens) else (config.contextTokens-config.outputTokens).coerceAtLeast(0)
+        fun fits(s:CompanionSnapshot,turns:List<RecentContactTurn>):Boolean {
+            if(config==null){
+                val cost=ConservativeTokens.tokens(s.proactivePrompt).toLong()+(s.wakeCareLine?.let{ConservativeTokens.tokens(it).toLong()+8}?:0L)
+                return cost<=budget.toLong()
+            }
+            val messages=ProactivePrompt.messages(o,s,profile,decisionAt,readFacts,turns.flatMap{listOf(it.user,it.assistant)},sourceFor(turns),zone)
+            val input=messages.sumOf{ConservativeTokens.tokens(it.content).toLong()}
+            return input+config.outputTokens<=config.contextTokens.toLong() && input<=inputLimit!!.toLong()
+        }
+        var selectedMem=mandatoryMem
+        var selectedLearn=emptyList<RoleLearningState>()
+        var selectedAtmo:String?=null
+        var selectedCare:InnerEvent?=null
+        var selectedTurns=if(config==null)recentTurns else emptyList()
+        val base=build(selectedMem,selectedLearn,selectedAtmo,selectedCare,selectedTurns)
+        if(!fits(base,selectedTurns))throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY)
+        if(config!=null){
+            // (2) newest complete dialogue turn first, then (3) other core memories,
+            // (4) learning & mood/wakeCare, (5) older turns and weak normal memories.
+            val newest=recentTurns.lastOrNull()
+            if(newest!=null){
+                val turns=listOf(newest)
+                if(fits(build(selectedMem,selectedLearn,selectedAtmo,selectedCare,turns),turns))selectedTurns=turns
+            }
+            for(item in otherCore){
+                val candidate=selectedMem+item
+                if(fits(build(candidate,selectedLearn,selectedAtmo,selectedCare,selectedTurns),selectedTurns))selectedMem=candidate
+            }
+            for(care in careCandidates){
+                val candidate=build(selectedMem,selectedLearn,selectedAtmo,care,selectedTurns)
+                if(fits(candidate,selectedTurns)){selectedCare=care;break}
+            }
+            if(atmosphereLine!=null){
+                if(fits(build(selectedMem,selectedLearn,atmosphereLine,selectedCare,selectedTurns),selectedTurns))selectedAtmo=atmosphereLine
+            }
+            for(item in learningCandidates){
+                val candidate=selectedLearn+item
+                if(fits(build(selectedMem,candidate,selectedAtmo,selectedCare,selectedTurns),selectedTurns))selectedLearn=candidate
+            }
+            if(selectedTurns.isNotEmpty()){
+                for(turn in recentTurns.dropLast(1).asReversed()){
+                    val turns=listOf(turn)+selectedTurns
+                    if(fits(build(selectedMem,selectedLearn,selectedAtmo,selectedCare,turns),turns))selectedTurns=turns else break
+                }
+            }
+            for(item in normalMem){
+                val candidate=selectedMem+item
+                if(fits(build(candidate,selectedLearn,selectedAtmo,selectedCare,selectedTurns),selectedTurns))selectedMem=candidate
+            }
+        } else {
+            for(item in otherCore){
+                val candidate=selectedMem+item
+                if(fits(build(candidate,selectedLearn,selectedAtmo,selectedCare,selectedTurns),selectedTurns))selectedMem=candidate
+            }
+            for(care in careCandidates){
+                val candidate=build(selectedMem,selectedLearn,selectedAtmo,care,selectedTurns)
+                if(fits(candidate,selectedTurns)){selectedCare=care;break}
+            }
+            if(atmosphereLine!=null){
+                if(fits(build(selectedMem,selectedLearn,atmosphereLine,selectedCare,selectedTurns),selectedTurns))selectedAtmo=atmosphereLine
+            }
+            for(item in learningCandidates){
+                val candidate=selectedLearn+item
+                if(fits(build(selectedMem,candidate,selectedAtmo,selectedCare,selectedTurns),selectedTurns))selectedLearn=candidate
+            }
+            for(item in normalMem){
+                val candidate=selectedMem+item
+                if(fits(build(candidate,selectedLearn,selectedAtmo,selectedCare,selectedTurns),selectedTurns))selectedMem=candidate
+            }
+        }
+        val orderedMem=memoryItems.filter{it.memory.id in selectedMem.map{m->m.memory.id}.toSet()}
+        val final=build(orderedMem,selectedLearn,selectedAtmo,selectedCare,selectedTurns)
+        if(config!=null && !fits(final,selectedTurns))throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY)
+        return final
     }
-    internal suspend fun recentContactRounds(role:String)=repo.read{db->
-        db.rawQuery("""SELECT u.id,u.body,u.created,a.id,a.body,a.created FROM chat_turns t
+    internal suspend fun recentContactTurns(role:String,rules:MemoryRules?=null)=repo.read{db->recentContactTurns(db,role,rules?:repo.memoryRules(db).first)}
+    internal fun recentContactTurns(db:SQLiteDatabase,role:String,rules:MemoryRules):List<RecentContactTurn> {
+        val fixed=!rules.adaptiveContext
+        return db.rawQuery("""SELECT u.id,u.body,u.created,a.id,a.body,a.created,t.user_message_id,t.source_revision FROM chat_turns t
             JOIN messages u ON u.id=t.user_message_id JOIN messages a ON a.id=t.assistant_message_id
             WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED')
             AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(u.id,a.id))
             AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=t.friend_id AND b.source_id IN(u.id,a.id))
-            ORDER BY u.id DESC LIMIT 6""",arrayOf(role)).use{c->buildList {
+            AND NOT EXISTS(SELECT 1 FROM memory_retired r WHERE r.friend_id=t.friend_id AND r.source_user_id=t.user_message_id AND r.source_version=t.source_revision)
+            ORDER BY u.id DESC""",arrayOf(role)).use{c->buildList{
+                val rows=mutableListOf<RecentContactTurn>()
+                var tokens=0
                 while(c.moveToNext()){
-                    add(Message(c.getLong(3),role,c.getString(4),false,c.getLong(5)))
-                    add(Message(c.getLong(0),role,c.getString(1),true,c.getLong(2)))
+                    val user=Message(c.getLong(0),role,c.getString(1),true,c.getLong(2))
+                    val assistant=Message(c.getLong(3),role,c.getString(4),false,c.getLong(5))
+                    val turn=RecentContactTurn(user,assistant,SourceRef(role,c.getLong(6),c.getLong(7)))
+                    if(fixed){
+                        if(rows.size>=rules.recentRounds)break
+                        rows+=turn
+                    }else{
+                        val cost=ConservativeTokens.tokens(user.text)+ConservativeTokens.tokens(assistant.text)
+                        if(rows.isNotEmpty() && tokens+cost>AdaptiveContext.CHAT_HISTORY_CAP_TOKENS)break
+                        tokens+=cost;rows+=turn
+                    }
                 }
-            }.asReversed()}
+                addAll(rows.asReversed())
+            }}
     }
-    internal suspend fun recentTopics(role:String)=repo.read{db->
-        db.rawQuery("""SELECT substr(m.body,1,160) FROM companion_receipts r JOIN messages m ON m.id=r.message_id
+    internal suspend fun recentContactRounds(role:String,rules:MemoryRules?=null)=recentContactTurns(role,rules).flatMap{listOf(it.user,it.assistant)}
+    private fun recentTopicsText(db:SQLiteDatabase,role:String)=db.rawQuery("""SELECT substr(m.body,1,160) FROM companion_receipts r JOIN messages m ON m.id=r.message_id
             JOIN companion_opportunities o ON o.id=r.opportunity_id
             WHERE r.role=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(m.id,o.source_id))
             AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=r.role AND b.source_id IN(m.id,o.source_id))
             AND (o.source_id IS NULL OR EXISTS(SELECT 1 FROM chat_turns t WHERE t.friend_id=r.role AND t.user_message_id=o.source_id AND t.source_revision=o.revision))
             ORDER BY m.id DESC LIMIT 3""",arrayOf(role)).use{c->buildList{while(c.moveToNext())add(c.getString(0))}.joinToString("\n")}
+    private fun recentSentStamp(db:SQLiteDatabase,role:String)=db.rawQuery("""SELECT m.id,m.body FROM companion_receipts r JOIN messages m ON m.id=r.message_id
+            JOIN companion_opportunities o ON o.id=r.opportunity_id
+            WHERE r.role=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(m.id,o.source_id))
+            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=r.role AND b.source_id IN(m.id,o.source_id))
+            AND (o.source_id IS NULL OR EXISTS(SELECT 1 FROM chat_turns t WHERE t.friend_id=r.role AND t.user_message_id=o.source_id AND t.source_revision=o.revision))
+            ORDER BY m.id DESC LIMIT 3""",arrayOf(role)).use{c->buildString{while(c.moveToNext()){append(c.getLong(0)).append(':').append(c.getString(1)).append('\n')}}}
+    private fun recentProactiveMessages(db:SQLiteDatabase,role:String,limit:Int):List<Pair<Long,String>> = db.rawQuery("""SELECT m.id,m.body FROM companion_receipts r JOIN messages m ON m.id=r.message_id
+            JOIN companion_opportunities o ON o.id=r.opportunity_id
+            WHERE r.role=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(m.id,o.source_id))
+            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=r.role AND b.source_id IN(m.id,o.source_id))
+            AND (o.source_id IS NULL OR EXISTS(SELECT 1 FROM chat_turns t WHERE t.friend_id=r.role AND t.user_message_id=o.source_id AND t.source_revision=o.revision))
+            ORDER BY m.id DESC LIMIT ?""",arrayOf(role,limit.toString())).use{c->buildList{while(c.moveToNext())add(c.getLong(0) to c.getString(1))}}
+    private fun latestProactiveMessage(db:SQLiteDatabase,role:String):Pair<Long,String>? = db.rawQuery("""SELECT m.id,m.body FROM companion_receipts r JOIN messages m ON m.id=r.message_id
+            JOIN companion_opportunities o ON o.id=r.opportunity_id
+            WHERE r.role=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(m.id,o.source_id))
+            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=r.role AND b.source_id IN(m.id,o.source_id))
+            AND (o.source_id IS NULL OR EXISTS(SELECT 1 FROM chat_turns t WHERE t.friend_id=r.role AND t.user_message_id=o.source_id AND t.source_revision=o.revision))
+            ORDER BY m.id DESC LIMIT 1""",arrayOf(role)).use{if(it.moveToFirst())it.getLong(0) to it.getString(1) else null}
+    private fun latestProactiveText(db:SQLiteDatabase,role:String)=latestProactiveMessage(db,role)?.second.orEmpty()
+    internal suspend fun recentTopics(role:String)=repo.read{db->recentTopicsText(db,role)}
+    internal suspend fun latestProactive(role:String)=repo.read{db->latestProactiveText(db,role)}
+    internal suspend fun wakeCareClue(role:String)=repo.read{db->availableCares(db,role).firstOrNull()?.line.orEmpty()}
+    internal fun boundMemoryText(db:SQLiteDatabase,role:String,id:String?):String =
+        id?.let{repo.memory(db,role,it)}?.let{repo.usableMemories(db,role,listOf(it)).firstOrNull()?.text}.orEmpty()
+    internal suspend fun boundMemoryText(role:String,id:String?)=repo.read{db->boundMemoryText(db,role,id)}
+    internal fun proactiveQueryPlan(db:SQLiteDatabase,o:CompanionOpportunity,recent:List<Message>):ProactiveQueryPlan {
+        val role=o.role
+        val usedRecent=ProactiveMaterial.queryRecentMessages(o,recent)
+        val recentMessages=usedRecent.map{msg->
+            val revision=db.rawQuery("SELECT t.source_revision FROM chat_turns t WHERE t.friend_id=? AND t.user_message_id=? AND t.state IN ('COMPLETED','SUPERSEDED') ORDER BY t.id LIMIT 1",
+                arrayOf(role,msg.id.toString())).use{if(it.moveToFirst())it.getLong(0) else null}
+            ProactiveQueryMessage(msg.id,msg.text,revision?.let{SourceRef(role,msg.id,it)})
+        }
+        val care=if(o.kind=="wake")availableCares(db,role).firstOrNull() else null
+        val latest=if(o.kind!="wake"&&o.kind!="remind")latestProactiveMessage(db,role) else null
+        val topics=if(o.kind !in setOf("wake","followup","remind"))recentProactiveMessages(db,role,3) else emptyList()
+        val proactiveMessages=buildList{
+            latest?.let{add(ProactiveQueryMessage(it.first,it.second))}
+            if(o.kind !in setOf("wake","followup","remind"))topics.forEach{row->if(none{it.id==row.first})add(ProactiveQueryMessage(row.first,row.second))}
+        }
+        val boundMemory=if(o.kind=="remind")o.memoryId?.let{repo.memory(db,role,it)}?.let{repo.usableMemories(db,role,listOf(it)).firstOrNull()}else null
+        val query=ProactiveMaterial.retrievalQuery(o,recent,recentTopicsText(db,role),latest?.second.orEmpty(),care?.line.orEmpty(),boundMemory?.text.orEmpty())
+        return ProactiveQueryPlan(query,ProactiveQueryDependencies(recentMessages,proactiveMessages,care?.id,boundMemory?.id,boundMemory?.version))
     }
+    private fun proactiveQueryMessageCurrent(db:SQLiteDatabase,role:String,msg:ProactiveQueryMessage):Boolean {
+        if(msg.source!=null){if(!historySourceCurrent(db,role,msg.source))return false}
+        else if(!aiAllowed(db,role,msg.id))return false
+        if(db.rawQuery("SELECT 1 FROM message_state WHERE message_id=? AND deleted=1",arrayOf(msg.id.toString())).use{it.moveToFirst()})return false
+        val body=db.rawQuery("SELECT body FROM messages WHERE id=? AND friend_id=?",arrayOf(msg.id.toString(),role)).use{if(it.moveToFirst())it.getString(0) else return false}
+        return body==msg.body
+    }
+    private fun proactiveSentMessageCurrent(db:SQLiteDatabase,role:String,msg:ProactiveQueryMessage):Boolean {
+        val body=db.rawQuery("""SELECT m.body FROM companion_receipts r JOIN messages m ON m.id=r.message_id
+            JOIN companion_opportunities o ON o.id=r.opportunity_id
+            WHERE r.role=? AND m.id=? AND m.friend_id=? AND NOT EXISTS(SELECT 1 FROM message_state s WHERE s.deleted=1 AND s.message_id IN(m.id,o.source_id))
+            AND NOT EXISTS(SELECT 1 FROM companion_blocks b WHERE b.role=r.role AND b.source_id IN(m.id,o.source_id))
+            AND (o.source_id IS NULL OR EXISTS(SELECT 1 FROM chat_turns t WHERE t.friend_id=r.role AND t.user_message_id=o.source_id AND t.source_revision=o.revision))""",
+            arrayOf(role,msg.id.toString(),role)).use{if(it.moveToFirst())it.getString(0) else return false}
+        return body==msg.body && aiAllowed(db,role,msg.id)
+    }
+    private fun boundMemoryCurrent(db:SQLiteDatabase,role:String,id:String,version:Int?):Boolean {
+        val m=repo.memory(db,role,id)?:return false
+        if(version==null||m.version!=version)return false
+        return repo.usableMemories(db,role,listOf(m)).any{it.id==id&&it.version==version}
+    }
+    internal fun proactiveQuerySourcesCurrent(db:SQLiteDatabase,role:String,deps:ProactiveQueryDependencies):Boolean {
+        if(deps.recentMessages.any{!proactiveQueryMessageCurrent(db,role,it)})return false
+        if(deps.proactiveMessages.any{!proactiveSentMessageCurrent(db,role,it)})return false
+        if(deps.wakeCareId!=null && availableCares(db,role).none{it.id==deps.wakeCareId})return false
+        if(deps.boundMemoryId!=null && !boundMemoryCurrent(db,role,deps.boundMemoryId,deps.boundMemoryVersion))return false
+        return true
+    }
+    internal suspend fun proactiveQueryCurrent(o:CompanionOpportunity,owner:String,deps:ProactiveQueryDependencies):Boolean {
+        if(!current(o,owner))return false
+        return repo.read{db->proactiveQuerySourcesCurrent(db,o.role,deps)}
+    }
+    internal fun proactiveQuery(db:SQLiteDatabase,o:CompanionOpportunity,recent:List<Message>):String = proactiveQueryPlan(db,o,recent).query
+    internal suspend fun proactiveQuery(o:CompanionOpportunity,recent:List<Message>)=repo.read{db->proactiveQuery(db,o,recent)}
+    internal suspend fun proactiveQueryPlan(o:CompanionOpportunity,recent:List<Message>)=repo.read{db->proactiveQueryPlan(db,o,recent)}
     suspend fun contactHistory(role:String):List<Message> = repo.read { db -> contactHistory(db,role) }
     internal fun contactHistory(db:SQLiteDatabase,role:String,messageId:Long?=null):List<Message> {
         val target=if(messageId==null) "" else " AND m.id=?"
@@ -493,9 +739,8 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val due=when {
             o.kind=="history" || o.kind=="say" -> return false
             o.expiresAt>0 && at>=o.expiresAt || o.kind=="followup" && ContactSchedule.setting(db,ContactSchedule.FOLLOW,1)==0 || o.kind=="wake" && ContactSchedule.setting(db,ContactSchedule.WAKE,1)==0 -> 0L
-            pace.streak>=3 -> if(o.kind=="remind") at+ContactSchedule.GRACE else 0L
+            cap>0 && pace.today>=cap -> if(o.kind=="followup") 0L else java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             quiet.contains(at,zone) -> quiet.nextMorning(at,zone)
-            cap>0 && pace.today>=cap -> java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             o.kind=="wake" && at<pace.wakeAfter -> pace.wakeAfter
             o.kind=="wake" && db.rawQuery("""SELECT 1 FROM companion_opportunities WHERE role=? AND state IN ('queued','running')
                 AND kind IN ('remind','followup','say') AND not_before<=? LIMIT 1""",arrayOf(o.role,(at+900_000).toString())).use{it.moveToFirst()} -> at+900_000
@@ -513,7 +758,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
                 val role=c.getString(0);val due=c.getLong(1)
                 if(due>now())nearest=minOf(nearest?:due,due)
                 else {
-                    if(ContactPace.read(db,role,now()).streak<3)ContactSchedule.add(db,role,"wake",due,"日常近况")
+                    ContactSchedule.add(db,role,"wake",due,"日常近况")
                     db.execSQL("UPDATE companion_state SET next_due=0 WHERE role=?",arrayOf(role))
                 }
             }
@@ -546,6 +791,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     suspend fun current(o:CompanionOpportunity,owner:String)=repo.tx{db->owned(db,o,owner)&&state(db,o.role).first==o.epoch&&eligible(db,o)}
     private fun owned(db:SQLiteDatabase,o:CompanionOpportunity,owner:String)=db.rawQuery("SELECT 1 FROM companion_opportunities WHERE id=? AND state='running' AND attempt=? AND owner=? AND epoch=?",arrayOf(o.id,o.attempt.toString(),owner,o.epoch.toString())).use{it.moveToFirst()}
     suspend fun conclude(o:CompanionOpportunity,owner:String,d:OpportunityDecision,s:CompanionSnapshot,executionCurrent:()->Boolean={true},decisionAt:Long=now(),modelCurrent:()->Boolean):Long?=repo.tx{db->
+        val displayReasoning=d.displayReasoning
         if(!owned(db,o,owner))return@tx null
         if(!settlePermission(db,o))return@tx null
         if(s.wakeCare!=null && (o.kind!="wake" || availableCares(db,o.role).none{it.id==s.wakeCare})){
@@ -568,12 +814,17 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         ContactSchedule.advance(db,o,now())
         if(d.action!="send")return@tx null
         val message=db.insertOrThrow("messages",null,ContentValues().apply{put("friend_id",o.role);put("body",d.text);put("mine",0);put("created",now())})
+        if(displayReasoning.isNotBlank()&&displayReasoning.length<=262_144)db.insertOrThrow("message_reasoning",null,ContentValues().apply{put("message_id",message);put("display_reasoning",displayReasoning)})
         db.insertOrThrow("companion_receipts",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("opportunity_id",o.id);put("inner_care_event_id",s.wakeCare);put("delivery","ready")})
         db.insertOrThrow("companion_action_learning",null,ContentValues().apply{put("message_id",message);put("role",o.role);put("considered",ProactiveLearningUse.encode(d.consideredLearningIds));put("used",ProactiveLearningUse.encode(d.usedLearningIds));put("judgment",d.judgmentKind)})
-        if(o.kind=="followup" && d.nextAt!=null && d.nextAt-decisionAt in 300000L..10800000L && ContactSchedule.setting(db,ContactSchedule.FOLLOW,1)!=0){
-            val count=db.rawQuery("""SELECT count(*) FROM companion_receipts r JOIN companion_opportunities o ON o.id=r.opportunity_id
-                WHERE r.role=? AND o.kind='followup' AND r.message_id>COALESCE((SELECT MAX(id) FROM messages WHERE friend_id=? AND mine=1),0)""",arrayOf(o.role,o.role)).use{it.moveToFirst();it.getInt(0)}
-            if(count<2 && ContactPace.read(db,o.role,now()).streak<3)ContactSchedule.add(db,o.role,"followup",d.nextAt,"接着上次的话聊聊")
+        if(o.kind in setOf("followup","wake","remind") && d.nextAt!=null && d.nextAt-decisionAt in 300000L..10800000L && ContactSchedule.setting(db,ContactSchedule.FOLLOW,1)!=0){
+            val cap=ContactSchedule.setting(db,ContactSchedule.CAP,0)
+            if(cap==0 || ContactPace.read(db,o.role,now()).today<cap){
+                val quiet=QuietHours.read(db);val zone=java.time.ZoneId.systemDefault()
+                val due=if(quiet.contains(d.nextAt,zone))quiet.nextMorning(d.nextAt,zone) else d.nextAt
+                db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE role=? AND kind='followup' AND state IN ('queued','running')",arrayOf(o.role))
+                ContactSchedule.add(db,o.role,"followup",due,"接着上次的话聊聊")
+            }
         }
         message
     }

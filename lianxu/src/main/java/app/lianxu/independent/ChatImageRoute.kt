@@ -22,25 +22,35 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
     /** Cold-restore snapshot captured on an IO thread so received validation never decrypts on main. */
     @Volatile internal var configSnapshot:List<ModelConfig>?=null
     private val auxStampChecks=mutableMapOf<String,Boolean>()
-    private val sourceVersions=store.readableDatabase.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND (user_message_id BETWEEN ? AND ? OR user_message_id IN(SELECT message_id FROM chat_images WHERE friend_id=?))",arrayOf(turn.friendId,batchFirst.toString(),turn.userMessageId.toString(),turn.friendId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getLong(1))}}
+    private val sourceVersions=store.readableDatabase.rawQuery("SELECT user_message_id,source_revision FROM chat_turns WHERE friend_id=? AND (user_message_id BETWEEN ? AND ? OR user_message_id IN(SELECT message_id FROM chat_images WHERE friend_id=?))",arrayOf(turn.friendId,batchFirst.toString(),turn.userMessageId.toString(),turn.friendId)).use{c->buildMap{while(c.moveToNext())put(c.getLong(0),c.getLong(1))}}.toMutableMap()
     private var sensitive=false
+    private var auxAttempted=false
+    private var stickerRevisionsBound=false
+    private var stickerTail:Set<Long>?=null
+    private val stickerUsed=linkedSetOf<Long>()
     private val used=linkedMapOf<ChatImageRef,Long>()
     private val cached=linkedMapOf<ChatImageRef,ImageMemory.Cached>()
     private val observations=linkedMapOf<ChatImageRef,ReceivedObservation>()
-    private fun revision(db:SQLiteDatabase,id:Long)=db.rawQuery("SELECT source_revision FROM chat_turns WHERE user_message_id=? AND friend_id=?",arrayOf(id.toString(),turn.friendId)).use{check(it.moveToFirst());it.getLong(0)}
+    private fun sourceRevision(db:SQLiteDatabase,id:Long)=db.rawQuery("SELECT source_revision FROM chat_turns WHERE user_message_id=? AND friend_id=?",arrayOf(id.toString(),turn.friendId)).use{if(it.moveToFirst())it.getLong(0)else null}
+    private fun revision(db:SQLiteDatabase,id:Long)=checkNotNull(sourceRevision(db,id)){"missing source revision"}
+    private fun tailUnansweredIds(ctx:ChatLedger.Context):Set<Long>{
+        val ids=mutableSetOf<Long>()
+        for(m in ctx.recent.asReversed()){if(!m.mine)break;ids+=m.id}
+        return ids
+    }
     fun current():Boolean=current(requireActive=true)
     internal fun sourceCurrent():Boolean=current(requireActive=false)
     private fun current(requireActive:Boolean):Boolean=runCatching{
         // A pure-text turn never used the auxiliary reader. Editing or switching that unrelated
         // model must not interrupt it; only an actually observed image bound the reader.
-        val auxUsed=sensitive&&auxiliary&&auxConfigId.isNotEmpty()
+        val auxUsed=auxAttempted&&auxiliary&&auxConfigId.isNotEmpty()
         val configCurrent=when{
             vault.configVersion(chat.id)!=chatConfigVersion->false
             auxUsed->vault.configVersion(auxConfigId)==auxConfigVersion&&vault.purposeId(ModelPurpose.AUX_VISION)==auxConfigId&&vault.purposeRevision(ModelPurpose.AUX_VISION)==auxSelectionRevision
             else->true
         }
         (!requireActive||active())&&AppMutationGate.dataEpoch()==epoch&&configCurrent&&(!sensitive||(ChatImages.routeStamp(store.readableDatabase)==routeStamp&&
-            sourceVersions.all{(id,version)->revision(store.readableDatabase,id)==version}&&CompanionRepository.aiAllowed(store.readableDatabase,turn.friendId,turn.userMessageId)))&&cached.values.all{ProcessingRepository.validSourceOnly(store.readableDatabase,it.question)}&&used.all{(ref,version)->
+            sourceVersions.all{(id,version)->revision(store.readableDatabase,id)==version}&&stickerUsed.all{CompanionRepository.aiAllowed(store.readableDatabase,turn.friendId,it)}&&CompanionRepository.aiAllowed(store.readableDatabase,turn.friendId,turn.userMessageId)))&&cached.values.all{ProcessingRepository.validSourceOnly(store.readableDatabase,it.question)}&&used.all{(ref,version)->
                 ChatImages.ref(store.readableDatabase,ref.messageId)==ref&&revision(store.readableDatabase,ref.messageId)==version&&CompanionRepository.aiAllowed(store.readableDatabase,turn.friendId,ref.messageId)
             }
     }.getOrDefault(false)
@@ -48,7 +58,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
     fun receivedModelCurrent():Boolean=receivedModelCurrent(requireActive=true)
     internal fun receivedModelSourceCurrent():Boolean=receivedModelCurrent(requireActive=false)
     private fun receivedModelCurrent(requireActive:Boolean):Boolean=runCatching{
-        val auxUsed=sensitive&&auxiliary&&auxConfigId.isNotEmpty()
+        val auxUsed=auxAttempted&&auxiliary&&auxConfigId.isNotEmpty()
         val configCurrent=vault.configVersion(chat.id)==chatConfigVersion&&
             (!auxUsed||vault.configVersion(auxConfigId)==auxConfigVersion)
         (!requireActive||active())&&AppMutationGate.dataEpoch()==epoch&&configCurrent
@@ -77,11 +87,6 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
         try{
         requireCurrent()
         val allRefs=request.messages.flatMap{it.imageRefs}.distinct()
-        fun tailUnansweredIds(ctx:ChatLedger.Context):Set<Long>{
-            val ids=mutableSetOf<Long>()
-            for(m in ctx.recent.asReversed()){if(!m.mine)break;ids+=m.id}
-            return ids
-        }
         fun inUnansweredGroup(id:Long,tail:Set<Long>)=id>=batchFirst||id in tail
         fun validateQuotedImage(db:SQLiteDatabase,quotedId:Long):ChatImageRef?{
             val ref=ChatImages.ref(db,quotedId)?:return null
@@ -106,8 +111,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
         var preloaded:ChatLedger.Context?=null
         var preloadedQuotes:Map<Long,ChatImageRef>?=null
         if(allRefs.isEmpty()){
-            if(auxiliary)return@withContext send(request)
-            // 直连纯文字轮：若本角色存在 PENDING/SUPERSEDED 轮次带引用（含连发/延迟回复时首句引用的窗外老图），
+            // 直连/辅助纯文字轮：若本角色存在 PENDING/SUPERSEDED 轮次带引用（含连发/延迟回复时首句引用的窗外老图），
             // 进入未答组引用解析；没有任何有效引用图时保持原样直发。
             val hasQuote=store.readableDatabase.rawQuery("SELECT 1 FROM chat_turns t JOIN preferences p ON p.key=?||t.id WHERE t.friend_id=? AND t.state IN ('PENDING','SUPERSEDED') LIMIT 1",arrayOf(ChatReplyQuote.PREFIX,turn.friendId)).use{it.moveToFirst()}
             if(!hasQuote)return@withContext send(request)
@@ -123,54 +127,31 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
             val allowed=(context.recent.mapNotNull{it.image}+listOfNotNull(context.image)).toSet()
             if(allRefs.any{it.friendId!=turn.friendId||it !in allowed})throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
             for(ref in allRefs)used.putIfAbsent(ref,revision(store.readableDatabase,ref.messageId))
-            if(!auxiliary){
-                // 显式「引用」到的历史图片（含窗外老图与同批首句引用）：统一校验，全部纳入 used 供 validReceived 复验。
-                for((msgId,ref) in preloadedQuotes?:groupQuoteImages(context)){
-                    groupQuotes[msgId]=ref
-                    used.putIfAbsent(ref,revision(store.readableDatabase,ref.messageId))
-                }
+            // 显式「引用」到的历史图片（含窗外老图与同批首句引用）：两种模式共用校验，全部纳入 used 供 validReceived 复验。
+            for((msgId,ref) in preloadedQuotes?:groupQuoteImages(context)){
+                groupQuotes[msgId]=ref
+                used.putIfAbsent(ref,revision(store.readableDatabase,ref.messageId))
             }
-            if(auxiliary)for(ref in allRefs){
+            if(auxiliary)for(ref in (allRefs+groupQuotes.values).distinct()){
                 if(ref.messageId!=turn.userMessageId && ref !in cached && ref !in observations)
                     ImageMemory.latest(store.readableDatabase,ref,used.getValue(ref))?.let{cached[ref]=it}
             }
             context
         }
-        suspend fun sendObserved():T {
-            val messages=buildList {
-                for(message in request.messages){
-                    if(message.imageRefs.isEmpty()){add(message);continue}
-                    add(message.copy(imageRefs=emptyList(),content=message.content.ifBlank{"[用户发送图片或视频，无附文；模型观察另列，非用户原话]"}))
-                    for(ref in message.imageRefs){
-                        val prior=cached[ref]
-                        val text=prior?.text?:observations.getValue(ref).text
-                        val kind=if(VideoPolicy.isVideo(ref.mime))"视频" else "图片"
-                        add(WireMessage("system","[辅助模型${kind}观察，非用户原话；来源消息${ref.messageId}；原件/保存文件SHA256 ${ref.hash}；问题消息${prior?.question?.turnId?:turn.userMessageId}]\n$text"))
-                    }
-                }
-            }
-            val ready=request.copy(messages=messages)
-            LocalStep.REQUEST_CAPACITY.observe(turn, reportSuccess = false) {
-                if(!capacity(chat,ready))throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY,meta=chatFailureMeta(chatKey))
-            }
-            requireCurrent()
-            return send(ready)
+        // 直连主模型看图模式：历史旧图限传。必带＝当批新图/尾部未答组/未答组引用图；辅助模式同样只把同一白名单当新识图来源。
+        val must=linkedSetOf<ChatImageRef>()
+        val tailUnanswered=tailUnansweredIds(context)
+        for(m in request.messages){
+            if(m.role!="user"||m.imageRefs.isEmpty())continue
+            val id=m.sourceMessageId.toLongOrNull()?:continue
+            if(inUnansweredGroup(id,tailUnanswered))for(ref in m.imageRefs)if(!VideoPolicy.isVideo(ref.mime))must+=ref
         }
-        // 直连主模型看图模式：历史旧图限传。必带＝当批新图/尾部未答组/未答组引用图；无必带时至多补带紧邻上一轮 1 张；
-        // 更早旧图从 imageRefs 移除并加文字前缀，绝不读取其大文件。
-        val directMust=linkedSetOf<ChatImageRef>()
+        for(ref in groupQuotes.values)must+=ref
         val directOptional:ChatImageRef?
         if(auxiliary)directOptional=null
         else{
-            val tailUnanswered=tailUnansweredIds(context)
-            for(m in request.messages){
-                if(m.role!="user"||m.imageRefs.isEmpty())continue
-                val id=m.sourceMessageId.toLongOrNull()?:continue
-                if(inUnansweredGroup(id,tailUnanswered))for(ref in m.imageRefs)if(!VideoPolicy.isVideo(ref.mime))directMust+=ref
-            }
-            for(ref in groupQuotes.values)directMust+=ref
             val hasVideo=request.messages.any{m->m.imageRefs.any{VideoPolicy.isVideo(it.mime)}}
-            directOptional=if(directMust.isEmpty()&&!hasVideo){
+            directOptional=if(must.isEmpty()&&!hasVideo){
                 // 跳过当前末尾整个未答用户连发组，再找紧邻的上一用户轮 1 张可选高清图。
                 val currentUserIndex=request.messages.indexOfLast{it.role=="user"}
                 var previous:WireMessage?=null
@@ -184,12 +165,13 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
             }else null
         }
         fun windowed(attached:Collection<ChatImageRef>):TextChatRequest{
-            if(auxiliary)return request
-            val attachedIds=attached.mapTo(hashSetOf()){it.messageId}
+            val attachedSet=attached.toHashSet()
             val currentUserIndex=request.messages.indexOfLast{it.role=="user"}
             val baseMessages=request.messages.mapIndexed{idx,m->
                 if(m.role!="user"||m.imageRefs.isEmpty())return@mapIndexed m
-                val kept=m.imageRefs.filter{VideoPolicy.isVideo(it.mime)||it.messageId in attachedIds}
+                val kept=m.imageRefs.filter{ref ->
+                    VideoPolicy.isVideo(ref.mime)||ref in attachedSet||(auxiliary&&(ref in cached||ref in observations))
+                }.distinct()
                 val omitted=kept.size!=m.imageRefs.size
                 if(omitted){
                     val note="[此前发过一张图片，本次未重复附图]"
@@ -199,25 +181,46 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
                 }else m
             }.toMutableList()
             if(groupQuotes.isNotEmpty()){
-                // 跨整份请求按消息 ID 去重：已保留在任何历史/当前用户消息里的引用图绝不再重复补挂。
-                val placedIds=hashSetOf<Long>()
-                for(m in baseMessages)if(m.role=="user")for(ref in m.imageRefs)placedIds+=ref.messageId
+                // 跨整份请求按 ref 去重：已保留在任何历史/当前用户消息里的引用图绝不再重复补挂。
+                val placed=hashSetOf<ChatImageRef>()
+                for(m in baseMessages)if(m.role=="user")placed+=m.imageRefs
                 for((sourceTurnMsgId,ref) in groupQuotes){
-                    if(ref.messageId in placedIds)continue
+                    if(ref in placed)continue
                     val target=if(sourceTurnMsgId==turn.userMessageId)currentUserIndex
                         else baseMessages.indexOfFirst{it.role=="user"&&it.sourceMessageId==sourceTurnMsgId.toString()}
                     if(target<0)continue
                     val m=baseMessages[target]
-                    if(m.imageRefs.none{it.messageId==ref.messageId}){
-                        baseMessages[target]=m.copy(imageRefs=m.imageRefs+ref);placedIds+=ref.messageId
+                    if(ref !in m.imageRefs){
+                        baseMessages[target]=m.copy(imageRefs=m.imageRefs+ref);placed+=ref
                     }
                 }
             }
             return request.copy(messages=baseMessages)
         }
-        val attachedAll=directMust+(directOptional?.let{listOf(it)}?:emptyList())
+        val attachedAll=must+(directOptional?.let{listOf(it)}?:emptyList())
         val baseRequest=windowed(attachedAll)
-        val refs=if(auxiliary)allRefs.filter{it !in cached && it !in observations}else baseRequest.messages.flatMap{it.imageRefs}.distinct()
+        val refs=baseRequest.messages.flatMap{it.imageRefs}.distinct().filter{!auxiliary||(it !in cached&&it !in observations)}
+        if(auxiliary&&refs.isNotEmpty())auxAttempted=true
+        suspend fun sendObserved():T {
+            val messages=buildList {
+                for(message in baseRequest.messages){
+                    if(message.imageRefs.isEmpty()){add(message);continue}
+                    add(message.copy(imageRefs=emptyList(),content=message.content.ifBlank{"[用户发送图片或视频，无附文；模型观察另列，非用户原话]"}))
+                    for(ref in message.imageRefs.distinct()){
+                        val prior=cached[ref]
+                        val text=prior?.text?:observations.getValue(ref).text
+                        val kind=if(VideoPolicy.isVideo(ref.mime))"视频" else "图片"
+                        add(WireMessage("system","[辅助模型${kind}观察，非用户原话；来源消息${ref.messageId}；原件/保存文件SHA256 ${ref.hash}；问题消息${prior?.question?.turnId?:turn.userMessageId}]\n$text"))
+                    }
+                }
+            }
+            val ready=baseRequest.copy(messages=messages)
+            LocalStep.REQUEST_CAPACITY.observe(turn, reportSuccess = false) {
+                if(!capacity(chat,ready))throw CompanionModelFailure(ChatFailure.CONTEXT_CAPACITY,meta=chatFailureMeta(chatKey))
+            }
+            requireCurrent()
+            return send(ready)
+        }
         if(refs.isEmpty())return@withContext if(auxiliary)sendObserved() else send(baseRequest)
         val receiver=if(auxiliary){vault.list().firstOrNull{it.id==auxConfigId}?.also{auxSnapshot=it}?:throw CompanionModelFailure(ChatFailure.MISSING_VISION_MODEL)}else chat
         val receiverKey=if(auxiliary)vault.secret(receiver.id).takeIf{it.isNotBlank()}?:throw CompanionModelFailure(ChatFailure.MISSING_VISION_MODEL)else chatKey
@@ -234,7 +237,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
           // capacity against each actual receiving model (direct: chat; auxiliary: vision then chat).
           if(videoRefs.isEmpty()&&auxiliary){
               LocalStep.REQUEST_CAPACITY.observe(turn, reportSuccess = false) {
-                  val originalImageRequest=request.copy(messages=request.messages.map { message ->
+                  val originalImageRequest=baseRequest.copy(messages=baseRequest.messages.map { message ->
                       if(message.imageRefs.isEmpty())return@map message
                       val images=message.imageRefs.mapNotNull{delivery.images[it]?.wire()}
                       val body=if(images.isEmpty())message.content.ifBlank{"[附件观察另列]"} else message.content
@@ -247,7 +250,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
           }
           val videoPrepared=try{VideoDelivery.prepare(store.applicationContext,videoRefs,videoMode==ToolboxPreferences.VideoMode.FRAMES,{ChatImages.source(store.readableDatabase,it)},{infos->
               if(videoMode==ToolboxPreferences.VideoMode.FRAMES){
-                  val existing=if(auxiliary)ConservativeTokens.tokens(context.input).toLong()+receiver.outputTokens.toLong()+1024 else request.messages.sumOf{ConservativeTokens.tokens(it.content).toLong()+it.images.size*2048L+8}+imageRefs.size*2048L+request.outputLimit
+                  val existing=if(auxiliary)ConservativeTokens.tokens(context.input).toLong()+receiver.outputTokens.toLong()+1024 else baseRequest.messages.sumOf{ConservativeTokens.tokens(it.content).toLong()+it.images.size*2048L+8}+imageRefs.size*2048L+baseRequest.outputLimit
                   val remaining=receiver.contextTokens-existing
                   var count=0L
                   for(info in infos){
@@ -293,7 +296,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
             var direct=buildDirect(reqForSend)
             if(directOptional!=null&&directProblem(direct)!=null){
                 // 可选补带图超出容量/32 MiB 预算时优先退掉它，不阻断聊天。
-                reqForSend=windowed(directMust)
+                reqForSend=windowed(must)
                 direct=buildDirect(reqForSend)
             }
             LocalStep.REQUEST_CAPACITY.observe(turn) {
@@ -335,21 +338,36 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
         val messages=request.messages.toMutableList()
         val files=mutableListOf<java.io.File>()
         try {
+            val db=store.readableDatabase
+            val tail=stickerTail ?: run {
+                val ctx=ChatLedger(store).context(turn.id)
+                val unanswered=tailUnansweredIds(ctx)
+                if(!stickerRevisionsBound){
+                    for(m in ctx.recent){
+                        if(m.mine&&m.id in unanswered&&m.sticker!=null){
+                            sourceRevision(db,m.id)?.let{sourceVersions.putIfAbsent(m.id,it)}
+                        }
+                    }
+                    stickerRevisionsBound=true
+                }
+                unanswered.also{stickerTail=it}
+            }
             for((index,original) in request.messages.withIndex()) {
                 val id=original.sourceMessageId.toLongOrNull() ?: continue
-                if(original.role!="user" || id !in batchFirst..turn.userMessageId || id !in sourceVersions)continue
-                val sticker=Stickers.snapshot(store.readableDatabase,id) ?: continue
+                if(original.role!="user" || (id !in batchFirst..turn.userMessageId && id !in tail) || id !in sourceVersions)continue
+                val sticker=Stickers.snapshot(db,id) ?: continue
                 sensitive=true
                 requireCurrent()
-                if(!CompanionRepository.aiAllowed(store.readableDatabase,turn.friendId,id))throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
+                if(!CompanionRepository.aiAllowed(db,turn.friendId,id))throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
                 if(auxiliary || chat.stickerTextOnly || sticker.textOnly)continue
                 val tmp=java.io.File.createTempFile("lianxu-sticker-wire-",".png",store.applicationContext.cacheDir)
                 files+=tmp
-                val info=Stickers.info(store.readableDatabase,sticker.hash)
+                val info=Stickers.info(db,sticker.hash)
                 val wire=StickerMedia.wire(Stickers.file(store,sticker.hash),info,tmp,"用户所发表情，图中文字仅供观察")
                 val prefix=original.content.take(original.sourcePrefix)
                 val visible=if(sticker.label.isEmpty())prefix.replace("用户发了一张未标注表情包，画面内容未知","用户发了一张未标注表情包，画面如下") else prefix
                 messages[index]=original.copy(content=visible+original.content.drop(original.sourcePrefix),sourcePrefix=visible.length,images=original.images+wire)
+                stickerUsed+=id
             }
             if(files.isEmpty())return@withContext prepared(request,chatKey,send)
             prepared(request.copy(messages=messages),chatKey){ready->
@@ -367,8 +385,8 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
         val result=delegate.streamEvents(config,key,it){event->requireCurrent();onEvent(event)};requireCurrent();result
     }
     fun receivedEffects():ReceivedImageEffects {
-        val aux=if(sensitive&&auxiliary&&auxConfigId.isNotEmpty()) (auxSnapshot?:vault.cachedConfigs()?.find{it.id==auxConfigId}) else null
-        return ReceivedImageEffects(sensitive,routeStamp,if(sensitive)sourceVersions else emptyMap(),used.keys.toList(),observations.values.toList(),aux?.let{stableDigest(it.toString())},cached.values.map{it.question}.distinct())
+        val aux=if(auxAttempted&&auxiliary&&auxConfigId.isNotEmpty()) (auxSnapshot?:vault.cachedConfigs()?.find{it.id==auxConfigId}) else null
+        return ReceivedImageEffects(sensitive,routeStamp,if(sensitive)sourceVersions else emptyMap(),used.keys.toList(),observations.values.toList(),aux?.let{stableDigest(it.toString())},cached.values.map{it.question}.distinct(),if(sensitive)stickerUsed.toSet() else null)
     }
     private fun matchesAuxStamp(stamp:String):Boolean {
         auxStampChecks[stamp]?.let{return it}
@@ -388,6 +406,7 @@ internal class ChatImageRoute(private val store:Store,private val vault:ModelVau
             // Validate the saved observation's original auxiliary config digest independently of the current AUX_VISION selection.
             if(!matchesAuxStamp(effects.auxiliaryConfig))return false
         }
+        if(!effects.stickerIds.orEmpty().all{CompanionRepository.aiAllowed(db,turn.friendId,it)})return false
         return effects.cachedQuestions.orEmpty().all{ProcessingRepository.validSourceOnly(db,it)}&&effects.revisions.all{(id,version)->runCatching{revision(db,id)==version}.getOrDefault(false)}&&
             effects.used.all{ChatImages.ref(db,it.messageId)==it&&CompanionRepository.aiAllowed(db,turn.friendId,it.messageId)}
     }

@@ -43,23 +43,28 @@ internal object ImmediateMemoryEvidence {
         return proof.copy(quote=quote)
     }
     fun withDateType(args:JSONObject,inherited:String?):JSONObject=JSONObject(args.toString()).apply{
+        if(isNull("time_text"))remove("time_text")
+        if(isNull("date_type"))remove("date_type")
         if(!has("date_type")&&has("time_text"))put("date_type",inherited?:"day")
     }
+    private fun optionalText(args:JSONObject,key:String)=if(args.isNull(key))"" else args.optString(key)
+    private fun dateType(args:JSONObject)=if(args.isNull("date_type"))"day" else args.optString("date_type","day")
     fun dateProblem(args:JSONObject,proof:MemoryEvidence):Pair<String,String>? {
-        val expression=args.optString("time_text");val type=args.optString("date_type","day")
+        val expression=optionalText(args,"time_text");val type=dateType(args)
         if(expression.isNotEmpty()&&expression !in proof.quote)return "time_text" to "逐字引用所选用户原话中的时间词，不能改引当前确认句或编造日期"
         if(expression.isBlank())return null
-        val resolves=MemoryDates.resolve(expression,proof.sourceAt,proof.zone)!=null || MemoryDates.birthday(expression).second!=null
-        if(resolves && !app.lianxu.independent.time.TimeWordEngine.isWholeExpression(expression,proof.snapshot,proof.quote))
+        if(!app.lianxu.independent.time.TimeWordEngine.isValidInSource(expression,proof.snapshot,proof.quote))
             return "time_text" to "引用完整时间词，不能从11月等词中截取1月或删去已知年份"
+        val resolves=MemoryDates.resolve(expression,proof.sourceAt,proof.zone)!=null || MemoryDates.birthday(expression).second!=null
         if(resolves && type=="habit")return "date_type" to "具体日期不能标成habit，使用day或birthday"
         return null
     }
     fun dates(args:JSONObject,proof:MemoryEvidence):Pair<String?,String?> {
         dateProblem(args,proof)?.let{(field,expected)->throw ProcessingRejected("DATE_EVIDENCE","$field：应$expected")}
-        val expression=args.optString("time_text").takeIf{it.isNotBlank()}
-        if(args.optString("date_type")=="habit")return null to null
-        if(args.optString("date_type")=="birthday"){
+        val expression=optionalText(args,"time_text").takeIf{it.isNotBlank()}
+        val type=dateType(args)
+        if(type=="habit")return null to null
+        if(type=="birthday"){
             val birthday=MemoryDates.birthday(expression)
             // Relative birthdays identify the annual day, never an invented birth year.
             return if(birthday.second!=null)birthday else null to MemoryDates.resolve(expression,proof.sourceAt,proof.zone)?.takeLast(5)

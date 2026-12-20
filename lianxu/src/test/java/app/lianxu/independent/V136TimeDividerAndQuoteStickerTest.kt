@@ -94,7 +94,11 @@ class V136TimeDividerAndQuoteStickerTest {
         val system=requireNotNull(captured).messages.first{it.role=="system"}.content
         for(form in listOf("现在","N秒后","N分钟后","N小时后","N天后","N周后","今天","明天","后天","yyyy-MM-dd HH:mm"))
             assertTrue(form,form in ContactTime.GUIDE)
-        assertTrue(system.contains("仅本次为短时追问且要再次接话时，send的nextWhen可填5至180分钟后的自然时间（${ContactTime.GUIDE}），其他情况填null。"))
+        assertTrue(system.contains("发完这条消息后，如果你惦记着过一会儿再来看看对方（对方还没回也可以），send 的 nextWhen 可填 5 至 180 分钟后的自然时间（${ContactTime.GUIDE}）；不需要再约时填 null。"))
+        assertTrue(system.contains("\"nextWhen\":\"45分钟后\""))
+        assertTrue(system.contains("\"action\":\"silent\",\"reason\":\"当前没有需要打扰的新线索\",\"text\":\"\",\"nextWhen\":null"))
+        assertFalse(system.contains("事情解决或失效时cancel"))
+        assertFalse(system.contains("defer时由你选择"))
     }
 
     @Test fun packageReplacementRestoresContactWakeAlarm(){

@@ -84,6 +84,19 @@ class V138VoiceHistoryNoteTest {
         assertEquals("[历史记录] 上条回复为语音",CompanionPrompt.voiceHistoryNote(stickerAndVoice.first,stickerAndVoice.second))
     }
 
+    @Test fun transientDirectorModifiersDoNotChangeVoiceHistoryNoteOrLayout(){
+        val parts=listOf(
+            ReplyPart("第一句",true,voiceTone="轻柔一点",voiceGuidance=2.4),
+            ReplyPart("中间文字",false,voiceTone="文字上误填",voiceGuidance=1.2),
+            ReplyPart("第二句",true,voiceTone=null,voiceGuidance=3.0),
+        )
+        val body=OrderedChatReply.body(parts)
+        val layout=OrderedChatReply.encode(parts)
+        assertFalse(layout.contains("voiceTone"));assertFalse(layout.contains("voiceGuidance"));assertFalse(layout.contains("轻柔"))
+        assertEquals(listOf(ReplyPart("第一句",true),ReplyPart("中间文字",false),ReplyPart("第二句",true)),OrderedChatReply.decode(body,layout))
+        assertEquals("[历史记录] 上条回复含 2 段语音",CompanionPrompt.voiceHistoryNote(body,layout))
+    }
+
     @Test fun historyNoteKeepsTurnContextAndToolPairsInOrderOnAllThreeWires(){
         val friend=Friend("a","角色","测试")
         val historyNote="[历史记录] 上条回复为语音"

@@ -1,6 +1,7 @@
 package app.lianxu.independent
 
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.gson.Gson
 import kotlinx.coroutines.*
 import org.junit.*
 import org.junit.Assert.*
@@ -163,6 +164,65 @@ class ReceivedChatReplyAndroidTest {
         assertTrue(l.saveReceived(original,receipt(l,original),ChatAttemptLease()){true})
         store.writableDatabase.execSQL("UPDATE chat_turns SET source_revision=source_revision+1 WHERE id=?",arrayOf(original.id))
         assertEquals(0,count());assertTrue(ChatLedger(store,"new").claimReceived().isEmpty())
+    }
+
+    @Test fun coldRestoreMasksAbsorbedBeforeInPreviewAndClearsItInReplyTransaction()=runBlocking {
+        val vault=ModelVault(context,"received-cold-${System.nanoTime()}",store)
+        val cfg=ModelConfig("cold-cfg","合成模型","custom","https://example.invalid/v1","fake",64000,2048)
+        vault.save(cfg,"synthetic-only");vault.setPurpose(ModelPurpose.CHAT,cfg.id)
+        val repo=ProcessingRepository(store)
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        try{
+            val old=ChatLedger(store,"cold-old-session")
+            val companion=CompanionRepository(store){System.currentTimeMillis()}
+            companion.checkContinuity(CompanionRuntime.owner);companion.beginInput("a")
+            val turn=old.begin("a","冷恢复原话",cfg.id)
+            repo.tx{db->ChatToolJournal.put(db,turn.id,ChatToolActivity("act-cold",turn.attempt,"正在记住","success",
+                before="已经记下啦。",kind=ChatToolActivity.WRITE,tool="agent_memory_update",operation="op-cold",memoryId="mem-cold"))}
+            val reply=ReceivedChatReply(listOf("已经记下啦。"),"",old.context(turn.id).stamp,
+                repo.referenceStamp(store.readableDatabase,"a"),stableDigest(cfg.toString()),companion.snapshot("a"),
+                ReceivedImageEffects(false,"",emptyMap(),emptyList(),emptyList(),null),
+                ReceivedMemoryEffects(emptyMap(),0,stableDigest(Gson().toJson(repo.memoryRules(store.readableDatabase)))),false,
+                absorbedBeforeIds=listOf("act-cold"),recoveredWrites=mapOf("old-failed" to "digest-x"))
+            assertTrue(old.saveReceived(turn,reply,ChatAttemptLease()){true})
+            val client=object:TextChatClient{override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest)=error("unexpected network")}
+            val runner=ConversationRunner(scope,store,vault,client,repo,MemoryEngine(scope,repo,ModelAccess(vault),client,{}),{}, {},displayReplies=true)
+            withContext(Dispatchers.Main.immediate){runner.restoreReceived()}
+            withTimeout(15000){while(withContext(Dispatchers.Main){runner.previews["a"]?.bubbles?.size!=1})delay(10)}
+            val preview=withContext(Dispatchers.Main){runner.previews.getValue("a")}
+            assertEquals("",preview.tools.single{it.id=="act-cold"}.before)
+            assertEquals(listOf("已经记下啦。"),preview.bubbles)
+            assertEquals("已经记下啦。",ChatLedger(store).activities(turn.id).single{it.id=="act-cold"}.before)
+            withContext(Dispatchers.Main){runner.acknowledge("a",preview.turnId,preview.attempt,1)}
+            withTimeout(15000){while(withContext(Dispatchers.Main){"a" in runner.sending})delay(10)}
+            val done=ChatLedger(store).all().single{it.id==turn.id}
+            assertEquals(TurnState.COMPLETED,done.state)
+            assertEquals("已经记下啦。",store.messagesFor("a").last().text)
+            val stored=ChatLedger(store).activities(turn.id).single{it.id=="act-cold"}
+            assertEquals("",stored.before)
+            assertEquals("success",stored.state)
+            assertEquals("mem-cold",stored.memoryId)
+            assertTrue(ChatLedger(store).claimReceived().isEmpty())
+        }finally{
+            scope.cancel();vault.list().forEach{vault.delete(it.id)}
+        }
+    }
+
+    @Test fun oldReceiptJsonWithoutNewFieldsStillClaimsWithNullDefaults()=runBlocking {
+        val ledger=ChatLedger(store,"old-session")
+        val turn=ledger.begin("a","旧收据原话","cfg")
+        val original=receipt(ledger,turn).copy(absorbedBeforeIds=listOf("act-1"),recoveredWrites=mapOf("failed" to "digest"))
+        assertTrue(ledger.saveReceived(turn,original,ChatAttemptLease()){true})
+        val gson=Gson()
+        val tree=gson.toJsonTree(original).asJsonObject
+        tree.remove("absorbedBeforeIds");tree.remove("recoveredWrites")
+        store.writableDatabase.execSQL("UPDATE received_chat_replies SET payload=? WHERE turn_id=? AND attempt=?",
+            arrayOf(tree.toString(),turn.id,turn.attempt.toString()))
+        val (claimedTurn,claimed)=ChatLedger(store,"fresh").claimReceived().single()
+        assertEquals(turn.id,claimedTurn.id)
+        assertEquals(listOf("一","二"),claimed.bubbles)
+        assertNull(claimed.absorbedBeforeIds)
+        assertNull(claimed.recoveredWrites)
     }
     @Test fun staleAttemptAndFailedWriteNeverDeclareSuccess()=runBlocking{
         val l=ChatLedger(store);val a=l.begin("a","本地","cfg")

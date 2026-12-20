@@ -83,11 +83,11 @@ object ModelTokenPolicy {
 /** Draft policy is independent of Compose; saved custom values never opt into automatic changes. */
 data class ModelBudgetDraft(val context:String="1048576",val chat:String="65536",val memory:String="32768",val automatic:Boolean=true) {
     fun manual(context:String=this.context,chat:String=this.chat,memory:String=this.memory)=copy(context=context,chat=chat,memory=memory,automatic=false)
-    fun apply(provider:String,base:String,model:String):ModelBudgetDraft {
-        val d=ModelTokenPolicy.defaults(provider,base,model)
+    fun apply(provider:String,base:String,model:String,catalog:ModelDirectoryEntry?=null):ModelBudgetDraft {
+        val d=catalog?.suggestedDefaults()?:ModelTokenPolicy.defaults(provider,base,model)
         return copy(context=d.context.toString(),chat=d.chat.toString(),memory=d.memory.toString())
     }
-    fun forModel(provider:String,base:String,model:String)=if(automatic)apply(provider,base,model) else this
+    fun forModel(provider:String,base:String,model:String,catalog:ModelDirectoryEntry?=null)=if(automatic)apply(provider,base,model,catalog) else this
     companion object {
         fun existing(config:ModelConfig)=ModelBudgetDraft(config.contextTokens.toString(),config.outputTokens.toString(),config.memoryOutputLimit().toString(),false)
     }

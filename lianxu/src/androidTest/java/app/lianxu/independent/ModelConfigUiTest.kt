@@ -77,6 +77,8 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("tab-2").performClick();ui.onNodeWithTag("settings-models").performClick()
     }
     @After fun cleanup(){ui.runOnIdle{state.clearResult()};vault.list().forEach {vault.delete(it.id)}
+        runCatching{context.getSharedPreferences(ModelCatalogStore.prefsName(namespace),Context.MODE_PRIVATE).edit().clear().commit()}
+        ModelCatalogCache.resetForTest()
         Store(context,AppServices.databaseName).use{it.writableDatabase.delete("preferences","key LIKE ?",arrayOf("${ModelStatusStore.PREFIX}${vault.statusNamespace}:%"))}}
     private fun overview(){if(ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isEmpty())back();ui.waitUntil(10000){ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isNotEmpty()}}
     // 上次测试与最近调用没有单独占行，直接核对状态层的文案。
@@ -370,6 +372,7 @@ class ModelConfigUiTest {
 
     @Test fun incompleteCustomFieldCanOpenJsonAndFinishWithoutLosingItsName() {
         editThinkingConfig("custom", "fixture")
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
         ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("thinking")
         hideKeyboard()
         ui.onNodeWithTag("thinking-switch-format").performScrollTo().assertIsEnabled().performClick()
@@ -387,6 +390,7 @@ class ModelConfigUiTest {
 
     @Test fun nestedCustomValueOpensAsObjectAndReservedFieldsStayBlocked() {
         editThinkingConfig("custom", "fixture")
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
         ui.onNodeWithTag("thinking-field").performScrollTo().performTextReplacement("reasoning")
         ui.onNodeWithTag("thinking-value").performScrollTo().performTextReplacement("""{"effort":"high"}""")
         hideKeyboard()
@@ -400,6 +404,7 @@ class ModelConfigUiTest {
 
     @Test fun customFieldSavesBooleanAndReopensWithoutChangingType() {
         editThinkingConfig("custom", "fixture")
+        ui.onNodeWithTag("thinking-custom-toggle").performScrollTo().performClick()
         val name = ui.onNodeWithTag("thinking-field")
         val value = ui.onNodeWithTag("thinking-value")
         name.performScrollTo().performTextReplacement("enable_thinking")
@@ -501,6 +506,9 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-tab-embedding").performClick()
         ui.onNodeWithTag("config-add-embedding").performScrollTo().performClick()
         ui.onNodeWithTag("provider-silicon-cn").performClick()
+        ui.onNodeWithText("无需填写 4096",substring=true).assertDoesNotExist()
+        ui.onNodeWithText("用于记忆语义检索",substring=true).assertDoesNotExist()
+        ui.onNodeWithText("文本向量兼容性未核实",substring=true).assertDoesNotExist()
         ui.onNodeWithTag("config-name").performTextReplacement("合成向量草稿")
         ui.onNodeWithTag("config-key").performTextReplacement("synthetic-key-only");hideKeyboard()
         client.reply(ConfigResult.Success(listOf("BAAI/bge-m3","synthetic-chat")))
@@ -513,6 +521,8 @@ class ModelConfigUiTest {
         ui.onNodeWithText("BAAI/bge-m3").performScrollTo().assertIsDisplayed().performClick()
         ui.onNodeWithTag("config-model").performScrollTo().assertTextContains("BAAI/bge-m3",substring=true)
         ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        ui.onNodeWithTag("config-advanced").assertTextContains("api.siliconflow.cn",substring=true)
+        ui.onNodeWithText("服务默认",substring=true).assertDoesNotExist()
         ui.onNodeWithTag("config-url").performScrollTo().assertTextContains("https://api.siliconflow.cn/v1",substring=true)
         ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
         ui.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
@@ -524,7 +534,8 @@ class ModelConfigUiTest {
         assertEquals(2,vault.list().size)
         ui.onNodeWithTag("config-test").performScrollTo().performClick()
         ui.waitUntil(10000){state.probe.phase==ProbePhase.REACHABLE}
-        ui.onNodeWithTag("config-probe-inline").assertTextContains("4 维",substring=true)
+        ui.onNodeWithTag("config-probe-inline").assertTextContains("4 维",substring=true).assertTextContains("已连通",substring=true)
+        ui.onAllNodesWithTag("config-probe-inline").assertCountEquals(1)
         assertEquals(1,embeddingCalls)
         ui.onNodeWithTag("config-save").performClick();waitSaved(3)
         val saved=vault.list().single{it.name=="合成向量草稿"}
@@ -580,6 +591,80 @@ class ModelConfigUiTest {
         client.reply(ConfigResult.Success());ui.onNodeWithTag("config-fetch").performScrollTo().performClick()
         ui.waitUntil(10000){!state.testing&&state.status.contains("目录为空")}
         ui.onNodeWithTag("config-model").assertTextContains(a.modelId,substring=true)
+    }
+    @Test fun customSnippetRevalidatesWhenModelChangesProtocol(){
+        val config=ModelConfig("thinking-fixture","合成推理设置","opencode-go",ProviderPresets.get("opencode-go").base,
+            "glm-5.3",128000,8192,thinkingCustom="""{"include":["reasoning.encrypted_content"],"top_k":4}""")
+        vault.save(config,"synthetic-key-only")
+        ui.runOnIdle{state.refresh()}
+        ui.waitUntil(10000){state.configs.any{it.id==config.id}}
+        edit(config.id)
+        ui.onNodeWithTag("config-advanced").performScrollTo().performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("config-thinking-custom").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("config-save").assertIsEnabled()
+        // Switching to a Responses model makes include a protected field; switch back clears the conflict.
+        ui.onNodeWithTag("config-model").performScrollTo().performTextReplacement("muse-spark-1.3-contributor")
+        hideKeyboard()
+        ui.onNodeWithTag("config-save").assertIsNotEnabled()
+        ui.onNodeWithTag("config-thinking-custom-note").performScrollTo().assertTextContains("include",substring=true)
+        ui.onNodeWithTag("config-model").performScrollTo().performTextReplacement("glm-5.3")
+        hideKeyboard()
+        ui.onNodeWithTag("config-save").assertIsEnabled()
+        ui.onNodeWithTag("config-thinking-custom-note").assertDoesNotExist()
+    }
+    @Test fun goCatalogPublishesAtomicallySurvivesOfflineFailureCancelAndRefresh(){
+        val go=ModelConfig("go-dir","合成 Go 目录","opencode-go","https://opencode.ai/inference/go/openai/v1","future-model",128000,8192)
+        vault.save(go,"synthetic-key-only")
+        ui.runOnIdle{state.refresh()}
+        ui.waitUntil(10000){state.configs.any{it.id==go.id}}
+        val entry1=ModelDirectoryEntry("future-model",setOf("chat-completions"),efforts=setOf("low","high"),context=200000,output=16384)
+        val entry2=entry1.copy(efforts=setOf("low","high","max"))
+        fun fetchSuccess(entry:ModelDirectoryEntry){
+            client.reply(ConfigResult.Success(listOf(entry.id),listOf(entry)))
+            ui.runOnIdle{state.request(go,"synthetic-key-only",true)}
+        }
+        fetchSuccess(entry1)
+        ui.waitUntil(10000){!state.fetching && !state.testing && vault.catalogEntry(go)?.efforts==setOf("low","high")}
+        val version1=ModelCatalogCache.version(namespace)
+        val boundOld=state.bindCatalog(go)
+        assertEquals(setOf("low","high"),boundOld.catalogEntry?.efforts)
+        assertEquals("synthetic-key-only",vault.secret("ui-a"))
+        // Failed and empty directory replies keep the persisted snapshot untouched.
+        client.reply(ConfigResult.Failure(ConfigError.NETWORK))
+        ui.runOnIdle{state.request(go,"synthetic-key-only",true)}
+        ui.waitUntil(10000){!state.fetching && state.statusError}
+        assertEquals(version1,ModelCatalogCache.version(namespace))
+        client.reply(ConfigResult.Success())
+        ui.runOnIdle{state.request(go,"synthetic-key-only",true)}
+        ui.waitUntil(10000){!state.fetching && !state.testing && state.status.contains("目录为空")}
+        assertEquals(version1,ModelCatalogCache.version(namespace))
+        // Mid-refresh cancel: late response cannot replace the snapshot, and the old bound config stays immutable.
+        val pending=client.pending()
+        ui.runOnIdle{state.request(go,"synthetic-key-only",true)}
+        ui.waitUntil(10000){state.fetching}
+        assertEquals(setOf("low","high"),state.bindCatalog(go).catalogEntry?.efforts)
+        ui.runOnIdle{state.cancelFetch()}
+        pending.complete(ConfigResult.Success(listOf("late-model"),listOf(entry2.copy(id="late-model"))))
+        ui.waitForIdle()
+        assertEquals(version1,ModelCatalogCache.version(namespace))
+        assertEquals(setOf("low","high"),vault.catalogEntry(go)?.efforts)
+        // A later real refresh rebinds future drafts/copies only; existing request instances keep their snapshot.
+        fetchSuccess(entry2)
+        ui.waitUntil(10000){!state.fetching && !state.testing && ModelCatalogCache.version(namespace)>version1}
+        assertEquals(setOf("low","high","max"),state.bindCatalog(go).catalogEntry?.efforts)
+        assertEquals(setOf("low","high"),boundOld.catalogEntry?.efforts)
+        assertEquals("synthetic-key-only",vault.secret("ui-a"))
+        // Stored compactly, sanitized, and readable cold without network.
+        val raw=requireNotNull(context.getSharedPreferences(ModelCatalogStore.prefsName(namespace),Context.MODE_PRIVATE).getString(ModelCatalogStore.KEY,null))
+        assertTrue(raw.contains("future-model"));assertFalse(raw.contains("openai"));assertFalse(raw.contains("https://"));assertFalse(raw.contains("synthetic"))
+        ModelCatalogCache.resetForTest()
+        assertNull(ModelCatalogCache.get(namespace))
+        assertEquals(setOf("low","high","max"),vault.catalogEntry(go)?.efforts)
+        assertTrue(ModelCatalogStore(context,namespace).load().version>0)
+        // Unverified/spoofed bases never bind or read persisted capabilities.
+        val spoof=go.copy(baseUrl="https://opencode.ai.evil/inference/go/openai/v1").withCatalog(entry2)
+        assertNull(spoof.catalogEntry)
+        assertNull(state.catalogEntry("opencode-go","https://opencode.ai.evil/inference/go/openai/v1","future-model"))
     }
     @Test fun addressOrProviderChangeInvalidatesFetchAndCannotReuseSavedKey(){
         edit();val late=client.pending()

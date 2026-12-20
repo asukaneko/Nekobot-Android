@@ -219,4 +219,237 @@ class ContactScheduleAndroidTest {
         assertEquals(1,store.messages().count{it.text==d.text})
     }
 
+    @Test fun followupWakeAndRemindCanRenewSingleFollowupFromNextWhen():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val base=now
+        var round=0
+        for(kind in listOf("followup","wake","remind")){
+            now=base+round*3_600_000L
+            repo.tx{db->db.execSQL("UPDATE companion_opportunities SET state='cancelled',owner='' WHERE state IN ('queued','running')")}
+            val id=add(kind,now)
+            val claimed=requireNotNull(core.claim(id,"test")){"$kind should be claimable"}
+            val next=now+1_800_000L
+            val sent=core.conclude(claimed,"test",OpportunityDecision("send","主动联系","合成${kind}消息",next),core.snapshot("a")){true}
+            assertNotNull("$kind should send",sent)
+            val queuedFollowups=core.queued().filter{it.kind=="followup"}
+            assertEquals("$kind should renew one followup",1,queuedFollowups.size)
+            assertEquals("$kind renewal due",next,queuedFollowups.single().notBefore)
+            round++
+        }
+    }
+
+    @Test fun unansweredStreakBeyondOldLimitsStillRenewsAndReconcileWakeQueuesWake():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        store.savePreference(ContactSchedule.WAKE,"1")
+        val first=add("followup",now)
+        repeat(5){i->
+            val item=if(i==0)first else core.queued().single{it.kind=="followup"}.id
+            val claimed=requireNotNull(core.claim(item,"test")){"round $i should claim"}
+            val next=now+1_800_000L
+            val sent=core.conclude(claimed,"test",OpportunityDecision("send","再来看看","第${i}次主动联系",next),core.snapshot("a")){true}
+            assertNotNull("round $i should send",sent)
+            assertEquals(i+1,repo.read{ContactPace.read(it,"a",now)}.streak)
+            val queued=core.queued().single()
+            assertEquals("followup",queued.kind);assertEquals(next,queued.notBefore)
+            now=next
+        }
+        assertEquals(5,repo.read{ContactPace.read(it,"a",now)}.streak)
+        repo.tx{db->db.execSQL("UPDATE companion_state SET next_due=? WHERE role=?",arrayOf<Any>(now,"a"))}
+        core.reconcileWake()
+        val wake=core.queued().single{it.kind=="wake"}
+        assertEquals(now,wake.notBefore)
+        assertEquals(0L,repo.read{db->android.database.DatabaseUtils.longForQuery(db,"SELECT next_due FROM companion_state WHERE role=?",arrayOf("a"))})
+    }
+
+    @Test fun renewalDeduplicatesFollowupsWithoutCancellingRemindOrSay():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val oldFollow1=add("followup",now+60_000)
+        val oldFollow2=add("followup",now+120_000)
+        val keepRemind=add("remind",now+3*3_600_000L)
+        val keepSay=add("say",now+4*3_600_000L)
+        val trigger=add("remind",now)
+        val claimed=requireNotNull(core.claim(trigger,"test"))
+        val next=now+1_800_000L
+        assertNotNull(core.conclude(claimed,"test",OpportunityDecision("send","提醒","记得带伞",next),core.snapshot("a")){true})
+        val queued=core.queued()
+        assertEquals(1,queued.count{it.kind=="followup"})
+        assertEquals(next,queued.single{it.kind=="followup"}.notBefore)
+        assertTrue(queued.any{it.id==keepRemind})
+        assertTrue(queued.any{it.id==keepSay})
+        assertTrue(queued.none{it.id==oldFollow1||it.id==oldFollow2})
+        repo.read{db->assertEquals(2,android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM companion_opportunities WHERE id IN (?,?) AND state='cancelled'",arrayOf(oldFollow1,oldFollow2)).toInt())}
+    }
+
+    @Test fun followDisabledBlocksRenewal():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        store.savePreference(ContactSchedule.FOLLOW,"0")
+        val id=add("remind",now)
+        val claimed=requireNotNull(core.claim(id,"test"))
+        val next=now+1_800_000L
+        assertNotNull(core.conclude(claimed,"test",OpportunityDecision("send","提醒","关追问",next),core.snapshot("a")){true})
+        assertTrue(core.queued().none{it.kind=="followup"})
+    }
+
+    @Test fun dailyCapBlocksRenewalAndSilencesQueuedFollowup():Unit=runBlocking{
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        store.savePreference(ContactSchedule.CAP,"1")
+        val id=add("remind",now)
+        val claimed=requireNotNull(core.claim(id,"test"))
+        val next=now+1_800_000L
+        assertNotNull(core.conclude(claimed,"test",OpportunityDecision("send","提醒","到上限",next),core.snapshot("a")){true})
+        assertEquals(1,repo.read{ContactPace.read(it,"a",now)}.today)
+        assertTrue(core.queued().none{it.kind=="followup"})
+        val overdue=add("followup",now-3_600_000L)
+        assertNull(core.claim(overdue,"test"))
+        repo.read{db->assertEquals("silent",db.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(overdue)).use{it.moveToFirst();it.getString(0)})}
+        val zone=java.time.ZoneId.systemDefault()
+        val day=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        now=day.atTime(23,30).atZone(zone).toInstant().toEpochMilli()
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=true,start=23*60,end=8*60).encode())
+        val quietOverdue=add("followup",now-3_600_000L)
+        assertNull(core.claim(quietOverdue,"test"))
+        repo.read{db->assertEquals("silent",db.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(quietOverdue)).use{it.moveToFirst();it.getString(0)})}
+    }
+
+    @Test fun quietHoursDefersRenewalToNextMorningAndNewInputClearsFollowup():Unit=runBlocking{
+        val zone=java.time.ZoneId.systemDefault()
+        val day=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        now=day.atTime(21,30).atZone(zone).toInstant().toEpochMilli()
+        val quiet=QuietHours(enabled=true,start=23*60,end=8*60)
+        store.savePreference(QuietHours.KEY,quiet.encode())
+        val id=add("remind",now)
+        val claimed=requireNotNull(core.claim(id,"test"))
+        val next=now+2*3_600_000L
+        assertTrue(quiet.contains(next,zone))
+        assertNotNull(core.conclude(claimed,"test",OpportunityDecision("send","提醒","安静时段续约",next),core.snapshot("a")){true})
+        val follow=core.queued().single{it.kind=="followup"}
+        assertEquals(day.plusDays(1).atTime(8,0).atZone(zone).toInstant().toEpochMilli(),follow.notBefore)
+        repo.tx{db->ContactSchedule.newInput(db,"a",now)}
+        assertTrue(core.queued().none{it.kind=="followup"})
+        repo.read{db->assertEquals("cancelled",db.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(follow.id)).use{it.moveToFirst();it.getString(0)})}
+    }
+    @Test fun recentContactWindowFollowsRulesAndExcludesRetired():Unit=runBlocking {
+        val ledger=ChatLedger(store)
+        val ids=mutableListOf<Long>()
+        repeat(5){i->
+            val t=ledger.begin("a","问题$i","fake");assertTrue(ledger.finish(t.id,t.attempt,"回答$i"));ids+=t.userMessageId
+        }
+        repo.saveMemoryRules(MemoryRules(recentRounds=2,summaryRounds=1))
+        assertEquals(listOf("问题3","回答3","问题4","回答4"),core.recentContactRounds("a").map{it.text})
+        repo.tx{db->db.execSQL("INSERT INTO memory_retired(friend_id,source_user_id,source_version,batch_id) VALUES('a',?,1,'test')",arrayOf<Any>(ids[4]))}
+        assertEquals(listOf("问题2","回答2","问题3","回答3"),core.recentContactRounds("a").map{it.text})
+        repo.saveMemoryRules(MemoryRules(recentRounds=2,summaryRounds=1,adaptiveContext=true))
+        assertEquals(8,core.recentContactRounds("a").size)
+        repeat(4){i->
+            val t=ledger.begin("a","长".repeat(1999)+i,"fake");assertTrue(ledger.finish(t.id,t.attempt,"答".repeat(2000)))
+        }
+        val adaptive=core.recentContactRounds("a")
+        assertEquals(6,adaptive.size)
+        assertTrue(adaptive.all{it.text.length==2000})
+        assertEquals(4,core.recentContactRounds("a",MemoryRules(recentRounds=2,summaryRounds=1)).size)
+    }
+    @Test fun deletedBoundMemoryStopsQueryEmbeddingBeforeAnyExternalCall():Unit=runBlocking {
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val vault=ModelVault(context,"schedule-vector-${System.nanoTime()}")
+        try{
+            val config=ModelConfig("embedding","合成向量","custom","https://example.invalid/v1","mock",64000,2048)
+            vault.save(config,"synthetic-only");vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+            val keep=repo.manualSave("a",null,"保留的有效缓存向量",MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
+            val fake=object:MemoryEmbeddingClient{
+                val requests=mutableListOf<List<String>>()
+                override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>{
+                    requests+=texts;return texts.map{doubleArrayOf(1.0,0.0)}
+                }
+            }
+            val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+            index.index("a")
+            assertEquals(1,fake.requests.size)
+            val sensitive="合成已删绑定记忆敏感文本"
+            val bound=repo.manualSave("a",null,sensitive,MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
+            val id=add("remind",now,memory=bound.id)
+            val o=requireNotNull(core.claim(id,"test"))
+            val plan=core.proactiveQueryPlan(o,emptyList())
+            assertTrue(plan.query.contains(sensitive))
+            assertEquals(bound.id,plan.dependencies.boundMemoryId)
+            assertTrue(core.proactiveQueryCurrent(o,"test",plan.dependencies))
+            val before=fake.requests.size
+            val scores=index.scores("a",plan.query,canEmbed={
+                repo.deleteMemory("a",bound.id)
+                false
+            })
+            assertTrue(scores.isEmpty())
+            assertEquals("删除绑定记忆后不得外发 query embedding",before,fake.requests.size)
+            assertFalse(fake.requests.flatten().any{sensitive in it})
+            assertFalse(core.proactiveQueryCurrent(o,"test",plan.dependencies))
+            assertNotNull(keep)
+        }finally{vault.list().forEach{vault.delete(it.id)}}
+    }
+    @Test fun automaticCoreMemoryOutranksAtmosphereBeforeWeakSecondaryItems():Unit=runBlocking {
+        val ledger=ChatLedger(store)
+        val quote="复诊心境来源"
+        val turn=ledger.begin("a",quote,"fake");assertTrue(ledger.finish(turn.id,turn.attempt,"合成回复"))
+        val ref=SourceRef("a",turn.userMessageId,1)
+        val atmosphere=InnerEvent("atmo-tier","seg-atmo",1,"atmosphere",null,"set",null,null,"model","CALM","此刻心境平和",now,now,
+            listOf(InnerEvidence(ref,RelationshipBackup.hash(quote))))
+        repo.tx{db->InnerEvents.insert(db,"a",atmosphere)}
+        val auto=StoredMemory("auto-core-tier","a",MemoryCategory.STATE_FACT,"自动高清晰度核心记忆",core=false,manual=false,about=MemoryAbout.USER,
+            evidence=listOf(MemoryEvidence(ref,"user",quote,quote,now,"UTC")),createdAt=now)
+        repo.tx{db->
+            repo.saveMemory(db,auto)
+            MemoryForgetting.put(db,auto,MemoryRecallState(now,0,120.0,100.0))
+        }
+        val body=MemoryForgetting.text(auto,100.0){repo.describe(auto)}
+        val atmo=InnerEvents.material(atmosphere,now)
+        val bodyCost=ConservativeTokens.tokens(body)
+        val atmoCost=ConservativeTokens.tokens(atmo)
+        val bothCost=ConservativeTokens.tokens(body+"\n"+atmo)
+        val budget=minOf(bothCost-1,maxOf(bodyCost,atmoCost)+5)
+        assertTrue(budget>=bodyCost);assertTrue(budget>=atmoCost);assertTrue(budget<bothCost)
+        val o=CompanionOpportunity("wake","a",0,1,0,0,0,Long.MAX_VALUE,"","running",1,"wake")
+        val snap=core.contactSnapshot(o,"复诊",budget)
+        assertTrue(snap.proactivePrompt.contains(body))
+        assertFalse(snap.proactivePrompt.contains(atmo))
+        assertTrue(snap.contactMemories?.containsKey(auto.id)==true)
+    }
+    @Test fun disputedBoundMemoryIsNotRegisteredAsQueryDependency():Unit=runBlocking {
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val text="争议中不应进入检索的绑定记忆正文"
+        val bound=repo.manualSave("a",null,text,MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
+        repo.tx{db->repo.candidate(db,"a",bound.id,StoredMemory("cand-dispute","a",MemoryCategory.STATE_FACT,"待确认候选修订",about=MemoryAbout.USER),"待确认修订","cand-dispute")}
+        assertTrue(repo.read{db->repo.usableMemories(db,"a").none{it.id==bound.id}})
+        val id=add("remind",now,memory=bound.id)
+        val o=requireNotNull(core.claim(id,"test"))
+        val plan=core.proactiveQueryPlan(o,emptyList())
+        assertFalse(plan.query.contains(text))
+        assertNull(plan.dependencies.boundMemoryId)
+        assertTrue(core.proactiveQueryCurrent(o,"test",plan.dependencies))
+    }
+    @Test fun boundMemoryEditedAfterPlanInvalidatesKeywordFallbackQuery():Unit=runBlocking {
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
+        val original="绑定记忆原文"
+        val edited="绑定记忆更新后的原文"
+        val bound=repo.manualSave("a",null,original,MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
+        val id=add("remind",now,memory=bound.id)
+        val o=requireNotNull(core.claim(id,"test"))
+        val plan=core.proactiveQueryPlan(o,emptyList())
+        assertTrue(plan.query.contains(original))
+        assertEquals(bound.id,plan.dependencies.boundMemoryId)
+        assertEquals(bound.version,plan.dependencies.boundMemoryVersion)
+        assertTrue(core.proactiveQueryCurrent(o,"test",plan.dependencies))
+        val vault=ModelVault(context,"schedule-no-embedding-${System.nanoTime()}")
+        try{
+            val scores=MemoryVectorIndex(repo,ModelAccess(vault)).scores("a",plan.query,canEmbed={error("canEmbed must not run without an embedding model")})
+            assertTrue("未配向量模型时应直接走关键词回退",scores.isEmpty())
+        }finally{vault.list().forEach{vault.delete(it.id)}}
+        repo.tx{db->repo.saveMemory(db,bound.copy(text=edited,version=bound.version+1))}
+        val updated=requireNotNull(repo.read{db->repo.memory(db,"a",bound.id)})
+        assertTrue(updated.valid);assertEquals(bound.version+1,updated.version);assertEquals(edited,updated.text)
+        assertTrue(repo.read{db->repo.usableMemories(db,"a").any{it.id==bound.id}})
+        assertEquals("running",repo.read{db->db.rawQuery("SELECT state FROM companion_opportunities WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getString(0)}})
+        assertFalse("未触发 canEmbed 时也必须发现绑定记忆版本已变化",core.proactiveQueryCurrent(o,"test",plan.dependencies))
+        val fresh=core.proactiveQueryPlan(o,emptyList())
+        assertTrue(fresh.query.contains(edited))
+        assertTrue(core.proactiveQueryCurrent(o,"test",fresh.dependencies))
+    }
+
 }

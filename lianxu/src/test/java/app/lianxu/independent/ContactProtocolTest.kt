@@ -49,19 +49,97 @@ class ContactProtocolTest {
     }
     @Test fun inlineTextAndTrailingDialogueSurviveEveryChunkBoundary(){
         val long="还有件事".repeat(40)
-        for((wire,body) in listOf(
-            "[lx-followup:30]" to "[lx-followup:30]",
-            "早点睡 [[lx-followup:30]]" to "早点睡 [[lx-followup:30]]",
-            "之前\n[[lx-followup:0]] 还有一件事" to "之前\n 还有一件事",
-            "[[lx-followup:30]]"+" ".repeat(50)+long to " ".repeat(50)+long,
-            "[[lx-followup:30" to "", "[[lx-followup:30]]" to ""
+        for((wire,body,minutes) in listOf(
+            Triple("[lx-followup:30]","[lx-followup:30]",0),
+            Triple("早点睡 [[lx-followup:30]]","早点睡",30),
+            Triple("之前\n[[lx-followup:0]] 还有一件事","之前\n 还有一件事",0),
+            Triple("[[lx-followup:30]]"+" ".repeat(50)+long," ".repeat(50)+long,0),
+            Triple("[[lx-followup:30","",0),Triple("[[lx-followup:30]]","",0)
         )){
             for(i in 0..wire.length){
                 val tail=FollowupTail()
                 assertEquals(body,tail.append(wire.take(i))+tail.append(wire.drop(i))+tail.finish())
             }
-            assertEquals(body to 0,FollowupTail.parse(wire))
+            assertEquals(body to minutes,FollowupTail.parse(wire))
         }
+    }
+    @Test fun inlineTrailingTagConsumesAdjacentWhitespaceAtEverySplitAndChunkSize(){
+        val cases=listOf(
+            Triple("晚安[[lx-followup:30]]","晚安",30),
+            Triple("晚安 [[lx-followup:30]]","晚安",30),
+            Triple("晚安\t[[lx-followup:5]]  ","晚安",5),
+            Triple("晚安[[lx-followup:0]]","晚安",0),
+            Triple("晚安[[lx-followup:4]]","晚安",0),
+            Triple("晚安[[lx-followup:181]]","晚安",0),
+            Triple("晚安[[lx-followup:180]]","晚安",180),
+            Triple("晚安[[lx-followup:30]]\r\n \t","晚安",30)
+        )
+        for((wire,body,tagMinutes) in cases){
+            assertEquals(body to tagMinutes,FollowupTail.parse(wire))
+            for(i in 0..wire.length){
+                val tail=FollowupTail()
+                val first=tail.append(wire.take(i))
+                assertEquals(body,first+tail.append(wire.drop(i))+tail.finish())
+                assertEquals(tagMinutes,tail.minutes)
+            }
+            val chars=FollowupTail()
+            assertEquals(body,wire.map{chars.append(it.toString())}.joinToString("")+chars.finish())
+            assertEquals(tagMinutes,chars.minutes)
+        }
+        assertEquals("" to null,FollowupTail.read("   [[lx-followup:30]]"))
+        assertEquals("" to 0,FollowupTail.parse("   [[lx-followup:30]]"))
+    }
+    @Test fun inlineMalformedNonDigitAndFencedTagsRemainLiteral(){
+        for(wire in listOf(
+            "晚安[[lx-followup:x]]","晚安[[lx-followup:]]","晚安[[lx-followup:1234]]",
+            "晚安[[lx-followup:30]","晚安[[lx-followup:30]x","晚安[[lx-followup=30]]",
+            "晚安[[lx-followup:30]]+后面","\u0060\u0060\u0060\n晚安[[lx-followup:30]]\n\u0060\u0060\u0060",
+            "~~~txt\n晚安[[lx-followup:30]]\n~~~"
+        )){
+            assertEquals(wire to 0,FollowupTail.parse(wire))
+            assertEquals(wire to null,FollowupTail.read(wire))
+            for(i in 0..wire.length){
+                val tail=FollowupTail()
+                assertEquals(wire,tail.append(wire.take(i))+tail.append(wire.drop(i))+tail.finish())
+            }
+        }
+    }
+    @Test fun inlineTagFollowedByAnotherLineReplaysOriginalIncludingCrlf(){
+        for(sep in listOf("\n","\r\n")){
+            val wire="晚安[[lx-followup:30]]"+sep+"还有一句"
+            assertEquals(wire to 0,FollowupTail.parse(wire))
+            assertEquals(wire to null,FollowupTail.read(wire))
+            for(i in 0..wire.length){
+                val tail=FollowupTail()
+                assertEquals(wire,tail.append(wire.take(i))+tail.append(wire.drop(i))+tail.finish())
+                assertEquals(0,tail.minutes)
+            }
+            val blank="晚安[[lx-followup:30]]"+sep+sep+"还有一句"
+            assertEquals(blank to 0,FollowupTail.parse(blank))
+            for(i in 0..blank.length){
+                val tail=FollowupTail()
+                assertEquals(blank,tail.append(blank.take(i))+tail.append(blank.drop(i))+tail.finish())
+            }
+        }
+    }
+    @Test fun duplicateInlineTagReplaysEarlierLiteralAndConsumesFinalTrailingTag(){
+        assertEquals("晚安[[lx-followup:30]]" to 45,FollowupTail.parse("晚安[[lx-followup:30]][[lx-followup:45]]"))
+        assertEquals("晚安[[lx-followup:30]] " to 45,FollowupTail.parse("晚安[[lx-followup:30]] [[lx-followup:45]]"))
+        val wire="晚安[[lx-followup:30]][[lx-followup:45]]"
+        for(i in 35..wire.length){
+            val tail=FollowupTail()
+            assertEquals("晚安[[lx-followup:30]]",tail.append(wire.take(i))+tail.append(wire.drop(i))+tail.finish())
+            assertEquals(45,tail.minutes)
+        }
+    }
+    @Test fun inlineTrailingTagBeforeControlLineStaysLiteralAndKeepsFinalZeroMinutes(){
+        val wire="晚安[[lx-followup:30]]\n[[lx-followup:0]]"
+        assertEquals("晚安[[lx-followup:30]]" to 0,FollowupTail.parse(wire))
+        val crlf="晚安[[lx-followup:30]]\r\n[[lx-followup:0]]"
+        assertEquals("晚安[[lx-followup:30]]" to 0,FollowupTail.parse(crlf))
+        val tail=FollowupTail()
+        assertEquals("晚安[[lx-followup:30]]",tail.append(wire)+tail.finish())
+        assertEquals(0,tail.minutes)
     }
     @Test fun toolSchemaIsIdenticalAcrossZonesAndOffersOnlyAppointmentActions(){
         val original=TimeZone.getDefault()

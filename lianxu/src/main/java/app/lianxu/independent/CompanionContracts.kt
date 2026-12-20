@@ -34,7 +34,8 @@ internal fun ExperienceProposal.controlReply():String? = when(control){
  * considered = actually weighed, used = actually shaped this decision/text (subset of considered).
  * judgmentKind is required when any learning is used; candidates can never be evidence_based. */
 internal data class OpportunityDecision(val action:String,val reason:String,val text:String="",val nextAt:Long?=null,
-    val consideredLearningIds:List<String> = emptyList(),val usedLearningIds:List<String> = emptyList(),val judgmentKind:String="")
+    val consideredLearningIds:List<String> = emptyList(),val usedLearningIds:List<String> = emptyList(),val judgmentKind:String="",
+    @Transient val displayReasoning:String="")
 internal object CompanionContracts {
     private fun JsonObject.text(key:String):String {
         val value=get(key)?:return ""

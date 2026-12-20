@@ -38,6 +38,34 @@ class OrderedChatReplyTest {
         assertEquals(visible,parts)
         assertEquals(visible,OrderedChatReply.decode(OrderedChatReply.body(parts),OrderedChatReply.encode(parts)))
     }
+    @Test fun inlineTrailingFollowupTagsAreStrippedPerSegmentAndToolParameterWins(){
+        val incoming=listOf(voice("去洗澡吧[[lx-followup:60]]"),text("下一句 [[lx-followup:5]]"))
+        val visible=listOf(voice("去洗澡吧"),text("下一句"))
+        val parsed=requireNotNull(OrderedChatReply.parse(arguments(incoming)))
+        assertEquals(visible,parsed.parts)
+        assertEquals(5,parsed.followMinutes)
+        val overridden=arguments(listOf(voice("去洗澡吧[[lx-followup:60]]"))).dropLast(1)+""","followup_minutes":0}"""
+        assertEquals(0,requireNotNull(OrderedChatReply.parse(overridden)).followMinutes)
+    }
+
+    @Test fun voiceGuidanceDescriptionsArePositiveAndIndependent(){
+        assertEquals("type=voice 且填写了 tone 时一并填写 1.0–3.0 的一位小数，控制声音对 tone 的贴合强度；数值越高，越紧贴 tone 演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。",VOICE_GUIDANCE_BOTH_DESCRIPTION)
+        assertEquals("type=voice 时一并填写 1.0–3.0 的一位小数，控制声音对导演词的贴合强度；数值越高，越紧贴导演词演绎。参考：1.0 平稳讲述，2.0 明显情绪起伏，2.5–3.0 强烈戏感。",VOICE_GUIDANCE_CUSTOM_DESCRIPTION)
+        assertFalse(VOICE_GUIDANCE_BOTH_DESCRIPTION==VOICE_GUIDANCE_CUSTOM_DESCRIPTION)
+        for(text in listOf(VOICE_GUIDANCE_BOTH_DESCRIPTION,VOICE_GUIDANCE_CUSTOM_DESCRIPTION)){
+            assertTrue("tone" in text||"导演词" in text);assertTrue("1.0 平稳讲述" in text&&"2.0 明显情绪起伏" in text&&"2.5–3.0 强烈戏感" in text)
+            assertFalse("可选" in text);assertFalse("不填" in text||"不能" in text||"请勿" in text)
+        }
+    }
+
+    @Test fun voiceToolDescriptionGuidesNaturalPunctuationPositively() {
+        val description=JSONObject(com.google.gson.Gson().toJson(OrderedChatReply.definition))
+            .getJSONObject("function").getString("description")
+        val exact="语音段只写角色能直接说出口的原话，贴合角色口吻，自然口语化，按语气用句号、问号、叹号或省略号停顿收尾；文字段按平时聊天习惯写。"
+        assertTrue("语音工具说明应精确包含定稿正向引导", exact in description)
+        assertFalse("旧的负面表述应已移除", "别念书面语、括弧动作或标点" in description)
+    }
+
     @Test fun followupMinutesToolParameterOverridesSegmentTailFallsBackAndRejectsUnknownKeys() {
         val tagged=listOf(voice("去洗澡吧\n[[lx-followup:60]]"))
         val plain=listOf(voice("去洗澡吧"))
@@ -152,6 +180,89 @@ class OrderedChatReplyTest {
         val folded=requireNotNull(OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"甲\n乙"}]}""")).parts
         assertEquals(listOf(voice("甲 乙")),folded)
         assertEquals(folded,OrderedChatReply.decode(OrderedChatReply.body(folded),OrderedChatReply.encode(folded)))
+    }
+
+    @Test fun directorSchemaFollowsTierAndManualSliderValueNeverChangesDefinition(){
+        val gson=com.google.gson.Gson()
+        fun fn(def:Map<String,Any>)=JSONObject(gson.toJson(def)).getJSONObject("function")
+        fun segmentProps(def:Map<String,Any>):JSONObject=fn(def).getJSONObject("parameters").getJSONObject("properties")
+            .getJSONObject("segments").getJSONObject("items").getJSONObject("properties")
+        fun required(def:Map<String,Any>):List<String>{
+            val arr=fn(def).getJSONObject("parameters").getJSONObject("properties")
+                .getJSONObject("segments").getJSONObject("items").getJSONArray("required")
+            return (0 until arr.length()).map{arr.getString(it)}
+        }
+        val original=OrderedChatReply.definition
+        val originalDesc=fn(original).getString("description")
+        val disabled=segmentProps(original)
+        assertEquals(setOf("type","text"),disabled.keys().asSequence().toSet())
+        assertEquals(listOf("type","text"),required(original))
+
+        val bothAuto=OrderedChatReply.definition(VoiceDirectorConfig(true,"",null))
+        val autoProps=segmentProps(bothAuto)
+        assertEquals(setOf("type","text","tone","guidance"),autoProps.keys().asSequence().toSet())
+        assertEquals(listOf("type","text"),required(bothAuto))
+        assertEquals("string",autoProps.getJSONObject("tone").getString("type"))
+        assertEquals(VOICE_TONE_DESCRIPTION,autoProps.getJSONObject("tone").getString("description"))
+        assertEquals("number",autoProps.getJSONObject("guidance").getString("type"))
+        assertEquals(VOICE_GUIDANCE_BOTH_DESCRIPTION,autoProps.getJSONObject("guidance").getString("description"))
+        assertEquals(originalDesc,fn(bothAuto).getString("description"))
+
+        val customToneOnly=OrderedChatReply.definition(VoiceDirectorConfig(true,"温柔一些",null))
+        assertEquals(setOf("type","text","guidance"),segmentProps(customToneOnly).keys().asSequence().toSet())
+        assertEquals(VOICE_GUIDANCE_CUSTOM_DESCRIPTION,segmentProps(customToneOnly).getJSONObject("guidance").getString("description"))
+        assertEquals(originalDesc,fn(customToneOnly).getString("description"))
+
+        val manualA=OrderedChatReply.definition(VoiceDirectorConfig(true,"",2.0f))
+        val manualB=OrderedChatReply.definition(VoiceDirectorConfig(true,"",2.9f))
+        assertEquals(setOf("type","text","tone"),segmentProps(manualA).keys().asSequence().toSet())
+        assertEquals("manual slider value must not change schema",gson.toJson(manualA),gson.toJson(manualB))
+
+        val bothFixed=OrderedChatReply.definition(VoiceDirectorConfig(true,"温柔",2.4f))
+        assertEquals(gson.toJson(original),gson.toJson(bothFixed))
+
+        val stickerOriginal=SendSticker.definition(true)
+        assertEquals(setOf("type","text","id"),segmentProps(stickerOriginal).keys().asSequence().toSet())
+        val stickerAuto=SendSticker.definition(true,VoiceDirectorConfig(true,"",null))
+        assertEquals(setOf("type","text","id","tone","guidance"),segmentProps(stickerAuto).keys().asSequence().toSet())
+        assertEquals(fn(original).getString("description").let{it.isNotBlank()},true)
+        assertEquals(fn(stickerOriginal).getString("description"),fn(stickerAuto).getString("description"))
+        val stickerNoVoice=SendSticker.definition(false,VoiceDirectorConfig(true,"",null))
+        assertEquals(setOf("type","text","id"),segmentProps(stickerNoVoice).keys().asSequence().toSet())
+    }
+
+    @Test fun directorModifiersParseFragileAndNeverEnterLayoutOrAudioKey(){
+        val raw="""{"segments":[
+            {"type":"text","text":"文字","tone":"误填在文字上","guidance":2.5},
+            {"type":"voice","text":"第一句","tone":"  轻一点\n再慢些  ","guidance":2.25},
+            {"type":"voice","text":"第二句","tone":42,"guidance":"2.0"}
+        ]}"""
+        val parsed=requireNotNull(OrderedChatReply.parse(raw))
+        assertNull(parsed.parts[0].voiceTone);assertNull(parsed.parts[0].voiceGuidance)
+        assertEquals("轻一点 再慢些",parsed.parts[1].voiceTone)
+        assertEquals(2.3,parsed.parts[1].voiceGuidance!!,0.0001)
+        assertNull(parsed.parts[2].voiceTone);assertNull(parsed.parts[2].voiceGuidance)
+
+        val longTone="声".repeat(305)
+        val long=requireNotNull(OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"长句","tone":"$longTone","guidance":9}]}""")).parts.single()
+        assertEquals(300,long.voiceTone!!.codePointCount(0,long.voiceTone!!.length))
+        assertEquals(3.0,long.voiceGuidance!!,0.0001)
+
+        val control=requireNotNull(OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"保留语音","tone":"\t带控制符","guidance":null}]}""")).parts.single()
+        assertEquals("保留语音",control.text);assertNull(control.voiceTone);assertNull(control.voiceGuidance)
+
+        val badToneJson=JSONObject().put("segments",JSONArray().put(JSONObject().put("type","voice").put("text","保留").put("tone","\uD800"))).toString()
+        val badTone=requireNotNull(OrderedChatReply.parse(badToneJson)).parts.single()
+        assertEquals("保留",badTone.text);assertNull(badTone.voiceTone)
+
+        // None of the transient modifiers enter layout, backup-facing encoded JSON or audio keys.
+        val body=OrderedChatReply.body(parsed.parts)
+        val layout=OrderedChatReply.encode(parsed.parts)
+        assertFalse(layout.contains("voiceTone"));assertFalse(layout.contains("voiceGuidance"));assertFalse(layout.contains("轻一点"))
+        assertEquals(parsed.parts.map{it.copy(voiceTone=null,voiceGuidance=null)},OrderedChatReply.decode(body,layout))
+        val turn=ChatTurn("t","r",1,2,TurnState.COMPLETED,1,"m",null)
+        assertEquals(OrderedChatReply.audioKey(turn,body,1,ReplyPart("第一句",true)),OrderedChatReply.audioKey(turn,body,1,parsed.parts[1]))
+        assertNull(OrderedChatReply.parse("""{"segments":[{"type":"voice","text":"未知键","extra":1}]}"""))
     }
 
     @Test fun spokenFoldStillRejectsOtherControlsBlankAndOverLongText() {

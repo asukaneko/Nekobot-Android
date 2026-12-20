@@ -456,6 +456,30 @@ class AnthropicWireTest {
         assertTrue(events.filterIsInstance<TextStreamEvent.Content>().none { it.text.contains(key) })
     }
 
+    @Test fun directorFieldsStayOptionalInAnthropicInputSchema(){
+        val director=VoiceDirectorConfig(true,"",null)
+        val request=plain.copy(tools=listOf(OrderedChatReply.definition(director),SendSticker.definition(true,director)))
+        val body=AnthropicWire.body(anthropic,request,false)
+        val tools=body.getJSONArray("tools")
+        assertEquals(2,tools.length())
+        for(i in 0 until tools.length()){
+            val tool=tools.getJSONObject(i)
+            val schema=tool.getJSONObject("input_schema")
+            val items=schema.getJSONObject("properties").getJSONObject("segments").getJSONObject("items")
+            val props=items.getJSONObject("properties")
+            assertTrue(props.has("tone"));assertTrue(props.has("guidance"))
+            assertEquals("string",props.getJSONObject("tone").getString("type"))
+            assertEquals("number",props.getJSONObject("guidance").getString("type"))
+            val req=items.getJSONArray("required")
+            assertFalse((0 until req.length()).any{req.getString(it)=="tone"||req.getString(it)=="guidance"})
+        }
+        // Disabled director keeps the original schema without tone/guidance.
+        val plainBody=AnthropicWire.body(anthropic,plain.copy(tools=listOf(OrderedChatReply.definition)),false)
+        val originalProps=plainBody.getJSONArray("tools").getJSONObject(0).getJSONObject("input_schema")
+            .getJSONObject("properties").getJSONObject("segments").getJSONObject("items").getJSONObject("properties")
+        assertFalse(originalProps.has("tone"));assertFalse(originalProps.has("guidance"))
+    }
+
     @Test fun multiStepToolTurnAnchorsTurnContextAndPreservesExactSignedBlocks() {
         val timeNote = WireMessage("system", "[当前时间] 2026年12月11日 星期五 11:00", turnContext = true)
         val step0 = TextChatRequest(listOf(

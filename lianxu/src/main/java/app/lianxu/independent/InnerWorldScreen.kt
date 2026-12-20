@@ -55,10 +55,10 @@ internal class MemoryNavigation(
     val budget = mutableStateOf<CoreBudgetState?>(null)
 }
 
-@Composable private fun rememberMemoryNavigation(openMaintenance: Boolean): MemoryNavigation {
+@Composable private fun rememberMemoryNavigation(openMaintenance: Boolean, initialMode: String? = null): MemoryNavigation {
     val direct = rememberSaveable { openMaintenance }
     val detail = rememberSaveable { mutableStateOf<String?>(null) }
-    val mode = rememberSaveable { mutableStateOf(if (direct) "manage" else "browse") }
+    val mode = rememberSaveable { mutableStateOf(initialMode ?: if (direct) "manage" else "browse") }
     return remember { MemoryNavigation(detail, mode, direct) }
 }
 
@@ -88,7 +88,8 @@ internal class MemoryNavigation(
         }
     }
     val learning = rememberLearningNavigation()
-    val memory = rememberMemoryNavigation(vm.maintenanceTarget == friend.id)
+    val requestedMemoryMode = remember { vm.takeMemoryEntryMode() }
+    val memory = rememberMemoryNavigation(vm.maintenanceTarget == friend.id, requestedMemoryMode)
     val detail = when (tabs.selected) {
         1 -> learning.detailId.value != null
         2 -> memory.inDetail
@@ -126,7 +127,7 @@ internal class MemoryNavigation(
             when (page) {
                 0 -> key(friend.id){RelationshipScreen(vm,weather?.sky,animateWeather=canShow)}
                 1 -> LearningRecordsScreen(vm, learning)
-                2 -> MemoryExperience(vm, friend, memory)
+                2 -> MemoryExperience(vm, friend, memory, active = tabs.selected == 2)
             }
         }
     }

@@ -63,7 +63,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
@@ -159,6 +161,13 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val preview:ChatReplyPreviewMeta?=previewState.value
     val previewTurn=preview?.turnId
     val previewAttempt=preview?.attempt
+    var topSlotClearance by remember(friend.id){mutableStateOf(0.dp)}
+    val pendingTopTurn=openTurn?.takeIf{it.state==TurnState.PENDING&&it.friendId==friend.id}
+    val pendingTopTools=remember(pendingTopTurn?.id,pendingTopTurn?.attempt,pendingTopTurn?.toolActivities,previewTurn,previewAttempt,preview?.tools){
+        val t=pendingTopTurn?:return@remember emptyList()
+        val live=if(preview?.turnId==t.id&&preview.attempt==t.attempt)preview.tools else emptyList()
+        topSlotToolActivities(t.toolActivities+live)
+    }
     val pendingBody=remember(turns,previewTurn,previewAttempt){turns.firstOrNull{it.id==previewTurn&&it.attempt==previewAttempt&&it.state==TurnState.PENDING}?.assistantMessageId}
     val deletedIds=remember(vm.messages,friend.id){vm.messages.filter{it.friendId==friend.id&&it.deleted}.mapTo(hashSetOf()){it.id}}
     val messages=remember(vm.messages,friend.id,pendingBody){vm.messages.filter{it.friendId==friend.id&&it.id!=pendingBody&&!it.deleted}}
@@ -309,6 +318,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
         restore={saved->vm.chatDrafts.getOrPut(friend.id){ChatDraftState(saved[0] as String,saved[1] as Long).apply { quote.value=ChatReplyQuote.decode(saved.getOrNull(2) as? String) }}}
     )){vm.chatDrafts.getOrPut(friend.id){ChatDraftState()}}
     var draft by draftState.text
+    var draftSelection by draftState.selection
+    var draftComposition by draftState.composition
     var draftVersion by draftState.version
     var submittedVersion by draftState.submittedVersion
     var persistedVersion by draftState.persistedVersion
@@ -515,6 +526,14 @@ private suspend fun LazyListState.showEndOf(index:Int){
     androidx.activity.compose.BackHandler(selecting){if(!deleting)selection=null}
     var stickerRows by remember(vm.processing.store,friend.id,vm.page=="chat"){ mutableStateOf<List<StickerEntry>?>(null) }
     var dismissedSuggestionQuery by remember(friend.id){ mutableStateOf<String?>(null) }
+    fun currentField()=chatFieldValue(draft,draftSelection,draftComposition)
+    fun clearField(){draft="";draftSelection=TextRange(0);draftComposition=null}
+    fun updateField(next:TextFieldValue){
+        val normalized=normalizeChatField(next)
+        val changed=normalized.text!=draft
+        draft=normalized.text;draftSelection=normalized.selection;draftComposition=normalized.composition
+        if(changed){draftVersion++;dismissedSuggestionQuery=null;vm.composerChanged(friend.id,tray||normalized.text.isNotBlank())}
+    }
     val summaryRoles by vm.processing.store.memorySummary.roles.collectAsState()
     val catchUps by vm.memory.catchUpRoles.collectAsState()
     val catchingUp = catchUps[friend.id] == true
@@ -556,7 +575,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
     val batches=standaloneBatches[memoryBatch]
     if(selected!=null || memoryBatch!=null){
         val details=rememberReplyReceipt(byAssistant[selected]?.toolActivities.orEmpty(),researchMessages[selected],batches ?: attached[selected].orEmpty())
-        if(details.hasDetails) ReplyReceiptSheet(details,recallReader,memoryReader,batchReader){receiptMessage=null;memoryBatch=null}
+        if(details.hasDetails) ReplyReceiptSheet(details,recallReader,memoryReader,batchReader,ownerId=selected){receiptMessage=null;memoryBatch=null}
         else LaunchedEffect(selected,batches){receiptMessage=null;memoryBatch=null}
     }
     // 本页会话里新落库的查资料回复逐条冒出来；页面打开时已有的历史回复直接完整显示。
@@ -588,7 +607,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
         submittedVersion=version
         if(vm.sendImage(sent,sentImage,sentQuote,sentOriginal){
             persistedVersion=maxOf(persistedVersion,version)
-            if(draftVersion==version)draft=""
+            if(draftVersion==version)clearField()
             // 仅安全关闭本次入队的图片句柄；不覆盖期间用户新选的图片/新勾选/新引用。
             sentImage?.close()
         }){
@@ -662,12 +681,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
             val pos=it.localToWindow(Offset.Zero)
             if(!viewport.isEmpty && Rect(pos,it.size.toSize()).overlaps(viewport))visibleReceipt=true
         }
-        val capsuleTextHeight=with(androidx.compose.ui.platform.LocalDensity.current){MaterialTheme.typography.labelMedium.lineHeight.toDp()}
-        val capsuleClearance=16.dp+maxOf(28.dp,capsuleTextHeight+8.dp)
-        // The research capsule clips the top of the list, so a bubble hidden under it must not count
-        // as seen. Shift the read-receipt viewport by exactly the same clearance.
-        val readViewport=remember(viewport,research,capsuleClearance,density){
-            if(research==null)viewport else viewport.copy(top=viewport.top+with(density){capsuleClearance.toPx()})
+        val capsuleClearance=topSlotClearance
+        // 顶部单槽的实际占位同时裁切历史、留白列表并移动阅读回执视口（淡出期间保持，完全退场才归零）。
+        val readViewport=remember(viewport,capsuleClearance,density){
+            if(capsuleClearance<=0.dp)viewport else viewport.copy(top=viewport.top+with(density){capsuleClearance.toPx()})
         }
 
         ChatSummaryBanner(guard, { vm.retryMemory(friend.id) }, { vm.openMaintenance(friend.id) }, { vm.openMemoryModel(friend.id) })
@@ -686,7 +703,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                     if(followPanelResize==true || (!list.isScrollInProgress&&!awayFromBottom)) list.showEndOf(timeline.lastIndex)
                 }
             }
-            LaunchedEffect(preview?.textLength,preview?.phase,preview?.tools){
+            LaunchedEffect(capsuleClearance){
                 if(preview!=null&&jump==null&&vm.notificationTarget==null&&timeline.isNotEmpty()&&
                     (followPanelResize==true || (!list.isScrollInProgress&&!awayFromBottom))){
                     withFrameNanos{};list.showEndOf(timeline.lastIndex)
@@ -711,8 +728,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
                 }
             }
             LazyColumn(Modifier.fillMaxSize().chatFrostBlur(toolsOpen).drawWithContent {
-                if(research==null) drawContent() else clipRect(top=capsuleClearance.toPx()) { this@drawWithContent.drawContent() }
-            }.then(if(selectedImage==null)Modifier else Modifier.pointerInput(friend.id){detectTapGestures(onTap={focusManager.clearFocus();keyboardController?.hide()})}).testTag("chat-history"),state=list,contentPadding=PaddingValues(start=UiSpace.page,end=UiSpace.page,top=if(research!=null)capsuleClearance else 20.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                if(capsuleClearance<=0.dp) drawContent() else clipRect(top=capsuleClearance.toPx()) { this@drawWithContent.drawContent() }
+            }.then(if(selectedImage==null)Modifier else Modifier.pointerInput(friend.id){detectTapGestures(onTap={focusManager.clearFocus();keyboardController?.hide()})}).testTag("chat-history"),state=list,contentPadding=PaddingValues(start=UiSpace.page,end=UiSpace.page,top=if(capsuleClearance>0.dp)capsuleClearance else 20.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 items(timeline,key={it.key}){row->when(row){
                     is ChatRow.Date->{
                         val label=if(row.created==0L){val date=LocalDate.ofEpochDay(row.day);if(date==LocalDate.now())"今天" else date.format(DateTimeFormatter.ofPattern("M月d日"))}else formatChatTimeDivider(row.created)
@@ -766,10 +783,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                                 Spacer(Modifier.width(70.dp))
                                                 Column(Modifier.weight(1f,fill=false).widthIn(max=width),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                                     CompositionLocalProvider(LocalChatCapsuleOwner provides voiceTurn?.id.orEmpty()){
-                                                        ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                                         if(interleaved)ChatThinkingStream("message-${single.id}",reasoning,false,
                                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader)
                                                         else ChatReasoningPanel("message-${single.id}",reasoning,false,Modifier.widthIn(max=width))
+                                                        ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
+                                                        if(interleaved)ChatToolActivities(placed.filter{it.before.isNotBlank()},Modifier.widthIn(max=width),capsules=false,loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                                     }
                                                 }
                                             }
@@ -878,10 +896,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                             Row(Modifier.fillMaxWidth().padding(start=40.dp),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
                                                 Column(Modifier.widthIn(max=width),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                                     CompositionLocalProvider(LocalChatCapsuleOwner provides turn?.id.orEmpty()){
-                                                        ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                                         if(interleaved)ChatThinkingStream("message-${message.id}",reasoning,false,
                                                             placed.sortedBy{it.reasoningAt}.map{ChatThinkingBreak(it.reasoningAt,it.id)},activities,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader)
                                                         else ChatReasoningPanel("message-${message.id}",reasoning,false,Modifier.widthIn(max=width))
+                                                        ChatToolActivities(visibleOutside,Modifier.widthIn(max=width),loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
+                                                        if(interleaved)ChatToolActivities(placed.filter{it.before.isNotBlank()},Modifier.widthIn(max=width),capsules=false,loadMemory=memoryReader,loadRecall=recallReader,completedReply=true)
                                                     }
                                                 }
                                             }
@@ -1087,7 +1106,10 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                 Avatar(friend,32);Spacer(Modifier.width(8.dp))
                                 Column(Modifier.widthIn(max=width),verticalArrangement=Arrangement.spacedBy(8.dp)){if(turn.assistantMessageId==null){
                                     ChatReasoningPanel("${turn.id}-${turn.attempt}",turn.partialReasoning,false)
-                                    ChatToolActivities(turn.toolActivities,loadRecall=recallReader)
+                                    val hosted=if(turn.state==TurnState.PENDING)topSlotToolActivities(turn.toolActivities)else emptyList()
+                                    val hostedIds=hosted.mapTo(hashSetOf()){it.id}
+                                    ChatToolActivities(turn.toolActivities.filter{it.id !in hostedIds},loadRecall=recallReader)
+                                    ChatToolActivities(hosted.filter{it.before.isNotBlank()},capsules=false,loadRecall=recallReader)
                                 }
                                 ChatTurnControls(vm,turn,sticker,guard.sendBlocked)}
                             }
@@ -1133,7 +1155,11 @@ private suspend fun LazyListState.showEndOf(index:Int){
                         list.showEndOf(target)
                     }
                 })
-            ResearchOverlayHost(research,friend.id,liveRows,vm,Modifier.align(Alignment.TopCenter))
+            ResearchOverlayHost(research,friend.id,liveRows,vm,Modifier.align(Alignment.TopCenter),
+                toolActivities=pendingTopTools,
+                toolKey=pendingTopTurn?.let{"${it.id}:${it.attempt}"},
+                toolTurnId=pendingTopTurn?.id,
+                onClearance={topSlotClearance=it})
             notice?.let { (_, label) ->
                 val shape = RoundedCornerShape(50)
                 val surface = if (Paper.luminance() < .5f) colors.surfaceContainerHigh else Paper
@@ -1158,7 +1184,7 @@ private suspend fun LazyListState.showEndOf(index:Int){
                                 onPersisted={
                                     persistedVersion=maxOf(persistedVersion,version)
                                     if(draftVersion==version && draft==sentText){
-                                        draft=""
+                                        clearField()
                                         dismissedSuggestionQuery=null
                                         vm.composerChanged(friend.id,false)
                                         blankSticker=null
@@ -1204,8 +1230,8 @@ private suspend fun LazyListState.showEndOf(index:Int){
         if(imageError.isNotBlank())Text(imageError,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
         vm.foregroundChatRequest?.let { request -> key(request) { ChatNotificationHint(vm) } }
         ChatComposerBar(
-            draft=draft,
-            onDraftChange={value->draft=value;draftVersion++;dismissedSuggestionQuery=null;vm.composerChanged(friend.id,tray || value.isNotBlank())},
+            draft=currentField(),
+            onDraftChange={value->updateField(value)},
             attachment=selectedImage!=null,
             tray=tray,
             onToggleTray={
@@ -1238,11 +1264,17 @@ private suspend fun LazyListState.showEndOf(index:Int){
             onSend={send()},
             onStop={vm.stopReply(friend.id)},
         )
-        if(tray)StickerPanel(vm,friend.id,stickerRows.orEmpty(),panelHeight){entry->
+        if(tray)ChatExpressionTray(
+            vm=vm,role=friend.id,items=stickerRows.orEmpty(),height=panelHeight,
+            draftEmpty=draft.isEmpty(),
+            onInsertEmoji={emoji->updateField(insertChatEmoji(currentField(),emoji))},
+            onBackspace={updateField(backspaceChatCluster(currentField()))}
+        ){entry->
             if(!guard.sendBlocked && vm.chatInputAvailable){
-                val sentQuote=draftState.quote.value
+                val preserveDraft=draft.isNotBlank() || selectedImage!=null
+                val sentQuote=if(preserveDraft)null else draftState.quote.value
                 if(vm.sendSticker(StickerSnapshot(entry.hash,entry.label,entry.origin),quote=sentQuote)){
-                    draftState.quote.value=null
+                    if(!preserveDraft)draftState.quote.value=null
                     speech.stop()
                     voicePlayback.cancelChain()
                     setTray(false)

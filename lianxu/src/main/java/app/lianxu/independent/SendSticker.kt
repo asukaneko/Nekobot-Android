@@ -5,14 +5,17 @@ import org.json.JSONObject
 
 internal object SendSticker {
     const val NAME="send_sticker"
-    val definition = schema(false)
-    private val withVoice = schema(true)
-    fun definition(voice: Boolean) = if (voice) withVoice else definition
-    private fun schema(voice: Boolean): Map<String, Any> {
+    val definition = schema(false, VoiceDirectorConfig())
+    private val withVoice = schema(true, VoiceDirectorConfig())
+    fun definition(voice: Boolean, director: VoiceDirectorConfig = VoiceDirectorConfig()) = if (voice) schema(true, director) else definition
+    private fun schema(voice: Boolean, director: VoiceDirectorConfig): Map<String, Any> {
         val string=mapOf("type" to "string")
+        val segmentProperties=linkedMapOf<String,Any>(
+            "type" to mapOf("type" to "string","enum" to if (voice) listOf("text","sticker","voice") else listOf("text","sticker")),
+            "text" to string,"id" to string)
+        if(voice) segmentProperties.putAll(voiceDirectorSchemaProperties(director))
         val segment=mapOf("type" to "object","additionalProperties" to false,"required" to listOf("type"),
-            "properties" to mapOf("type" to mapOf("type" to "string","enum" to if (voice) listOf("text","sticker","voice") else listOf("text","sticker")),
-                "text" to string,"id" to string))
+            "properties" to segmentProperties)
         return mapOf("type" to "function","function" to mapOf("name" to NAME,
             "description" to ("用一枚目录里的表情配合本轮回复。图文一起发时，按发送顺序把每条独立文字气泡分别放进一个 type=text（或用空行隔开）并同表情（type=sticker，填目录 id）一并放入 segments，一次即可直接发出；仅当本轮只想单发一枚表情时，设置 sticker_only=true 且 segments 只填表情。"+
                 (if (voice) "这组里含表情时，整组的文字、表情和语音全部放在这一次调用里，语音填 type=voice 和口语原话 text。" else "")+
@@ -115,6 +118,17 @@ internal object SendSticker {
     }
     private fun JsonObject.stringField(name: String): String =
         get(name).asJsonPrimitive.let { require(it.isString); it.asString }
+    private fun JsonObject.rawField(name: String): Any? {
+        val value = get(name) ?: return null
+        if (value.isJsonNull || !value.isJsonPrimitive) return null
+        val primitive = value.asJsonPrimitive
+        return when {
+            primitive.isString -> primitive.asString
+            primitive.isNumber -> primitive.asNumber
+            primitive.isBoolean -> primitive.asBoolean
+            else -> null
+        }
+    }
 
     /** schema 给两种段都列了 text 和 id；当前 type 用不到的键只容许省略、JSON null 或空串。 */
     private fun JsonObject.unusedKeyOk(name: String): Boolean {
@@ -143,7 +157,7 @@ internal object SendSticker {
         val parts=arr.map { segment ->
             val item=segment.asJsonObject
             val type=item.stringField("type")
-            require(item.keySet().all { it=="type" || it=="text" || it=="id" })
+            require(item.keySet().all { it=="type" || it=="text" || it=="id" || it=="tone" || it=="guidance" })
             require(item.unusedKeyOk(if (type == "sticker") "text" else "id"))
             when(type) {
                 "text", "voice" -> {
@@ -155,7 +169,11 @@ internal object SendSticker {
                     require(text.isNotBlank() && Charsets.UTF_8.newEncoder().canEncode(text) &&
                         text.none { it.isISOControl() && (spoken || it!='\n' && it!='\t') })
                     if (spoken) require(allowVoice && text.codePointCount(0, text.length) <= 300)
-                    ReplyPart(text,spoken)
+                    ReplyPart(
+                        text, spoken,
+                        voiceTone = if (spoken) sanitizeVoiceToneModifier(item.rawField("tone")) else null,
+                        voiceGuidance = if (spoken) sanitizeVoiceGuidanceModifier(item.rawField("guidance")) else null,
+                    )
                 }
                 "sticker" -> {
                     require(stickerId == null)

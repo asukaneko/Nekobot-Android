@@ -13,7 +13,8 @@ import kotlinx.coroutines.withContext
 internal class StructuredModelCall(private val client:TextChatClient) {
     companion object { const val MAX_ATTEMPTS=3;const val REQUEST_TIMEOUT_MS=120_000 }
     suspend fun <T> generate(stage:String,config:ModelConfig,key:String,messages:List<WireMessage>,
-        active:()->Boolean={true},execute:(suspend(TextChatRequest)->TextChatResult)?=null,repairHint:(String)->String={""},inputReserve:Int=0,invalidOutput:ChatFailure=ChatFailure.STRUCTURED_FORMAT,refreshMessages:(suspend()->List<WireMessage>?)?=null,attemptLimit:Int=MAX_ATTEMPTS,validate:(String)->T):T {
+        active:()->Boolean={true},execute:(suspend(TextChatRequest)->TextChatResult)?=null,repairHint:(String)->String={""},inputReserve:Int=0,invalidOutput:ChatFailure=ChatFailure.STRUCTURED_FORMAT,refreshMessages:(suspend()->List<WireMessage>?)?=null,attemptLimit:Int=MAX_ATTEMPTS,
+        withReasoning:(T,String)->T={value,_->value},validate:(String)->T):T {
         var feedback=""
         val errors=linkedSetOf<String>()
         var candidate:String?=null
@@ -46,7 +47,9 @@ internal class StructuredModelCall(private val client:TextChatClient) {
             }else if(result is TextChatResult.Success){
                 try{
                     require(result.toolCalls.isEmpty()){"UNEXPECTED_TOOL_OUTPUT"}
-                    return validate(result.text).also{Diagnostics.event("companion.structured.accepted",mapOf("stage" to stage,"model_attempt" to attempt,"commit_state" to "validated_not_committed"))}
+                    val validated=validate(result.text)
+                    val accepted=withReasoning(validated,result.displayReasoning)
+                    return accepted.also{Diagnostics.event("companion.structured.accepted",mapOf("stage" to stage,"model_attempt" to attempt,"commit_state" to "validated_not_committed"))}
                 }catch(e:CancellationException){throw e}
                 catch(e:RoleContractViolation){error=e.code}
                 catch(_:JsonParseException){error="JSON_SYNTAX"}

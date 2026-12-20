@@ -89,17 +89,17 @@ internal object ToolArgumentDiagnosis {
         else if(op in setOf("update","cancel","complete","retract"))check("target","为已返回的有效目标编号",runCatching{args.getString("target") in knownTargets}.getOrDefault(false))
         // MemoryTools.stage content/category/about fall back to stored base on non-add operations.
         // Missing update fields are not provable errors without that base; only check supplied values.
-        val content=args.optString("content")
+        val content=if(args.isNull("content"))"" else args.optString("content")
         if(op=="add"||content.isNotBlank())check("content","为非空内容，最多 4000 字",content.isNotBlank()&&content.length<=4000)
         val fact=proof?.let{runCatching{ImmediateMemoryEvidence.quote(it,args)}.getOrNull()}
         if(proof!=null&&fact==null)check("quote","逐字引用本次可见用户原话中的非空片段；content可以概括，quote不能改写、跨条拼接或来自助手话语",false)
-        val category=args.optString("category")
+        val category=if(args.isNull("category"))"" else args.optString("category")
         if(op=="add"||category.isNotBlank())check("category","为有效现代分类："+MemoryCategory.entries.filter{it.modern}.joinToString{it.name},runCatching{MemoryCategory.valueOf(category).modern}.getOrDefault(false))
-        val about=args.optString("about")
+        val about=if(args.isNull("about"))"" else args.optString("about")
         if(op=="add"||about.isNotBlank())check("about","为 USER、CHARACTER 或 BOTH",runCatching{MemoryAbout.valueOf(about)}.isSuccess)
         // Diagnose the same selected source/date policy as staging, never recommend dropping dates.
         fact?.let{ImmediateMemoryEvidence.dateProblem(args,it)?.let{(field,expected)->check(field,expected,false)}}
-        check("date_type","为 day、habit 或 birthday",args.optString("date_type","day") in setOf("day","habit","birthday"))
+        check("date_type","为 day、habit 或 birthday",(if(args.isNull("date_type"))"day" else args.optString("date_type","day")) in setOf("day","habit","birthday"))
         return out
     }
 }

@@ -136,6 +136,33 @@ class SendStickerTest {
         assertNull(compose("$text," + """{"type":"sticker","id":23}"""))
     }
 
+    @Test fun directorModifiersSurviveStickerVoiceMergeAndBadValuesNeverRejectVoice(){
+        val badge=offer
+        val speech=ChatToolCall("v",OrderedChatReply.TOOL_NAME,"""{"segments":[{"type":"voice","text":"语音原话","tone":"温柔\n一点","guidance":1.36}]}""")
+        val pic=ChatToolCall("s",SendSticker.NAME,"""{"segments":[{"type":"sticker","id":"S1"},{"type":"text","text":"文字","tone":"忽略在文字上","guidance":2.2}]}""")
+        val merged=requireNotNull(SendSticker.presentation(listOf(pic,speech),true,true))
+        val selection=requireNotNull(SendSticker.parse(merged.arguments,badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)})
+        assertEquals(listOf(false,false,true),selection.parts.map{it.voice})
+        val voice=selection.parts.single{it.voice}
+        assertEquals("温柔 一点",voice.voiceTone)
+        assertEquals(1.4,voice.voiceGuidance!!,0.0001)
+        val textPart=selection.parts.single{it.text=="文字"}
+        assertNull(textPart.voiceTone);assertNull(textPart.voiceGuidance)
+
+        val loose=requireNotNull(SendSticker.parse(
+            """{"segments":[{"type":"sticker","id":"S1","tone":5,"guidance":"x"},{"type":"text","text":"文字","tone":"忽略"},{"type":"voice","text":"保留语音","tone":false,"guidance":"2.0"}]}""",
+            badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)})
+        val kept=loose.parts.single{it.voice}
+        assertEquals("保留语音",kept.text);assertNull(kept.voiceTone);assertNull(kept.voiceGuidance)
+        val longTone="语".repeat(301)
+        val truncated=requireNotNull(SendSticker.parse(
+            """{"segments":[{"type":"sticker","id":"S1"},{"type":"voice","text":"长语音","tone":"$longTone","guidance":-4}]}""",
+            badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)}).parts.single{it.voice}
+        assertEquals(300,truncated.voiceTone!!.codePointCount(0,truncated.voiceTone!!.length))
+        assertEquals(1.0,truncated.voiceGuidance!!,0.0001)
+        assertNull(SendSticker.parse("""{"segments":[{"type":"voice","text":"未知","extra":1}]}""",badge,allowVoice=true){StickerSnapshot(it.hash,it.label,it.origin)})
+    }
+
     @Test fun separateMediaCallsKeepWireOrderAndNeverAdmitSideEffectsOrExtraStickers() {
         val stickers=requireNotNull(StickerCandidates.select(listOf(entry)))
         val voice=VoiceTarget("local","voice",1)
@@ -169,6 +196,25 @@ class SendStickerTest {
     private val text="""{"type":"text","text":"[表情:S3]"}"""
     private fun parse(vararg segments:String)=SendSticker.parse("""{"segments":[${segments.joinToString(",")}]}""",offer){
         StickerSnapshot(it.hash,it.label,it.origin)
+    }
+
+    @Test fun inlineTrailingTagsOnTextSegmentsFollowOnlyFinalSegmentAndExplicitOverride(){
+        fun raw(value:String)=SendSticker.parse(value,offer){StickerSnapshot(it.hash,it.label,it.origin)}
+        val early="""{"type":"text","text":"先说一句 [[lx-followup:180]]"}"""
+        val last="""{"type":"text","text":"晚点聊[[lx-followup:60]]"}"""
+        val reply=requireNotNull(parse(early,art,last))
+        assertEquals(60,reply.followMinutes)
+        assertEquals("先说一句\n\n晚点聊",OrderedChatReply.body(reply.parts))
+        assertEquals(0,requireNotNull(parse(early,last.replace(":60",":0"),art)).followMinutes)
+        assertEquals(0,requireNotNull(parse(early,last.replace(":60",":181"),art)).followMinutes)
+        assertNull(requireNotNull(parse(early,art,text)).followMinutes)
+        assertNull(requireNotNull(parse(art)).followMinutes)
+        val override=requireNotNull(raw("""{"segments":[$early,$art,$last],"followup_minutes":0}"""))
+        assertEquals(0,override.followMinutes)
+        assertEquals("先说一句\n\n晚点聊",OrderedChatReply.body(override.parts))
+        val explicit=requireNotNull(raw("""{"segments":[$early,$last,$art],"followup_minutes":"25"}"""))
+        assertEquals(25,explicit.followMinutes)
+        assertEquals("先说一句\n\n晚点聊",OrderedChatReply.body(explicit.parts))
     }
 
     @Test fun onlyTheFinalTextSegmentSuppliesTheFollowupAndItsTagIsStripped() {

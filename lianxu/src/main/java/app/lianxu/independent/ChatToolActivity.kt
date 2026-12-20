@@ -61,6 +61,10 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
         const val RETRACTING="正在撤掉这条"
         const val RETRACTED_TEXT="这条不记了"
         const val RETRACT_FAILED="没撤掉"
+        /** Marks a failed write row paired with a later same-attempt corrected write that really landed. */
+        const val RETRIED_WRITE_PREFIX="retry:"
+        /** Marks an add/update write rejected with explicit field problems; hidden from the final receipt. */
+        const val PARAM_ERROR_WRITE="param-error-write"
         /** 查聊天与查记忆的回想调用：同次响应合并，成功统一说“想起来了”。 */
         val RECALL_TOOLS=setOf("agent_recall_search","agent_memory_read","agent_history_search")
     }
@@ -80,6 +84,15 @@ internal fun mergeRecordPills(activities:List<ChatToolActivity>):List<ChatToolAc
     val landed=activities.filter{it.tool==CompanionRecord.NAME&&it.state in setOf("success","staged")}.map{it.attempt}.toSet()
     if(landed.isEmpty())return activities
     return activities.map{if(it.tool==CompanionRecord.NAME&&it.state=="failed"&&it.attempt in landed)it.copy(state=ChatToolActivity.SUPERSEDED) else it}
+}
+/** Active-turn recall/write/appointment steps hosted in the single top slot while the turn is still PENDING. */
+internal fun ChatToolActivity.topSlotEligible():Boolean=state!=ChatToolActivity.SUPERSEDED&&(
+    tool in ChatToolActivity.RECALL_TOOLS||tool=="agent_memory_update"||tool==AppointmentTool.NAME||tool==RelationshipRecall.NAME)
+/** Merge by activity id in first-seen order; later snapshots update the same step instead of duplicating it. */
+internal fun topSlotToolActivities(items:Iterable<ChatToolActivity>):List<ChatToolActivity>{
+    val merged=linkedMapOf<String,ChatToolActivity>()
+    for(item in items)if(item.topSlotEligible())merged[item.id]=item
+    return merged.values.toList()
 }
 internal fun placedReceipts(activities:List<ChatToolActivity>,attempt:Int?)=activities.filter{it.reasoningKnown&&it.attempt==attempt}
 internal object ChatToolJournal {
@@ -179,6 +192,14 @@ internal object ChatToolJournal {
         if(index<0)rows+=item else rows[index]=item
         save(db,turn,rows)
     }
+    /** Clear only the absorbed tool-hop prose for this attempt in the reply commit transaction. */
+    fun clearBefore(db:SQLiteDatabase,turn:String,attempt:Int,activityId:String){
+        val rows=read(db,turn)
+        val updated=rows.map{row->
+            if(row.attempt==attempt&&row.id==activityId&&row.before.isNotEmpty())row.copy(before="") else row
+        }
+        if(updated!=rows)save(db,turn,updated)
+    }
     /**
      * A staged write only becomes a success when the turn really commits it. [committed] is the
      * turn's own save result (including a commit that landed just before a cancellation),
@@ -219,14 +240,21 @@ internal object ChatToolJournal {
      * A staged retract deleted its row in this same transaction: its receipt says so and carries no
      * link, so nothing offers to open a record that no longer exists.
      */
-    fun linkMemory(db:SQLiteDatabase,turn:String,attempt:Int,written:Map<String,String>,retracted:Set<String> = emptySet()){
-        if(written.isEmpty()&&retracted.isEmpty())return
+    fun linkMemory(db:SQLiteDatabase,turn:String,attempt:Int,written:Map<String,String>,retracted:Set<String> = emptySet(),recoveredWrites:Map<String,String> = emptyMap()){
+        if(written.isEmpty()&&retracted.isEmpty()&&recoveredWrites.isEmpty())return
         val rows=read(db,turn)
         val linked=rows.map{row->
             val operation=row.operation
-            if(row.attempt!=attempt||row.state!="staged"||operation==null)row
-            else if(operation in retracted)row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail="这条已经从记忆里撤掉，原来的聊天仍然保留")
-            else written[operation]?.let{row.copy(memoryId=it)}?:row
+            when{
+                row.attempt!=attempt->row
+                row.tool=="agent_memory_update"&&row.state=="failed"&&!row.retracts&&operation==null->{
+                    val digest=recoveredWrites[row.id]
+                    if(digest!=null&&digest in written&&digest !in retracted)row.copy(operation=ChatToolActivity.RETRIED_WRITE_PREFIX+digest) else row
+                }
+                row.state!="staged"||operation==null->row
+                operation in retracted->row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail="这条已经从记忆里撤掉，原来的聊天仍然保留")
+                else->written[operation]?.let{row.copy(memoryId=it)}?:row
+            }
         }
         if(linked!=rows)save(db,turn,linked)
     }

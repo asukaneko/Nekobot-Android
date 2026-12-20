@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -107,7 +108,11 @@ internal fun rememberReducedMotion(): Boolean {
 }
 
 @Composable
-internal fun ResearchOverlayHost(task: ResearchTask?, role: String, rows: List<ResearchTask>, vm: AppState, modifier: Modifier) {
+internal fun ResearchOverlayHost(
+    task: ResearchTask?, role: String, rows: List<ResearchTask>, vm: AppState, modifier: Modifier,
+    toolActivities: List<ChatToolActivity> = emptyList(), toolKey: String? = null, toolTurnId: String? = null,
+    onClearance: (Dp) -> Unit = {},
+) {
     // 卡片开着的时候即使自动隐藏的时间过了也留在原地，等对方自己关掉。
     var kept by remember { mutableStateOf<ResearchTask?>(null) }
     var openTurns by remember { mutableStateOf(setOf<String>()) }
@@ -127,29 +132,61 @@ internal fun ResearchOverlayHost(task: ResearchTask?, role: String, rows: List<R
     val sticky = keptNow != null && !live && keptNow.failed &&
         keptNow.turn in openTurns && keptNow.turn !in closedTurns
     val shown = if (live) current else keptNow.takeIf { sticky }
+    val activeTools = if (toolKey != null) topSlotToolActivities(toolActivities) else emptyList()
+    var keptTools by remember(role) { mutableStateOf(emptyList<ChatToolActivity>()) }
+    LaunchedEffect(activeTools) { if (activeTools.isNotEmpty()) keptTools = activeTools }
+    var toolOpenKey by remember(role) { mutableStateOf<String?>(null) }
+    val researchShown = shown != null || (activeTools.isEmpty() && keptNow != null)
+    val visible = shown != null || activeTools.isNotEmpty()
+    val expanded = if (shown != null) shown.turn in openTurns else toolOpenKey == toolKey
+    val reduced = rememberReducedMotion()
+    val density = LocalDensity.current
+    var collapsedPx by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) { onDispose { onClearance(0.dp) } }
+    LaunchedEffect(collapsedPx, density) {
+        if (collapsedPx > 0) onClearance(with(density) { collapsedPx.toDp() }) else onClearance(0.dp)
+    }
     // 对齐放在 AnimatedVisibility 这一层：它才是 Box 的直接子节点，交给内部 Column 会被丢掉对齐数据。
     AnimatedVisibility(
-        visible = shown != null, enter = fadeIn(tween(160)), exit = fadeOut(tween(240)), modifier = modifier,
+        visible = visible, enter = fadeIn(tween(160)), exit = fadeOut(tween(240)), modifier = modifier,
     ) {
-        val t = shown ?: keptNow ?: return@AnimatedVisibility
-        val open = t.turn in openTurns
-        val newer = rows.any { it.turn == t.turn && it.attempt > t.attempt }
-        ResearchOverlay(
-            t, open,
-            onToggle = { openTurns = if (open) openTurns - t.turn else openTurns + t.turn },
-            onCancel = { vm.cancelResearch(t.id) },
-            onClose = {
-                closedTurns = closedTurns + t.turn
-                openTurns = openTurns - t.turn
-            },
-            collapsible = live,
-            retry = if (researchRetryable(t, newer)) ({
-                openTurns = openTurns + t.turn
-                closedTurns = closedTurns - t.turn
-                vm.retryResearch(t.id)
-            }) else null,
-            modifier = Modifier,
-        )
+        Box(Modifier.onSizeChanged { if (!expanded) collapsedPx = it.height }) {
+            // AnimatedVisibility removes this content after the exit fade; only then release the slot clearance.
+            DisposableEffect(Unit) { onDispose { collapsedPx = 0 } }
+            if (researchShown) {
+                val t = shown ?: keptNow ?: return@Box
+                val open = t.turn in openTurns
+                val newer = rows.any { it.turn == t.turn && it.attempt > t.attempt }
+                val companion = if (t.inline && t.turn == toolTurnId) topSlotToolActivities(toolActivities) else emptyList()
+                ResearchOverlay(
+                    t, open,
+                    onToggle = { openTurns = if (open) openTurns - t.turn else openTurns + t.turn },
+                    onCancel = { vm.cancelResearch(t.id) },
+                    onClose = {
+                        closedTurns = closedTurns + t.turn
+                        openTurns = openTurns - t.turn
+                    },
+                    collapsible = live,
+                    retry = if (researchRetryable(t, newer)) ({
+                        openTurns = openTurns + t.turn
+                        closedTurns = closedTurns - t.turn
+                        vm.retryResearch(t.id)
+                    }) else null,
+                    modifier = Modifier,
+                    companionTools = companion,
+                )
+            } else {
+                val list = activeTools.ifEmpty { keptTools }
+                if (list.isNotEmpty()) {
+                    val open = toolOpenKey == toolKey
+                    ToolProgressOverlay(
+                        list, open,
+                        onToggle = { toolOpenKey = if (open) null else toolKey },
+                        reduced = reduced,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -191,25 +228,25 @@ internal fun ResearchFlowPreview(task: ResearchTask, dark: Boolean = false, star
 private fun ResearchOverlay(
     t: ResearchTask, open: Boolean, onToggle: () -> Unit, onCancel: () -> Unit,
     onClose: () -> Unit, collapsible: Boolean, retry: (() -> Unit)?, modifier: Modifier,
-    initialRecords: Boolean = false,
+    initialRecords: Boolean = false, companionTools: List<ChatToolActivity> = emptyList(),
 ) {
     val reduced = rememberReducedMotion()
     // 进度按任务各记一份：跟着任务的更新时间走，重进界面或重启后仍按已验证的进度显示。
     val progress = remember(t.id, t.updated, t.steps) {
         t.progress.takeIf { it.isNotBlank() }?.let(ResearchProgress::decode)
     }
-    val shape = if (open) RoundedCornerShape(18.dp) else RoundedCornerShape(50)
+    val shape = if (open) RoundedCornerShape(16.dp) else RoundedCornerShape(50)
     Column(modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         // 一枚胶囊原地换成同一张卡片：同一层阴影，不叠第二条浮层。
         Surface(
             shape = shape, color = Paper, shadowElevation = if (open) 2.dp else 1.dp,
-            modifier = Modifier.widthIn(max = 320.dp)
+            modifier = Modifier.widthIn(max = if (open) 268.dp else 320.dp)
                 .then(if (open) Modifier.fillMaxWidth() else Modifier)
                 .then(Modifier.border(.5.dp, Line, shape))
                 .animateContentSize(),
         ) {
             Crossfade(open, label = "查资料浮层") { expanded ->
-                if (expanded) key(t.id) { ResearchCard(t, progress, onCancel, onClose, retry, reduced, onCollapse = onToggle.takeIf { collapsible }, initialRecords = initialRecords) }
+                if (expanded) key(t.id) { ResearchCard(t, progress, onCancel, onClose, retry, reduced, onCollapse = onToggle.takeIf { collapsible }, initialRecords = initialRecords, companionTools = companionTools) }
                 else ResearchCapsuleRow(t, progress, onToggle, onCancel, retry, reduced)
             }
         }
@@ -239,6 +276,7 @@ private fun ResearchCapsuleRow(
                     Text(researchLabel(t, progress), color = Ink, style = MaterialTheme.typography.labelMedium)
                 }
             }
+            Chevron(up = false, color = Muted, size = 10.dp)
         }
         when {
             t.running -> Text(
@@ -261,21 +299,21 @@ private fun ResearchCapsuleRow(
 @Composable
 private fun ResearchCard(
     t: ResearchTask, progress: ResearchProgress?, onCancel: () -> Unit, onClose: () -> Unit, retry: (() -> Unit)?,
-    reduced: Boolean, onCollapse: (() -> Unit)?, initialRecords: Boolean = false,
+    reduced: Boolean, onCollapse: (() -> Unit)?, initialRecords: Boolean = false, companionTools: List<ChatToolActivity> = emptyList(),
 ) {
     val live = progress?.takeIf { it.actions.isNotEmpty() || it.running != null }
     // 正常进行中的查资料按已批准稿显示动态进度；失败态和其他工具保持原来的界面与交互。
     if (live != null && !t.failed) {
-        LiveResearchCard(t, live, onCancel, onCollapse, reduced, initialRecords)
+        LiveResearchCard(t, live, onCancel, onCollapse, reduced, initialRecords, companionTools)
         return
     }
-    LegacyResearchCard(t, progress, onCancel, onClose, retry, reduced, onCollapse, initialRecords)
+    LegacyResearchCard(t, progress, onCancel, onClose, retry, reduced, onCollapse, initialRecords, companionTools)
 }
 
 @Composable
 private fun LegacyResearchCard(
     t: ResearchTask, progress: ResearchProgress?, onCancel: () -> Unit, onClose: () -> Unit, retry: (() -> Unit)?,
-    reduced: Boolean, onCollapse: (() -> Unit)?, initialRecords: Boolean = false,
+    reduced: Boolean, onCollapse: (() -> Unit)?, initialRecords: Boolean = false, companionTools: List<ChatToolActivity> = emptyList(),
 ) {
     val doneAll = t.state == "done" || t.state == "ready"
     val current = (t.steps - 1).coerceIn(0, 2)
@@ -384,6 +422,10 @@ private fun LegacyResearchCard(
                 ResearchStepRow(index, text, stage, connector = index < ResearchSteps.lastIndex, reduced = reduced)
             }
         }
+        if (companionTools.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            TopToolStepList(companionTools, reduced)
+        }
         if (t.failed) {
             Spacer(Modifier.height(4.dp))
             Text(
@@ -423,7 +465,7 @@ private fun LegacyResearchCard(
 @Composable
 private fun LiveResearchCard(
     t: ResearchTask, live: ResearchProgress, onCancel: () -> Unit, onCollapse: (() -> Unit)?,
-    reduced: Boolean, initialRecords: Boolean,
+    reduced: Boolean, initialRecords: Boolean, companionTools: List<ChatToolActivity> = emptyList(),
 ) {
     var records by remember(t.id) { mutableStateOf(initialRecords) }
     val headline = live.headline(prefix = false).ifBlank { researchLabel(t, live) }
@@ -460,6 +502,10 @@ private fun LiveResearchCard(
         if (records) {
             Spacer(Modifier.height(8.dp))
             ResearchHistory(live, reduced)
+        }
+        if (companionTools.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            TopToolStepList(companionTools, reduced)
         }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -754,12 +800,12 @@ private fun StepText(text: String, stage: StepStage, reduced: Boolean) {
 }
 
 /** 双层水波：两圈交错扩散又淡开，中间一颗实心松烟青。 */
-private fun DrawScope.drawRipple(color: Color, phase: Float) {
+private fun DrawScope.drawRipple(color: Color, phase: Float, center: Offset = this.center) {
     for (ring in 0..1) {
         val p = (phase + ring * .5f) % 1f
-        drawCircle(color.copy(alpha = .32f * (1f - p)), radius = (3.6.dp.toPx() + 5.2.dp.toPx() * p), style = Stroke(1.dp.toPx()))
+        drawCircle(color.copy(alpha = .32f * (1f - p)), radius = (3.6.dp.toPx() + 5.2.dp.toPx() * p), center = center, style = Stroke(1.dp.toPx()))
     }
-    drawCircle(color, 3.2.dp.toPx())
+    drawCircle(color, 3.2.dp.toPx(), center = center)
 }
 
 /** 画勾或画叉：按进度一笔一笔描出来，尺寸跟着画布走，任何直径的圆珠都居中对齐。 */
@@ -833,6 +879,177 @@ internal fun ResearchNotice(task: ResearchTask, retry: (() -> Unit)?) {
             style = MaterialTheme.typography.bodySmall,
         )
     }
+}
+
+/** One shared top-slot overlay for active-turn recall/write/appointment steps. */
+@Composable
+private fun ToolProgressOverlay(items: List<ChatToolActivity>, open: Boolean, onToggle: () -> Unit, reduced: Boolean) {
+    val title = toolOverlayTitle(items)
+    val showOchre = items.none { it.state == "running" || it.state == "staged" } && items.any { it.state in setOf("failed", "unknown") }
+    val shape = if (open) RoundedCornerShape(16.dp) else RoundedCornerShape(50)
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(
+            shape = shape, color = Paper, shadowElevation = if (open) 2.dp else 1.dp,
+            modifier = Modifier.widthIn(max = if (open) 268.dp else 320.dp)
+                .then(if (open) Modifier.fillMaxWidth() else Modifier)
+                .border(.5.dp, Line, shape),
+        ) {
+            if (!open) {
+                Row(
+                    Modifier.testTag("top-slot-capsule").heightIn(min = 28.dp)
+                        .clickable(role = Role.Button, onClick = onToggle)
+                        .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BreathingDot(if (showOchre) ResearchOchre else ResearchPine, reduced)
+                    Text(title, color = Ink, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Chevron(up = false, color = Muted, size = 10.dp)
+                }
+            } else {
+                Column(Modifier.testTag("top-slot-card").padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        BreathingDot(if (showOchre) ResearchOchre else ResearchPine, reduced)
+                        Spacer(Modifier.width(7.dp))
+                        Text(title, Modifier.weight(1f).testTag("top-slot-title"), color = Ink,
+                            style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Box(Modifier.testTag("top-slot-collapse").clickable(role = Role.Button, onClick = onToggle).minimumInteractiveComponentSize(), contentAlignment = Alignment.Center) {
+                            Chevron(up = true, color = Muted, size = 14.dp)
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = .5f)))
+                    TopToolStepList(items, reduced)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreathingDot(color: Color, reduced: Boolean) {
+    val alpha = if (reduced) 1f else rememberInfiniteTransition(label = "顶部细丝呼吸").animateFloat(
+        .42f, 1f, infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "呼吸",
+    ).value
+    Canvas(Modifier.size(8.dp)) {
+        drawCircle(color.copy(alpha = .16f), 4.dp.toPx())
+        drawCircle(color.copy(alpha = alpha), 2.6.dp.toPx())
+    }
+}
+
+@Composable
+private fun TopToolStepList(items: List<ChatToolActivity>, reduced: Boolean) {
+    val pine = ResearchPine
+    val ochre = ResearchOchre
+    val paper = Paper
+    val muted = Muted
+    val rippleState = if (!reduced) rememberInfiniteTransition(label = "顶部细丝水波").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "水波",
+    ).value else .35f
+    Column(Modifier.fillMaxWidth().testTag("top-slot-steps")) {
+        items.forEachIndexed { index, item ->
+            val (label, trailing) = toolStepDisplay(item)
+            val running = item.state == "running" || item.state == "staged"
+            val failed = item.state in setOf("failed", "unknown")
+            val done = !running && !failed && item.state == "success"
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).testTag("top-slot-step-${item.id}")) {
+                // One continuous 1dp thread spans full row heights so beads sit on an unbroken string.
+                Box(Modifier.width(18.dp).fillMaxHeight()) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val cx = size.width / 2f
+                        val cy = 9.dp.toPx()
+                        val c = Offset(cx, cy)
+                        if (index > 0 || index < items.lastIndex) {
+                            drawLine(
+                                pine.copy(alpha = .48f),
+                                Offset(cx, if (index == 0) cy else 0f),
+                                Offset(cx, if (index == items.lastIndex) cy else size.height),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        }
+                        when {
+                            done -> {
+                                drawCircle(paper, 6.dp.toPx(), c)
+                                drawCircle(pine, 3.dp.toPx(), c, style = Stroke(1.5.dp.toPx()))
+                            }
+                            running -> {
+                                drawCircle(paper, 6.dp.toPx(), c)
+                                if (reduced) drawCircle(pine, 3.2.dp.toPx(), c)
+                                else drawRipple(pine, rippleState, center = c)
+                            }
+                            failed -> {
+                                drawCircle(paper, 5.5.dp.toPx(), c)
+                                drawCircle(ochre, 4.2.dp.toPx(), c)
+                                val d = 1.7.dp.toPx()
+                                val cross = 1.3.dp.toPx()
+                                drawLine(paper, Offset(c.x - d, c.y - d), Offset(c.x + d, c.y + d), strokeWidth = cross, cap = StrokeCap.Round)
+                                drawLine(paper, Offset(c.x - d, c.y + d), Offset(c.x + d, c.y - d), strokeWidth = cross, cap = StrokeCap.Round)
+                            }
+                            else -> {
+                                drawCircle(paper, 6.dp.toPx(), c)
+                                drawCircle(muted.copy(alpha = .55f), 3.dp.toPx(), c, style = Stroke(1.5.dp.toPx()))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(9.dp))
+                Row(Modifier.weight(1f).heightIn(min = 18.dp).padding(bottom = if (index < items.lastIndex) 8.dp else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.weight(1f).testTag("top-slot-step-label-$index"),
+                        color = if (running) Ink else Muted,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (trailing.isNotBlank()) Text(trailing, Modifier.testTag("top-slot-step-count-$index"),
+                        color = if (failed) ochre else Muted, style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+private fun toolOverlayTitle(items: List<ChatToolActivity>): String {
+    val current = items.lastOrNull { it.state == "running" }
+        ?: items.lastOrNull { it.state == "staged" }
+        ?: items.lastOrNull()
+        ?: return "正在处理…"
+    return when {
+        current.state == "failed" || current.state == "unknown" -> when (current.tool) {
+            "agent_memory_update" -> "这次没记下"
+            AppointmentTool.NAME -> "这次没安排好"
+            else -> "这次没找到"
+        }
+        current.state == "running" || current.state == "staged" -> when (current.tool) {
+            "agent_memory_update" -> "正在记下新约定…"
+            AppointmentTool.NAME -> "正在安排联系…"
+            else -> "正在翻找回忆…"
+        }
+        else -> "正在整理回复…"
+    }
+}
+
+private fun toolStepDisplay(item: ChatToolActivity): Pair<String, String> {
+    val label = when (item.tool) {
+        "agent_memory_update" -> if (item.retracts) "撤回这条记忆" else "记下新约定"
+        AppointmentTool.NAME -> "安排联系"
+        "agent_history_search", "agent_history_read" -> "翻找聊天记录"
+        RelationshipRecall.NAME -> "翻找关系线索"
+        else -> "翻找回忆"
+    }
+    val trailing = when (item.state) {
+        "running" -> "进行中"
+        "staged" -> "待提交"
+        "failed", "unknown" -> "失败"
+        ChatToolActivity.SKIPPED -> "已跳过"
+        ChatToolActivity.STOPPED -> "已停止"
+        "success" -> when {
+            item.tool == "agent_memory_update" -> if (item.memoryId != null) "1 条" else ""
+            item.tool == AppointmentTool.NAME -> "1 条"
+            item.tool in ChatToolActivity.RECALL_TOOLS || item.tool == RelationshipRecall.NAME ->
+                "${item.recallRefs?.filterNotNull()?.size ?: 0} 段"
+            else -> ""
+        }
+        else -> ""
+    }
+    return label to trailing
 }
 
 @Composable

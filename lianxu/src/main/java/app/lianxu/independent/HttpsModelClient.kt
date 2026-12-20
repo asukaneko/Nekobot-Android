@@ -21,6 +21,7 @@ class HttpsModelClient(
         val provider=ProviderPresets.get(config.providerId)
         val url=ModelDirectoryRules.url(config,provider,fetchModels) ?: return@withContext ConfigResult.Failure(ConfigError.UNSUPPORTED)
         if(ConfigRules.urlError(url)!=null) return@withContext ConfigResult.Failure(ConfigError.INVALID)
+        if(provider.id=="opencode-go"&&fetchModels&&url!=ModelDirectoryRules.GO_CATALOG_URL) return@withContext ConfigResult.Failure(ConfigError.INVALID)
         Diagnostics.event("model.http.request",mapOf("endpoint" to url,"provider" to config.providerId,"fetch_models" to fetchModels,"timeout_ms" to timeoutMillis),secrets=listOf(key))
         val path=if(fetchModels) null else provider.testPath
         val connection=AtomicReference<HttpsURLConnection?>(null)
@@ -83,7 +84,7 @@ class HttpsModelClient(
                 var page=1
                 while(true) {
                     val data=currentBody.optJSONArray("data") ?: return@withContext ConfigResult.Failure(ConfigError.FORMAT)
-                    for(i in 0 until data.length()) data.optJSONObject(i)?.let{obj->entries+=ModelDirectoryEntry(obj.optString("id"),ModelDirectoryParser.apis(obj))}
+                    for(i in 0 until data.length()) data.optJSONObject(i)?.let{obj->parseModelDirectoryEntry(obj)?.let(entries::add)}
                     val nextCursor=if(provider.authHeader=="x-api-key" && currentBody.optBoolean("has_more",false) && page<5 && entries.size<500)
                         currentBody.optString("last_id").trim().takeIf{it.isNotEmpty() && seenCursors.add(it)}
                     else null
@@ -95,7 +96,13 @@ class HttpsModelClient(
                     page++
                 }
                 val scope=when{!provider.openAiChatModelsOnly->null;config.embedding->setOf("embeddings");else->setOf("chat-completions","messages","responses")}
-                ConfigResult.Success(ModelDirectoryParser.ids(entries,scope).filter{!it.contains(key)})
+                val directory=entries.mapNotNull{entry->if(key.isNotEmpty()&&entry.id.contains(key))null else entry.copy(
+                    recommendedApi=entry.recommendedApi?.takeIf{key.isEmpty()||!it.contains(key)},
+                    apis=entry.apis.filter{key.isEmpty()||!it.contains(key)}.toSet(),
+                    efforts=entry.efforts?.filter{key.isEmpty()||!it.contains(key)}?.toSet(),
+                    type=entry.type.takeIf{key.isEmpty()||!it.contains(key)}?:""
+                )}.distinctBy{it.id}.take(ModelCatalogStore.MAX_ENTRIES)
+                ConfigResult.Success(ModelDirectoryParser.ids(directory,scope).filter{!it.contains(key)},directory)
             }
         } catch(e:CancellationException) {requestDiagnostics?.cancel(e);throw e}
         catch(e:SocketTimeoutException) {val diagnostic=requestDiagnostics?.timeout(System.nanoTime()>=deadline);requestDiagnostics?.failure("model.http.timeout",e,diagnostic);ensureActive();ConfigResult.Failure(ConfigError.TIMEOUT)}
@@ -108,23 +115,34 @@ class HttpsModelClient(
 
 /** Absolute catalog URL for presets whose model directory lives on a different path than the chat base. */
 internal object ModelDirectoryRules {
+    const val GO_CATALOG_URL="https://opencode.ai/inference/go/v1/models"
+    /** The directory endpoint is checked against its own fixed official address, not the chat path verifier. */
+    fun verifiedGoCatalogUrl(value:String):Boolean=runCatching{
+        val u=java.net.URI(value)
+        u.scheme.equals("https",true)&&u.host.equals("opencode.ai",true)&&(u.port==-1||u.port==443)&&
+            u.rawUserInfo==null&&u.rawQuery==null&&u.rawFragment==null&&u.rawPath=="/inference/go/v1/models"&&value==GO_CATALOG_URL
+    }.getOrDefault(false)
     fun url(config:ModelConfig,preset:ProviderPreset,fetchModels:Boolean):String? {
+        if(preset.id=="opencode-go"){
+            if(!fetchModels||config.providerId!="opencode-go"||!ProviderRequestMetadata.verifiedGoBase(config.baseUrl))return null
+            return GO_CATALOG_URL.takeIf(::verifiedGoCatalogUrl)
+        }
         if(fetchModels&&preset.modelsUrl!=null){
             // An edited chat base may use credentials scoped to a different service or tenant.
             if(config.baseUrl.trimEnd('/')!=preset.base.trimEnd('/'))return null
             return preset.modelsUrl
         }
+        if(preset.id=="openrouter"&&fetchModels&&config.embedding)return config.baseUrl.trimEnd('/')+"/embeddings/models"
         val path=if(fetchModels)preset.modelsPath else preset.testPath
         if(preset.authHeader=="x-api-key"&&path!=null)return AnthropicWire.modelsUrl(config.baseUrl)
         if(config.providerId=="custom-responses"&&path!=null)return ResponsesWire.modelsUrl(config.baseUrl)
         return path?.let{config.baseUrl.trimEnd('/')+"/"+it}
     }
 }
-internal data class ModelDirectoryEntry(val id:String,val apis:Set<String> = emptySet())
 internal object ModelDirectoryParser {
     private val idPattern=Regex("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
     /** The API kinds an entry declares under its `api` object, such as chat-completions, messages or embeddings. */
-    fun apis(obj:JSONObject):Set<String> = obj.optJSONObject("api")?.let{api->api.keys().asSequence().filter{api.optJSONObject(it)!=null}.toSet()}?:emptySet()
+    fun apis(obj:JSONObject):Set<String> = obj.optJSONObject("api")?.let{api->api.keys().asSequence().filter{api.optJSONObject(it)!=null&&ModelDirectoryCodec.name.matches(it.lowercase())}.map{it.lowercase()}.toSet()}?:emptySet()
     /** Keeps only sanitized, de-duplicated IDs; a non-null [apis] keeps only entries that declare one of them. */
     fun ids(entries:List<ModelDirectoryEntry>,apis:Set<String>?):List<String> =
         entries.filter{apis==null||it.apis.any{api->api in apis}}.mapNotNull{it.id.takeIf{id->idPattern.matches(id)}}.distinct().take(500)

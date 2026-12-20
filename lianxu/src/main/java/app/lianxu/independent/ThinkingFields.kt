@@ -19,7 +19,7 @@ internal enum class ThinkingMode(val key: String, val label: String, val hint: S
 internal object ThinkingFields {
     private val protected = setOf("model", "messages", "stream", "tools", "tool_choice", "max_tokens", "max_completion_tokens", "response_format")
     private val anthropicProtected = protected + "system"
-    private val responsesProtected = protected + setOf("system", "instructions", "input", "max_output_tokens", "store", "conversation", "previous_response_id", "reasoning_effort", "enable_thinking", "thinking", "output_config")
+    private val responsesProtected = protected + setOf("system", "instructions", "input", "max_output_tokens", "store", "conversation", "previous_response_id", "reasoning_effort", "enable_thinking", "thinking", "output_config", "include")
 
     private fun anthropicBudget(mode: ThinkingMode): Int? = when (mode) {
         LOW -> 1024
@@ -47,7 +47,7 @@ internal object ThinkingFields {
                 NONE -> emptyMap()
                 EFFORT -> mapOf("reasoning_effort" to effort)
                 RESPONSES_EFFORT -> mapOf("reasoning" to JSONObject().put("summary", "auto").apply {
-                    if (mode != DEFAULT) put("effort", mode.key)
+                    if (mode != DEFAULT) put("effort", effort)
                 })
                 ROUTER -> mapOf("reasoning" to JSONObject().put("effort", effort))
                 THINKING, ADAPTIVE -> mapOf("thinking" to thinking())
@@ -93,9 +93,39 @@ internal object ThinkingFields {
         textContinuation: Boolean = false, streamingOnly: Boolean = false) =
         Rule(model, encoding, listOf(DEFAULT) + modes, textContinuation, streamingOnly)
 
-    private val mimoModels = ids("mimo-v2.6-flash", "mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed")
-    private val miniMaxEffort = ids("minimax-m4", "minimax-m3.1-flash")
-    private val kimiK3 = ids("kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed")
+    /** Boundary-aware series prefix matcher: a prefix ending in a separator extends; otherwise the next char must be a separator. */
+    private fun series(vararg prefixes: String): (String) -> Boolean {
+        val clean = prefixes.map { it.lowercase(Locale.ROOT) }
+        val separators = "-._:/@"
+        return { raw ->
+            clean.any { prefix ->
+                raw == prefix || (raw.startsWith(prefix) && (prefix.last() in separators || raw[prefix.length] in separators))
+            }
+        }
+    }
+
+    private val effortWire = mapOf(OFF to "none", LOW to "low", MEDIUM to "medium", HIGH to "high", MAX to "max")
+
+    /**
+     * Directory effort values only control a Go route when explicitly listed. Missing field falls back to
+     * series rules; an explicit non-adjustable entry keeps only DEFAULT. OFF compares with its wire value "none".
+     */
+    private fun catalogRule(config: ModelConfig): Rule? {
+        if (config.providerId != "opencode-go" || !ProviderRequestMetadata.verifiedGoBase(config.baseUrl)) return null
+        val efforts = config.catalogEntry?.efforts ?: return null
+        val encoding = when (ChatWireProtocol.of(config)) {
+            ChatWireProtocol.ANTHROPIC_MESSAGES -> Encoding.ANTHROPIC_ADAPTIVE
+            ChatWireProtocol.OPENAI_RESPONSES -> Encoding.RESPONSES_EFFORT
+            ChatWireProtocol.OPENAI_CHAT -> Encoding.EFFORT
+        }
+        val modes = listOf(OFF, LOW, MEDIUM, HIGH, MAX).filter { mode ->
+            val wire = effortWire[mode] ?: return@filter false
+            wire in efforts
+        }
+        if (modes.isEmpty()) return Rule({ false }, Encoding.NONE, listOf(DEFAULT))
+        return Rule({ false }, encoding, listOf(DEFAULT) + modes)
+    }
+
     private val nonChatVariant = Regex("""(?:^|[./:-])(?:image|tts|embedding|audio|transcribe|realtime|instruct)(?=$|[./:-])""")
     private val routerExcluded = Regex("""openai/(?:o1-(?:mini|preview)(?:-.*)?|gpt-[56].*-(?:chat(?:-latest)?|decision))""")
 
@@ -106,7 +136,7 @@ internal object ThinkingFields {
     // The order places narrower documented exceptions before the model families.
     private val rules = buildMap {
         put("deepseek", listOf(
-            rule(modelPattern("""deepseek-(?:flash|v4-pro|v4-flash(?:-vision-exp)?|v4\.1-flash)(?:-\d{4}|-\d{6}|-\d{4}-\d{2}-\d{2})?"""),
+            rule(series("deepseek-flash","deepseek-v4-pro","deepseek-v4-flash","deepseek-v4.1-flash"),
                 Encoding.THINKING_AND_EFFORT, OFF, LOW, HIGH, MAX, textContinuation = true)
         ))
         // Public Go catalog: these entries declare api.chat-completions. Iceman uses reasoning_details.
@@ -122,7 +152,7 @@ internal object ThinkingFields {
             rule(ids("iceman-contributor-free"), Encoding.NONE),
             rule(ids("muse-spark-1.2-contributor", "muse-spark-1.3-contributor"),
                 Encoding.RESPONSES_EFFORT, LOW, MEDIUM, HIGH),
-            rule(ids("muse-ember-1.1-free"), Encoding.RESPONSES_EFFORT, LOW, MEDIUM, HIGH, MAX),
+            rule(series("muse-ember-"), Encoding.RESPONSES_EFFORT, LOW, MEDIUM, HIGH, MAX),
             rule(ids("subq-savant-1.4-free"), Encoding.RESPONSES_EFFORT, LOW, HIGH, MAX),
             rule(ids("grok-4.7"), Encoding.RESPONSES_EFFORT, LOW, MEDIUM, HIGH),
             rule(claudeAdaptiveNoOff, Encoding.ANTHROPIC_ADAPTIVE, ON, LOW, MEDIUM, HIGH, MAX),
@@ -134,31 +164,29 @@ internal object ThinkingFields {
             rule(claudeBudget, Encoding.ANTHROPIC_BUDGET, OFF, LOW, MEDIUM, HIGH, MAX)
         ))
         put("opendesign-go", listOf(
-            rule(ids("deepseek-v4.1-flash", "deepseek-v4.1-flash-eco", "deepseek-v4-pro", "deepseek-v4-flash",
-                "deepseek-v4-flash-vision-exp", "glm-5.4", "glm-5.3", "glm-5.3-flash"), Encoding.EFFORT, LOW, HIGH, MAX),
-            rule(ids("minimax-m4", "minimax-m3.1-flash", "gpt-6-luna", "gpt-5.6-luna", "claude-haiku-5.5",
-                "claude-sonnet-5.5", "claude-opus-5.5", "muse-ember-1.1"), Encoding.EFFORT, LOW, MEDIUM, HIGH, MAX),
-            rule(modelPattern("""gemini-4-[a-z0-9][a-z0-9.-]*"""), Encoding.EFFORT, LOW, MEDIUM, HIGH),
-            rule(ids("mimo-v2.6-pro", "mimo-v2.6-flash", "kimi-k2.7-code"), Encoding.NONE)
+            rule(series("mimo-v2.6-","kimi-k2.7-code"), Encoding.NONE),
+            rule(series("gemini-4-"), Encoding.EFFORT, LOW, MEDIUM, HIGH),
+            rule(series("minimax-m4","minimax-m3.1-flash","gpt-6-luna","gpt-5.6-luna",
+                "claude-haiku-5.5","claude-sonnet-5.5","claude-opus-5.5","muse-ember-1.1"),
+                Encoding.EFFORT, LOW, MEDIUM, HIGH, MAX),
+            rule(series("deepseek-v4.1-flash","deepseek-v4-pro","deepseek-v4-flash","glm-5.4","glm-5.3"),
+                Encoding.EFFORT, LOW, HIGH, MAX)
         ))
         put("openai", listOf(
-            rule(dated("o1", "o3", "o3-mini", "o4-mini", "gpt-5", "gpt-5-mini", "gpt-5-nano"), Encoding.EFFORT, LOW, MEDIUM, HIGH),
-            rule(dated("gpt-5.5", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-6-luna"), Encoding.EFFORT, OFF, LOW, MEDIUM, HIGH, MAX),
-            rule(dated("gpt-5.6", "gpt-5.6-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"),
-                Encoding.EFFORT, LOW, MEDIUM, HIGH, MAX),
-            rule(modelPattern("""gpt-4(?:o|\.1)(?:-[a-z0-9.-]+)?"""), Encoding.NONE)
+            rule(series("gpt-4o","gpt-4.1"), Encoding.NONE),
+            rule(series("gpt-5.5","gpt-5.6-luna","gpt-5.6-terra","gpt-6-luna"), Encoding.EFFORT, OFF, LOW, MEDIUM, HIGH, MAX),
+            rule(series("gpt-5.6","gpt-6-astra","gpt-6.1-sol","gpt-6.2-astra","gpt-6.2-sol"), Encoding.EFFORT, LOW, MEDIUM, HIGH, MAX),
+            rule(series("o1","o3","o4","gpt-5"), Encoding.EFFORT, LOW, MEDIUM, HIGH)
         ))
         put("openrouter", listOf(
             rule({ routerExcluded.matches(it) }, Encoding.NONE),
-            rule(modelPattern("""google/gemini-(?:2\.5|3(?:\.\d+)?|4)(?:-[a-z0-9.-]+)?"""), Encoding.ROUTER, LOW, MEDIUM, HIGH),
-            rule(modelPattern(
-                """openai/(?:o[134](?:-[a-z0-9.-]+)?|gpt-[56](?:[.-][a-z0-9.-]+)?)|""" +
-                """anthropic/claude-(?:3[.-]7|4|(?:opus|sonnet|haiku)-[45])(?:[.:-][a-z0-9.-]+)?|""" +
-                """deepseek/deepseek-(?:r1|v4)(?:[.:-][a-z0-9.-]+)?|z-ai/glm-5(?:[.:-][a-z0-9.-]+)?|""" +
-                """moonshotai/kimi-k3(?:[.:-][a-z0-9.-]+)?|minimax/minimax-m(?:4|3\.1)(?:[.:-][a-z0-9.-]+)?|""" +
-                """x-ai/grok-4(?:[.:-][a-z0-9.-]+)?"""
-            ), Encoding.ROUTER, LOW, MEDIUM, HIGH, MAX),
-            rule(ids("openrouter/auto", "openrouter/free"), Encoding.NONE)
+            rule(series("openrouter/auto","openrouter/free"), Encoding.NONE),
+            rule(series("google/gemini-2.5","google/gemini-3","google/gemini-4"), Encoding.ROUTER, LOW, MEDIUM, HIGH),
+            rule(series("openai/o1","openai/o3","openai/o4","openai/gpt-5","openai/gpt-6",
+                "anthropic/claude-3.7","anthropic/claude-4","anthropic/claude-opus-4","anthropic/claude-sonnet-4",
+                "anthropic/claude-haiku-4","anthropic/claude-opus-5","anthropic/claude-sonnet-5","anthropic/claude-haiku-5",
+                "deepseek/deepseek-r1","deepseek/deepseek-v4","z-ai/glm-5","moonshotai/kimi-k3",
+                "minimax/minimax-m4","minimax/minimax-m3.1","x-ai/grok-4"), Encoding.ROUTER, LOW, MEDIUM, HIGH, MAX)
         ))
         put("gemini", listOf(
             rule(modelPattern("""gemini-2\.5-(?:pro|flash|flash-lite)(?:-(?:preview(?:-\d{2}-\d{2})?|\d{3}))?"""),
@@ -166,42 +194,40 @@ internal object ThinkingFields {
             rule(modelPattern("""gemini-(?:3-flash|3\.1-flash-lite|3\.5-flash(?:-lite)?|4-(?:hydrogen|neon|argon|carbon))(?:-(?:preview(?:-\d{2}-\d{2})?|\d{3}))?"""),
                 Encoding.EFFORT, LOW, MEDIUM, HIGH)
         ))
-        put("mimo", listOf(rule(mimoModels, Encoding.THINKING, OFF, ON, textContinuation = true)))
+        put("mimo", listOf(rule(series("mimo-v2.6"), Encoding.THINKING, OFF, ON, textContinuation = true)))
         put("zhipu-cn", listOf(
-            rule(ids("glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"), Encoding.THINKING_AND_EFFORT, LOW, HIGH, MAX),
-            rule(ids("glm-5.2"), Encoding.THINKING_AND_EFFORT, OFF, HIGH, MAX),
-            rule(ids("glm-5.1", "glm-5", "glm-5-turbo", "glm-5v-turbo", "glm-4.6", "glm-4.6v", "glm-4.5"),
-                Encoding.THINKING, OFF, ON),
-            rule(ids("glm-4.7", "glm-4.5v"), Encoding.NONE)
+            rule(series("glm-4.7","glm-4.5v"), Encoding.NONE),
+            rule(series("glm-5.4","glm-5.3"), Encoding.THINKING_AND_EFFORT, LOW, HIGH, MAX),
+            rule(series("glm-5.2"), Encoding.THINKING_AND_EFFORT, OFF, HIGH, MAX),
+            rule(series("glm-5.1","glm-5"), Encoding.THINKING, OFF, ON),
+            rule(series("glm-4.6","glm-4.5"), Encoding.THINKING, OFF, ON)
         ))
         val moonshot = listOf(
-            rule(kimiK3, Encoding.EFFORT, LOW, HIGH, MAX, textContinuation = true),
-            rule(ids("kimi-k2.6", "kimi-k2.5"), Encoding.THINKING, OFF, ON),
-            rule(ids("kimi-k2.7-code", "kimi-k2.7-code-highspeed"), Encoding.NONE)
+            rule(series("kimi-k2.7-code"), Encoding.NONE),
+            rule(series("kimi-k3"), Encoding.EFFORT, LOW, HIGH, MAX, textContinuation = true),
+            rule(series("kimi-k2.6","kimi-k2.5"), Encoding.THINKING, OFF, ON)
         )
         put("moonshot", moonshot)
         put("moonshot-cn", moonshot)
         val miniMax = listOf(
-            rule(miniMaxEffort, Encoding.EFFORT, LOW, MEDIUM, HIGH, MAX, textContinuation = true),
-            rule(ids("minimax-m3"), Encoding.ADAPTIVE, OFF, ON)
+            rule(series("minimax-m4","minimax-m3.1-flash"), Encoding.EFFORT, LOW, MEDIUM, HIGH, MAX, textContinuation = true),
+            rule(series("minimax-m3"), Encoding.ADAPTIVE, OFF, ON)
         )
         put("minimax-cn", miniMax)
         put("minimax-intl", miniMax)
         val stepfun = listOf(
-            rule(ids("step-5"), Encoding.EFFORT, LOW, MEDIUM, HIGH, MAX),
-            rule(ids("step-5-preview", "step-3.7-flash"), Encoding.EFFORT, LOW, MEDIUM, HIGH),
-            rule(ids("step-3.5-flash"), Encoding.EFFORT, LOW, HIGH)
+            rule(series("step-5-preview"), Encoding.EFFORT, LOW, MEDIUM, HIGH),
+            rule(series("step-5"), Encoding.EFFORT, LOW, MEDIUM, HIGH, MAX),
+            rule(series("step-3.7-flash"), Encoding.EFFORT, LOW, MEDIUM, HIGH),
+            rule(series("step-3.5-flash"), Encoding.EFFORT, LOW, HIGH)
         )
         put("stepfun-cn", stepfun)
         put("stepfun-intl", stepfun)
         put("ark-cn", listOf(
-            rule(ids("doubao-seed-evolving", "doubao-seed-2-1-pro-260915", "doubao-seed-2-1-lite-260915", "doubao-seed-2-1-pro-260628",
-                "doubao-seed-2-1-turbo-260628", "doubao-seed-2-0-pro-260215", "doubao-seed-2-0-lite-260428",
-                "doubao-seed-2-0-mini-260428", "doubao-seed-character-260628"), Encoding.EFFORT, OFF, LOW, MEDIUM, HIGH),
-            rule(ids("deepseek-v4-1-flash-260910", "deepseek-v4-1-flash-261017", "deepseek-v4-1-flash-economy-261017",
-                "deepseek-v4-flash-ga-260731", "deepseek-v4-pro-ga-260813"), Encoding.EFFORT, OFF, LOW, HIGH, MAX),
-            rule(ids("glm-5-4-261123", "glm-5-3-flash-260828", "kimi-k3-1-pro-261024"), Encoding.EFFORT, LOW, HIGH, MAX),
-            rule(ids("glm-5-2-260617"), Encoding.EFFORT, OFF, HIGH, MAX)
+            rule(series("glm-5-2"), Encoding.EFFORT, OFF, HIGH, MAX),
+            rule(series("glm-5-4","glm-5-3","kimi-k3"), Encoding.EFFORT, LOW, HIGH, MAX),
+            rule(series("deepseek-v4"), Encoding.EFFORT, OFF, LOW, HIGH, MAX),
+            rule(series("doubao-seed"), Encoding.EFFORT, OFF, LOW, MEDIUM, HIGH)
         ))
         put("bailian-cn", listOf(
             rule(dated("qwen4-max", "qwen4-35b-a3b"), Encoding.EFFORT, OFF, LOW, HIGH, MAX),
@@ -237,10 +263,10 @@ internal object ThinkingFields {
             ), Encoding.ENABLE, OFF, ON)
         ))
         val tokenHub = listOf(
-            rule(ids("deepseek-v4-pro", "deepseek-v4-flash"), Encoding.THINKING_OFF_OR_EFFORT, OFF, LOW, HIGH, MAX),
-            rule(ids("hy4", "hy4-flash"), Encoding.THINKING, OFF, ON),
-            rule(ids("hy3"), Encoding.THINKING_OFF_OR_EFFORT, OFF, LOW, HIGH),
-            rule(ids("glm-5.3", "glm-5.4", "kimi-k3", "kimi-k3.1-pro"), Encoding.EFFORT, LOW, HIGH, MAX)
+            rule(series("deepseek-v4-pro","deepseek-v4-flash"), Encoding.THINKING_OFF_OR_EFFORT, OFF, LOW, HIGH, MAX),
+            rule(series("hy4"), Encoding.THINKING, OFF, ON),
+            rule(series("hy3"), Encoding.THINKING_OFF_OR_EFFORT, OFF, LOW, HIGH),
+            rule(series("glm-5.3","glm-5.4","kimi-k3"), Encoding.EFFORT, LOW, HIGH, MAX)
         )
         put("tokenhub-cn", tokenHub)
         put("tokenhub-intl", tokenHub)
@@ -271,10 +297,11 @@ internal object ThinkingFields {
     }
 
     private fun findRule(config: ModelConfig): Rule? {
-        val providerRules = rules[config.providerId] ?: return null
-        if (!officialBase(config, config.providerId)) return null
         val model = config.modelId.trim().lowercase(Locale.ROOT)
         if (nonChatVariant.containsMatchIn(model)) return null
+        catalogRule(config)?.let { return it }
+        val providerRules = rules[config.providerId] ?: return null
+        if (!officialBase(config, config.providerId)) return null
         return providerRules.firstOrNull { it.model(model) }
     }
 
@@ -296,8 +323,8 @@ internal object ThinkingFields {
         val protocol = ChatWireProtocol.of(config)
         val anthropic = protocol == ChatWireProtocol.ANTHROPIC_MESSAGES
         val responses = protocol == ChatWireProtocol.OPENAI_RESPONSES
-        if (ProviderCatalog.isManual(ProviderPresets.get(config.providerId))) {
-            if (config.thinkingCustom.isBlank() || customError(config.thinkingCustom, anthropic, responses) != null) return
+        if (!config.embedding && config.thinkingCustom.isNotBlank()) {
+            if (customError(config.thinkingCustom, anthropic, responses) != null) return
             val extra = JSONObject(config.thinkingCustom.trim())
             val maxTokens = body.optInt("max_tokens", body.optInt("max_output_tokens", Int.MAX_VALUE))
             extra.keys().forEach { key ->
@@ -319,19 +346,48 @@ internal object ThinkingFields {
         rule.encoding.fields(selected, limit).forEach { (key, value) -> body.put(key, value) }
     }
 
-    fun customError(raw: String, anthropic: Boolean = false, responses: Boolean = false): String? {
+    /** Dynamic send-time conflict hint for a saved config whose route or protocol changed after it was saved. */
+    fun runtimeConflict(config: ModelConfig): String? {
+        if (config.embedding || config.thinkingCustom.isBlank()) return null
+        val protocol = ChatWireProtocol.of(config)
+        return customError(
+            config.thinkingCustom,
+            protocol == ChatWireProtocol.ANTHROPIC_MESSAGES,
+            protocol == ChatWireProtocol.OPENAI_RESPONSES
+        )?.let { "推理参数与当前接口冲突：$it" }
+    }
+
+    fun customError(raw: String, anthropic: Boolean = false, responses: Boolean = false): String? =
+        customErrorFor(raw, anthropic, responses, legacyInclude = false)
+
+    /** Persistence-only compatibility: 2.0.0 Responses configs could legally save `include`. */
+    fun persistedCustomError(raw: String, anthropic: Boolean = false, responses: Boolean = false): String? =
+        customErrorFor(raw, anthropic, responses, legacyInclude = responses)
+
+    private fun customErrorFor(raw: String, anthropic: Boolean, responses: Boolean, legacyInclude: Boolean): String? {
         if (raw.isBlank()) return null
         val value = raw.trim()
         if (!value.startsWith("{")) return "请填一段花括号包起来的设置，例如 {\"reasoning_effort\":\"high\"}"
         val obj = runCatching { JSONObject(value) }.getOrNull() ?: return "这段写法有问题，检查一下括号、引号和逗号。"
         if (obj.length() == 0) return "这段是空的，填上内容或者留空都可以。"
-        val reserved = if (responses) responsesProtected else if (anthropic) anthropicProtected else protected
+        val reserved = when {
+            responses -> if (legacyInclude) responsesProtected - "include" else responsesProtected
+            anthropic -> anthropicProtected
+            else -> protected
+        }
         val blocked = obj.keys().asSequence().filter { it in reserved }.toList()
         if (blocked.isNotEmpty()) return "这里不能写 ${blocked.joinToString("、")}，这些程序自己会填。"
         return null
     }
 
     fun describe(config: ModelConfig): String {
+        if (!config.embedding && config.thinkingCustom.isNotBlank()) {
+            val protocol = ChatWireProtocol.of(config)
+            return if (customError(config.thinkingCustom, protocol == ChatWireProtocol.ANTHROPIC_MESSAGES,
+                    protocol == ChatWireProtocol.OPENAI_RESPONSES) != null)
+                "当前自定义推理参数有误，请修正或清空。"
+            else "已启用自定义推理参数，将按下方自定义字段发送。"
+        }
         val rule = findRule(config)
         val stored = mode(config.thinkingMode)
         val selected = effectiveMode(stored, rule?.modes.orEmpty())

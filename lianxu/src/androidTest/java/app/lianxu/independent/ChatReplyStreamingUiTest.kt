@@ -434,9 +434,12 @@ class ChatReplyStreamingUiTest {
         assertTrue(vm.chatPreview!!.tools.isEmpty())
         allowBody.complete(Unit)
         ui.waitUntil(10000){vm.chatPreview?.tools?.singleOrNull()?.state=="failed"&&vm.chatPreview?.text=="刚才没删掉，还没有找到那条消息。\n\n"&&vm.chatPreview!!.visible>=1}
-        val liveLabel=hasText("没记住") and hasAnyAncestor(hasTestTag("reply-preview-$owner"))
-        ui.waitUntil(5000){ui.onAllNodes(liveLabel).fetchSemanticsNodes().isNotEmpty()}
-        ui.onNode(liveLabel).performScrollTo().assertIsDisplayed()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("top-slot-capsule").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("这次没记下").assertIsDisplayed()
+        ui.onNodeWithTag("top-slot-capsule").performClick()
+        ui.onNodeWithTag("top-slot-step-${vm.chatPreview!!.tools.single().id}").assertExists()
+        ui.onNodeWithText("失败").assertExists()
+        assertEquals(1,ui.onAllNodesWithText("删好了。").fetchSemanticsNodes().size)
         assertEquals(TurnState.PENDING,vm.turns.single{it.id==turn.id}.state)
         ui.onNodeWithText("删好了。").assertExists()
         ui.onNodeWithText("刚才没删掉，还没有找到那条消息。").assertExists()
@@ -464,17 +467,16 @@ class ChatReplyStreamingUiTest {
         ui.onNodeWithTag("thinking-toggle-$owner").assertExists()
         allowBody.complete(Unit)
         ui.waitUntil(10000){vm.chatPreview?.reasoning=="先去翻翻旧记录。翻完了，没找到。"}
-        // Thinking continues after the tool, so the same panel re-opens with the receipt inside it.
-        ui.onNodeWithTag("thinking-text-$owner-0").assertExists()
-        ui.onNodeWithTag("thinking-text-$owner-1").assertExists()
+        // 顶部单槽接手失败回执，正文思考保持一条连续卡；未被吸收的过场语只显示一次。
+        ui.waitUntil(10000){ui.onAllNodesWithTag("top-slot-capsule").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("thinking-toggle-$owner").assertExists()
+        ui.onNodeWithText("先去翻翻旧记录。翻完了，没找到。").assertExists()
         val preview=requireNotNull(vm.chatPreview)
-        assertEquals(1,preview.thinkingBreaks.size)
-        assertEquals(preview.tools.single().id,preview.thinkingBreaks.single().toolId)
-        ui.onNodeWithText("先去翻翻旧记录。").assertExists()
-        ui.onNodeWithText("翻完了，没找到。").assertExists()
-        val liveLabel=hasText("没记住") and hasAnyAncestor(hasTestTag("reply-preview-$owner"))
-        ui.waitUntil(5000){ui.onAllNodes(liveLabel).fetchSemanticsNodes().isNotEmpty()}
-        ui.onNode(liveLabel).assertExists()
+        assertEquals(1,preview.tools.size)
+        ui.onNodeWithTag("top-slot-capsule").performClick()
+        ui.onNodeWithTag("top-slot-step-${preview.tools.single().id}").assertExists()
+        ui.onNodeWithText("失败").assertExists()
+        assertEquals(1,ui.onAllNodesWithText("删好了。").fetchSemanticsNodes().size)
         assertEquals(TurnState.PENDING,vm.turns.single{it.id==turn.id}.state)
         screenshot("07-thinking-continues-after-tool")
         finish.complete(Unit)

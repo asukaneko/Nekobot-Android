@@ -946,8 +946,9 @@ internal object ResearchRuntime {
                 val request=researchReplyRequest(store,friend,prompts,persona,original,task.source,block,primary.config,
                     status=ResearchReply.statusLine(facts))
                 check(current() && tasks.canSend(task)) { "模型配置已变化" }
+                val voiceAccount = BreezeVoiceAccount(store.applicationContext)
                 val offer = ResearchDelivery.offer(request, primary.config, StickerCandidates.load(store),
-                    BreezeVoiceAccount(store.applicationContext).target(task.role))
+                    voiceAccount.target(task.role), voiceAccount.voiceDirector(task.role))
                 val result = client.complete(primary.config, primary.key, offer.request)
                 val reply = if (result is TextChatResult.Success) ResearchDelivery.compose(offer, result) else null
                 check(reply != null) { "资料回复未完成" }
@@ -1383,7 +1384,8 @@ internal object ResearchRuntime {
             if(t.state=="working" || t.state=="queued")return false
             val message=tasks.deliver(id,rendered=t.stamp.endsWith(RENDERING)){validStamp(store,access,t.backend,it)}
             if(message!=null){
-                notificationLock.withLock {
+                notificationLock.lock()
+                try {
                     if(tasks.notificationPending(id)){
                         val delivered = tasks.one(id)
                         if (delivered?.state == "done" && delivered.layout != null)
@@ -1393,7 +1395,7 @@ internal object ResearchRuntime {
                         }
                         tasks.notified(id)
                     }
-                }
+                } finally { notificationLock.unlock() }
                 refresh(store,vault)
                 return true
             }

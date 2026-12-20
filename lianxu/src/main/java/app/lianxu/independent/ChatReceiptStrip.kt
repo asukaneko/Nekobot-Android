@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -95,11 +96,24 @@ internal class ReplyReceipt(
     }
 }
 
+internal fun replyReceiptWrites(finished:List<ChatToolActivity>):List<ChatToolActivity> {
+    val rawWrites=finished.filter { it.tool=="agent_memory_update" }
+    val landedOps=rawWrites.filter { it.canOpenMemory && !it.retracts && !it.operation.isNullOrBlank() }
+        .map { it.attempt to it.operation!! }.toSet()
+    return rawWrites.filterNot { item ->
+        item.state=="failed" && !item.retracts && (
+            item.operation==ChatToolActivity.PARAM_ERROR_WRITE ||
+            item.operation?.startsWith(ChatToolActivity.RETRIED_WRITE_PREFIX)==true &&
+                (item.attempt to item.operation.removePrefix(ChatToolActivity.RETRIED_WRITE_PREFIX)) in landedOps
+        )
+    }
+}
+
 @Composable internal fun rememberReplyReceipt(activities:List<ChatToolActivity>,research:ResearchTask?,batches:List<MemoryPill>) =
     remember(activities,research,batches) {
         val finished = activities.filter { it.belowReply() }
         val recalls=finished.filter { it.tool in ChatToolActivity.RECALL_TOOLS }
-        val writes=finished.filter { it.tool=="agent_memory_update" }
+        val writes=replyReceiptWrites(finished)
         val sources=if (research?.state=="done") ResearchEvidence.decode(research.evidence) else emptyList()
         ReplyReceipt(recalls,writes,
             visibleReceiptBatches(batches,recalls.isNotEmpty()||writes.isNotEmpty()||sources.isNotEmpty()),sources)
@@ -130,16 +144,36 @@ internal class ReplyReceipt(
     }
 }
 
+internal enum class ReceiptTab(val key:String) { WRITE("write"), RECALL("recall"), RECORD("record"), SOURCE("source") }
+private data class ReceiptSection(val tab:ReceiptTab,val tabLabel:String)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun ReplyReceiptSheet(receipt:ReplyReceipt,
     loadRecall:suspend(List<ChatToolActivity>)->List<RecallContentPart>,loadMemory:suspend(String)->StoredMemory?,
-    loadBatch:suspend(String)->MemoryPillDetails,onDismiss:()->Unit) {
+    loadBatch:suspend(String)->MemoryPillDetails,ownerId:Any?=null,onDismiss:()->Unit) {
     val windowHeight=with(LocalDensity.current){LocalWindowInfo.current.containerSize.height.toDp()}
     val title=when {
         receipt.sources.isEmpty() -> "这条回复的记忆记录"
         !receipt.hasMemory -> "参考来源（"+receipt.sources.size+"）"
         else -> "这条回复的记忆与来源"
     }
+    val hasMemoryGroup=receipt.writes.isNotEmpty()||receipt.batches.isNotEmpty()
+    val writesDone=hasMemoryGroup&&receipt.saved>0&&receipt.writes.all{it.canOpenMemory}
+    val recallsDone=receipt.recalled>0&&receipt.recallsFound
+    val sections=buildList {
+        if(hasMemoryGroup)add(ReceiptSection(if(writesDone)ReceiptTab.WRITE else ReceiptTab.RECORD,if(writesDone)"刚记下" else "记忆记录"))
+        if(receipt.recalls.isNotEmpty())add(ReceiptSection(ReceiptTab.RECALL,if(recallsDone)"想起的回忆" else "回想记录"))
+        if(receipt.sources.isNotEmpty())add(ReceiptSection(ReceiptTab.SOURCE,"参考来源"))
+    }
+    val defaultTab=when {
+        sections.any{it.tab==ReceiptTab.WRITE}->ReceiptTab.WRITE
+        sections.any{it.tab==ReceiptTab.RECALL}->ReceiptTab.RECALL
+        sections.any{it.tab==ReceiptTab.RECORD}->ReceiptTab.RECORD
+        else->ReceiptTab.SOURCE
+    }
+    var selectedTab by remember(ownerId,sections.map{it.tab}) { mutableStateOf(defaultTab) }
+    val activeTab=if(sections.any{it.tab==selectedTab})selectedTab else defaultTab
+    val showTabs=sections.size>=2
     ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
         containerColor=ChatBarBackground,shape=RoundedCornerShape(topStart=22.dp,topEnd=22.dp),
         dragHandle=null,modifier=Modifier.testTag("receipt-sheet")) {
@@ -152,57 +186,95 @@ internal class ReplyReceipt(
                     Box(Modifier.size(26.dp).background(Accent,RoundedCornerShape(50)),contentAlignment=Alignment.Center){Text("×",color=Ink,style=MaterialTheme.typography.titleMedium)}
                 }
             }
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=20.dp),
-                verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                if(receipt.recalls.isNotEmpty()) {
-                    val allFound=receipt.recalled>0 && receipt.recallsFound
-                    SectionLabel(if(allFound)"想起的回忆（"+receipt.recalled+"）" else "回想记录")
-                    val parts by key(receipt.recalls,loadRecall) { produceState<List<RecallContentPart>?>(null) {
-                        value=try { loadRecall(receipt.recalls) } catch(e:CancellationException){throw e}
-                        catch(_:Exception){unavailableRecallContents(receipt.recalls)}
-                    } }
-                    if(parts==null) DetailCard { DetailText("正在读取…") }
-                    parts.orEmpty().forEach { part -> DetailCard {
-                        when(part) {
-                            is RecallContentPart.Text -> DetailText(part.value)
-                            is RecallContentPart.Status -> {DetailText(part.value);if(part.detail.isNotBlank())DetailText(part.detail)}
-                            RecallContentPart.Deleted -> DetailText("内容已删除")
-                            RecallContentPart.Unavailable -> DetailText("详情不可用")
+            if(showTabs){
+                Row(Modifier.fillMaxWidth().padding(top=8.dp,bottom=8.dp).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    sections.forEach{section->
+                        val active=section.tab==activeTab
+                        Box(Modifier.clip(RoundedCornerShape(50)).background(if(active)Accent else Paper)
+                            .border(.5.dp,if(active)Accent else Line,RoundedCornerShape(50))
+                            .clickable(role=Role.Tab){selectedTab=section.tab}
+                            .testTag("receipt-tab-${section.tab.key}").padding(horizontal=12.dp,vertical=6.dp)) {
+                            Text(section.tabLabel,style=MaterialTheme.typography.labelMedium,color=if(active)Ink else Muted,maxLines=1)
                         }
-                    } }
-                }
-                if(receipt.writes.isNotEmpty() || receipt.batches.isNotEmpty()) {
-                    SectionLabel(if(receipt.saved>0 && receipt.writes.all{it.canOpenMemory}) "刚记下的事（"+receipt.saved+"）" else "记忆记录")
-                    receipt.writes.forEach { item -> DetailCard {
-                        if(!item.canOpenMemory) {DetailText(item.label());if(item.detail.isNotBlank())DetailText(item.detail)}
-                        else {
-                            val memory by key(item.memoryId,loadMemory) {produceState<ChatMemoryPeek>(ChatMemoryPeek.Loading) {
-                                value=try{memoryPeekOf(loadMemory(requireNotNull(item.memoryId)))}catch(e:CancellationException){throw e}catch(_:Exception){ChatMemoryPeek.Unreadable}
-                            }}
-                            val text=when(val peek=memory) { ChatMemoryPeek.Loading->"正在读取…";ChatMemoryPeek.Deleted->"这条记忆已删除"
-                                ChatMemoryPeek.Unreadable->"暂时读不到这条记忆";is ChatMemoryPeek.Saved->peek.text }
-                            Text(text,Modifier.testTag("memory-peek-"+item.id),color=Ink,style=MaterialTheme.typography.bodyMedium)
-                        }
-                    } }
-                    receipt.batches.forEach { pill ->
-                        val batch by key(pill.batchId,loadBatch) { produceState<MemoryPillDetails?>(null) {
-                            value=try{loadBatch(pill.batchId)}catch(e:CancellationException){throw e}catch(_:Exception){MemoryPillDetails.Unavailable}
-                        } }
-                        when(val details=batch) {
-                            null->DetailCard { DetailText("正在读取…") }
-                            MemoryPillDetails.Unavailable->DetailCard { DetailText("详情不可用") }
-                            is MemoryPillDetails.Available->if(details.items.isEmpty())DetailCard { DetailText("本次没有新增或更新的记忆") }
-                                else details.items.forEach { row->DetailCard { DetailText((row.text?:"已删除")+if(row.updated)"（已更新）" else "") } }
-                        }
-                    }
-                }
-                if(receipt.sources.isNotEmpty()) {
-                    if(receipt.hasMemory) SectionLabel("参考来源（"+receipt.sources.size+"）")
-                    Column(Modifier.fillMaxWidth().testTag("research-sources"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        receipt.sources.forEachIndexed { index, source -> key(source.url) { SourceDetailCard(source, index) } }
                     }
                 }
             }
+            key(ownerId,activeTab){
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=20.dp),
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    if(activeTab==ReceiptTab.RECALL&&receipt.recalls.isNotEmpty()) {
+                        val allFound=recallsDone
+                        SectionLabel(if(allFound)"想起的回忆（"+receipt.recalled+"）" else "回想记录")
+                        val parts by key(receipt.recalls,loadRecall) { produceState<List<RecallContentPart>?>(null) {
+                            value=try { loadRecall(receipt.recalls) } catch(e:CancellationException){throw e}
+                            catch(_:Exception){unavailableRecallContents(receipt.recalls)}
+                        } }
+                        if(parts==null) DetailCard { DetailText("正在读取…") }
+                        parts.orEmpty().forEachIndexed { index, part -> DetailCard {
+                            when(part) {
+                                is RecallContentPart.Text -> FoldableRecallText(part.value,index)
+                                is RecallContentPart.Status -> {DetailText(part.value);if(part.detail.isNotBlank())DetailText(part.detail)}
+                                RecallContentPart.Deleted -> DetailText("内容已删除")
+                                RecallContentPart.Unavailable -> DetailText("详情不可用")
+                            }
+                        } }
+                    }
+                    if((activeTab==ReceiptTab.WRITE||activeTab==ReceiptTab.RECORD)&&hasMemoryGroup) {
+                        SectionLabel(if(writesDone) "刚记下的事（"+receipt.saved+"）" else "记忆记录")
+                        receipt.writes.forEach { item -> DetailCard {
+                            if(!item.canOpenMemory) {DetailText(item.label());if(item.detail.isNotBlank())DetailText(item.detail)}
+                            else {
+                                val memory by key(item.memoryId,loadMemory) {produceState<ChatMemoryPeek>(ChatMemoryPeek.Loading) {
+                                    value=try{memoryPeekOf(loadMemory(requireNotNull(item.memoryId)))}catch(e:CancellationException){throw e}catch(_:Exception){ChatMemoryPeek.Unreadable}
+                                }}
+                                val text=when(val peek=memory) { ChatMemoryPeek.Loading->"正在读取…";ChatMemoryPeek.Deleted->"这条记忆已删除"
+                                    ChatMemoryPeek.Unreadable->"暂时读不到这条记忆";is ChatMemoryPeek.Saved->peek.text }
+                                Text(text,Modifier.testTag("memory-peek-"+item.id),color=Ink,style=MaterialTheme.typography.bodyMedium)
+                            }
+                        } }
+                        receipt.batches.forEach { pill ->
+                            val batch by key(pill.batchId,loadBatch) { produceState<MemoryPillDetails?>(null) {
+                                value=try{loadBatch(pill.batchId)}catch(e:CancellationException){throw e}catch(_:Exception){MemoryPillDetails.Unavailable}
+                            } }
+                            when(val details=batch) {
+                                null->DetailCard { DetailText("正在读取…") }
+                                MemoryPillDetails.Unavailable->DetailCard { DetailText("详情不可用") }
+                                is MemoryPillDetails.Available->if(details.items.isEmpty())DetailCard { DetailText("本次没有新增或更新的记忆") }
+                                    else details.items.forEach { row->DetailCard {
+                                        if(row.updated){
+                                            Row(Modifier.clip(RoundedCornerShape(50)).background(Accent).padding(horizontal = 8.dp, vertical = 2.dp)
+                                                .testTag("batch-memory-updated-${row.id}"),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(5.dp)){
+                                                Box(Modifier.size(5.dp).background(GreenText.copy(alpha = 0.75f),CircleShape))
+                                                Text("已更新旧记忆",color = GreenText,style = MaterialTheme.typography.labelSmall,maxLines = 1)
+                                            }
+                                        }
+                                        DetailText(row.text ?: "已删除")
+                                    } }
+                            }
+                        }
+                    }
+                    if(activeTab==ReceiptTab.SOURCE&&receipt.sources.isNotEmpty()) {
+                        if(receipt.hasMemory) SectionLabel("参考来源（"+receipt.sources.size+"）")
+                        Column(Modifier.fillMaxWidth().testTag("research-sources"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            receipt.sources.forEachIndexed { index, source -> key(source.url) { SourceDetailCard(source, index) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun FoldableRecallText(text:String,index:Int){
+    var expanded by remember(text){mutableStateOf(false)}
+    var overThreeLines by remember(text){mutableStateOf(false)}
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Text(text,Modifier.testTag("recall-text-$index"),style=MaterialTheme.typography.bodyMedium,color=Ink,
+            maxLines=if(expanded)Int.MAX_VALUE else 3,overflow=TextOverflow.Ellipsis,
+            onTextLayout={layout->if(!expanded&&layout.hasVisualOverflow)overThreeLines=true})
+        if(overThreeLines) Box(Modifier.testTag("recall-toggle-$index").clip(RoundedCornerShape(50))
+            .clickable(role=Role.Button){expanded=!expanded}.minimumInteractiveComponentSize().padding(horizontal=4.dp),contentAlignment=Alignment.Center){
+            Text(if(expanded)"收起" else "展开全文",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
         }
     }
 }

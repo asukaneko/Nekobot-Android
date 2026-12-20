@@ -68,7 +68,9 @@ internal suspend fun readMemorySummary(
 class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingRepository,private val access:ModelAccess,private val client:TextChatClient,private val changed:suspend()->Unit,private val summaryTimeoutMillis:Long=300_000,private val replyWaitMillis:Long=120_000) {
     companion object {private val session=UUID.randomUUID().toString()}
     private val batches=MemoryBatchRepository(repo)
-    private val vectors=MemoryVectorIndex(repo,access)
+    internal var indexEmbeddingClient:MemoryEmbeddingClient?=null
+    internal var afterCachePageHook:suspend (String)->Unit={}
+    private val vectors:MemoryVectorIndex get()=MemoryVectorIndex(repo,access,indexEmbeddingClient?:HttpsMemoryEmbeddingClient(),afterCachePage={afterCachePageHook(it)})
     internal var semanticEmbeddingClient:MemoryEmbeddingClient?=null
     private val background=RoleBackgroundJobs(scope)
     // A role owns its chain between batch leases. The value controls the chat notice.
@@ -84,7 +86,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
     private fun modelCalled(code:String)=code.startsWith("MODEL_")||MemoryRepairFeedback.repairable(code)||code=="LATE_DISCARDED"
     private val active=ConcurrentHashMap<String,Active>()
     fun cancel(friendId:String){guard.stop(friendId);background.cancel(friendId)}
-    fun afterChat(friendId:String){background.launch(friendId,Diagnostics.context("memory")){try{repo.maintainCore(friendId);catchUp(friendId);vectors.index(friendId)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.after_chat.failed",e)}}}
+    fun afterChat(friendId:String){background.launch(friendId,Diagnostics.context("memory")){try{repo.maintainCore(friendId);catchUp(friendId,indexAfter=false);vectors.index(friendId)}catch(e:CancellationException){throw e}catch(e:Exception){Diagnostics.failure("memory.after_chat.failed",e)}}}
     suspend fun recover(){
         batches.recoverAbandoned(session)
         val friends=repo.store.friends()
@@ -96,42 +98,47 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                 }
             } else if(info!=null&&(info.first in setOf("WAITING","PENDING")||info.third=="INTERRUPTED"))background.launch(f.id){catchUp(f.id,forceFirst=true)}}
     }
-    internal suspend fun catchUp(friendId: String, forceFirst: Boolean = false, manualRetry: Boolean = false): ProcessingRun {
+    internal suspend fun catchUp(friendId: String, forceFirst: Boolean = false, manualRetry: Boolean = false, indexAfter: Boolean = true): ProcessingRun {
         val previous = catchingUp.getAndUpdate { if (friendId in it) it else it + (friendId to forceFirst) }
         if (friendId in previous) return ProcessingRun(false, "BUSY")
         // 同一个 ProgressTracker 贯穿多批追平，finally 按 runId 清理（无副作用，可先于 try 创建）。
         val chaseTracker=ProgressTracker(java.util.UUID.randomUUID().toString())
-        try {
-            val historyBudget: Int? = if (repo.memoryRules().first.adaptiveContext) {
+        val result=try {
+            val adaptive=repo.memoryRules().first.adaptiveContext
+            val historyBudget: Int? = if (adaptive) {
                 // 无聊天模型时安全跳过：算不出活跃历史预算就不追平。
-                val chat = access.credential(ModelPurpose.CHAT) ?: return ProcessingRun(true)
-                AdaptiveContext.inputLimit(chat.config.contextTokens, chat.config.outputTokens)
+                access.credential(ModelPurpose.CHAT)?.let{AdaptiveContext.inputLimit(it.config.contextTokens, it.config.outputTokens)}
             } else null
-            var entered = forceFirst
-            return catchUpBatches(forceFirst, needsBatch = {
-                val rules = repo.memoryRules().first
-                if (rules.adaptiveContext) {
-                    val budget = historyBudget ?: return@catchUpBatches false
-                    val sources = repo.recentSources(friendId)
-                    val tokens = sources.sumOf { it.tokens }
-                    if (!entered) {
-                        entered = true
-                        AdaptiveContext.needsSummary(tokens, budget, sources.size)
-                    } else AdaptiveContext.aboveTarget(tokens, budget, sources.size) && sources.size > 1
-                } else {
-                    val count = repo.recentSourceCount(friendId)
-                    if (count > rules.recentRounds.toLong() + rules.summaryRounds) {
-                        catchingUp.update { it + (friendId to true) }
+            if(adaptive&&historyBudget==null) ProcessingRun(true)
+            else {
+                var entered = forceFirst
+                catchUpBatches(forceFirst, needsBatch = {
+                    val rules = repo.memoryRules().first
+                    if (rules.adaptiveContext) {
+                        val budget = historyBudget ?: return@catchUpBatches false
+                        val sources = repo.recentSources(friendId)
+                        val tokens = sources.sumOf { it.tokens }
+                        if (!entered) {
+                            entered = true
+                            AdaptiveContext.needsSummary(tokens, budget, sources.size)
+                        } else AdaptiveContext.aboveTarget(tokens, budget, sources.size) && sources.size > 1
+                    } else {
+                        val count = repo.recentSourceCount(friendId)
+                        if (count > rules.recentRounds.toLong() + rules.summaryRounds) {
+                            catchingUp.update { it + (friendId to true) }
+                        }
+                        count > rules.recentRounds
                     }
-                    count > rules.recentRounds
+                }) { force ->
+                    ensureRoom(friendId, forceOne = force, manualRetry = force && manualRetry, singleBatch = true, historyBudget = historyBudget, continueToTarget = entered, progressTracker = chaseTracker)
                 }
-            }) { force ->
-                ensureRoom(friendId, forceOne = force, manualRetry = force && manualRetry, singleBatch = true, historyBudget = historyBudget, continueToTarget = entered, progressTracker = chaseTracker)
             }
         } finally {
             catchingUp.update { it - friendId }
             guard.clearProgress(friendId, chaseTracker.runId)
         }
+        if(indexAfter&&result.changed)background.launch(friendId){vectors.index(friendId)}
+        return result
     }
 
     private suspend fun status(id:String):Triple<String,Int,String> = repo.read{db->db.rawQuery("SELECT state,attempt,error FROM memory_batches WHERE id=?",arrayOf(id)).use{if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),if(it.isNull(2))"" else it.getString(2)) else Triple("",0,"")}}
@@ -311,7 +318,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
                         tracker?.let{publishProgress(it,it.completedBatches,work.targets.size,repo.recentSources(friendId))}
                         modelStatus.recordCall(credentials.config.id,"总结",true,"")
                         batches.clearFailure(friendId)
-                        finished=true;didChange=true;changed();background.launch(friendId){vectors.index(friendId)};break
+                        finished=true;didChange=true;changed();break
                     }catch(e:CancellationException){throw e}
                     catch(e:ReplyGateBusy){
                         attempts.void(token)
@@ -495,7 +502,7 @@ class MemoryEngine(private val scope:CoroutineScope,private val repo:ProcessingR
             changed()
         }else {
             val snapshot=batches.previewSemantic(work,staged){current()}
-            val index=semanticEmbeddingClient?.let{MemoryVectorIndex(repo,access,it)}?:vectors
+            val index=semanticEmbeddingClient?.let{MemoryVectorIndex(repo,access,it,afterCachePage={afterCachePageHook(it)})}?:vectors
             val result=MemorySemanticDeduplicator(index,client).resolve(work,staged,snapshot,credentials,requireNotNull(embedding)){current()}
             if(!attempts.live(attempt))late()
             val committed=saveAfterReply(work,minOf(replyWaitMillis,(remainingMs()-10_000L).coerceAtLeast(1_000L))){batches.applySemantic(filledWork,staged,result.operations,snapshot,count,marker,{current()},lease,publish)}.also{

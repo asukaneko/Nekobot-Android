@@ -15,11 +15,32 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Per-config AES-GCM keys stay in AndroidKeyStore. Entire records live encrypted in noBackupFilesDir. */
-class ModelVault(context:Context,private val namespace:String="model-configs",private val store:Store?=null) {
+class ModelVault(private val context:Context,private val namespace:String="model-configs",private val store:Store?=null) {
     private val root=File(context.noBackupFilesDir,namespace).apply {mkdirs()}
     /** Non-secret scope for per-configuration status lines. */
     internal val statusNamespace get()=namespace
     internal val generationKey get()="model-vault-generation:$namespace"
+    private val catalogStore get()=ModelCatalogStore(context,namespace)
+    internal fun catalogSnapshot():ModelCatalogSnapshot{
+        ModelCatalogCache.get(namespace)?.let{return it}
+        val loaded=catalogStore.load()
+        ModelCatalogCache.publish(namespace,loaded)
+        return loaded
+    }
+    internal fun catalogEntry(config:ModelConfig):ModelDirectoryEntry?{
+        if(config.providerId!="opencode-go"||!ProviderRequestMetadata.verifiedGoBase(config.baseUrl))return null
+        return (ModelCatalogCache.get(namespace)?:catalogSnapshot()).find(config.modelId)
+    }
+    internal fun bindCatalog(config:ModelConfig):ModelConfig=config.withCatalog(catalogEntry(config))
+    /** Persist a refreshed Go directory without touching vault config versions, in-flight configs or key caches. */
+    internal fun publishCatalog(entries:List<ModelDirectoryEntry>):ModelCatalogSnapshot=AppMutationGate.read{
+        val saved=catalogStore.save(entries)
+        ModelCatalogCache.publish(namespace,saved)
+        ModelVaultCache.rebindConfigs(namespace,directory.canonicalPath){config->
+            config.withCatalog(if(config.providerId=="opencode-go"&&ProviderRequestMetadata.verifiedGoBase(config.baseUrl))saved.find(config.modelId) else null)
+        }
+        saved
+    }
     private val directory:File get(){
         val generation=store?.readableDatabase?.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(generationKey))?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
         require(generation.isEmpty()||generation.matches(Regex("[a-f0-9-]{36}")))
@@ -77,6 +98,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
         return Looper.myLooper()===main
     }
     private fun snapshot():ModelVaultCache.Snapshot = ModelVaultCache.getOrLoad(namespace,directory.canonicalPath,onMainThread()) {
+        val catalog=catalogSnapshot()
         val dir=directory
         val files=dir.listFiles()
         val records=files.orEmpty().filter {it.extension=="enc"}
@@ -92,7 +114,8 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
             val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true),j.optBoolean("stickerTextOnly",false),j.optBoolean("embedding",false))
             val secret=j.getString("key")
             require(validModelMetadata(config))
-            config to secret
+            val bound=if(config.providerId=="opencode-go"&&ProviderRequestMetadata.verifiedGoBase(config.baseUrl))config.withCatalog(catalog.find(config.modelId))else config
+            bound to secret
         } catch (e:Exception) {
             Diagnostics.event("model.record.unreadable", mapOf("type" to e.javaClass.simpleName))
             null

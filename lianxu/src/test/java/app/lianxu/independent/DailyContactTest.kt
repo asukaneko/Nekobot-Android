@@ -34,9 +34,15 @@ class DailyContactTest {
     @Test fun silenceIsCountedInUnansweredSends(){
         assertTrue(ContactPace(0,2,2).skip(at("09:00"),2))
         assertFalse(ContactPace(0,2,0).skip(at("09:00")))
-        assertTrue(ContactPace(0,3,0).skip(at("09:00")))
+        assertFalse(ContactPace(0,3,0).skip(at("09:00")))
+        assertTrue(ContactPace(0,4,3).skip(at("09:00"),2))
         assertTrue(ContactPace(at("08:50"),0,0).skip(at("09:00")))
         assertFalse(ContactPace(at("08:45"),0,0).skip(at("09:00")))
+        val facts=ContactPace(at("08:30"),3,2,at("08:30")).facts(at("09:00"),2)
+        assertEquals("上次用户发言：30 分钟前。此后连续主动发出 3 条（最近一条在 30 分钟前），今天共主动 2 条。每日上限 2 条。",facts)
+        val unansweredOnly=ContactPace(at("08:30"),3,2).facts(at("09:00"))
+        assertFalse(unansweredOnly.contains("最近一条在"))
+        assertTrue(unansweredOnly.endsWith("此后连续主动发出 3 条，今天共主动 2 条。当天次数不限。"))
     }
     @Test fun retryStopsAfterThreeAndSkipsAuth(){
         assertEquals(listOf(300000L,900000L,1800000L,null),(0..3).map(ContactFailures::retryDelay))

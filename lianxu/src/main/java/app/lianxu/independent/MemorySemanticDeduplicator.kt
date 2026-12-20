@@ -10,36 +10,65 @@ internal class MemorySemanticDeduplicator(private val vectors:MemoryVectorIndex,
     suspend fun resolve(work:MemoryWork,ops:List<JSONObject>,snapshot:MemoryBatchRepository.SemanticSnapshot,credential:ModelCredential,embedding:ModelCredential,current:()->Boolean):Result {
         if(snapshot.fresh.isEmpty())return Result(ops)
         var byText:Map<String,DoubleArray> = emptyMap()
+        suspend fun ensureCurrent(){currentCoroutineContext().ensureActive();rejectUnless(current(),"CANCELLED")}
         try{
             val result=withTimeoutOrNull(60000){
-                val changing=snapshot.fresh.map{it.memory.id}.toSet()
-                val facts=snapshot.fresh+snapshot.base.filter{it.id !in changing&&it.category.modern}.mapIndexed{i,m->SemanticFact("O${i+1}",m)}
-                // Bound optional work rather than risk an unbounded document/matrix allocation.
-                require(facts.size<=2048)
-                if(facts.none{a->a.operation!=null&&facts.any{b->a.memory.id!=b.memory.id&&a.memory.friendId==b.memory.friendId&&a.memory.about==b.memory.about}})return@withTimeoutOrNull Result(ops)
-                val byRef=vectors.semanticVectors(work.friendId,facts,embedding,current)
-                byText=facts.mapNotNull{fact->byRef[fact.ref]?.let{vectors.semanticText(fact.memory) to it}}.toMap()
-                val pairs=withContext(Dispatchers.Default){val job=currentCoroutineContext().job;MemorySemanticPlan.pairs(facts,byRef){job.ensureActive()}}
+                val fresh=snapshot.fresh
+                val changing=fresh.map{it.memory.id}.toSet()
+                val old=snapshot.base.filter{it.id !in changing&&it.category.modern}.mapIndexed{i,m->SemanticFact("O${i+1}",m)}
+                val freshAbouts=fresh.map{it.memory.about}.toSet()
+                val relevantOld=old.filter{it.memory.about in freshAbouts}
+                fun compatible(a:SemanticFact,b:SemanticFact)=a.memory.id!=b.memory.id&&a.memory.friendId==b.memory.friendId&&a.memory.about==b.memory.about
+                if(fresh.none{a->(fresh+relevantOld).any{b->compatible(a,b)}})return@withTimeoutOrNull Result(ops)
+                ensureCurrent()
+                val semantic=vectors.semanticVectors(work.friendId,fresh,relevantOld,embedding,current,snapshot.base){updated->byText=updated}
+                byText=semantic.byText
+                if(semantic.oldCapExceeded||semantic.matchedOld.size>64){
+                    Diagnostics.event("memory.semantic.fallback",mapOf("character" to work.friendId,"reason" to "suspect_cap"))
+                    return@withTimeoutOrNull Result(ops,byText)
+                }
+                val matchedFacts=fresh+semantic.matchedOld.map{it.first}
+                val map=matchedFacts.associateBy{it.ref}
+                val byRef=mutableMapOf<String,DoubleArray>()
+                for(f in fresh)byText[vectors.semanticText(f.memory)]?.let{byRef[f.ref]=it}
+                for((f,v) in semantic.matchedOld)byRef[f.ref]=v
+                val pairs=withContext(Dispatchers.Default){val job=currentCoroutineContext().job;MemorySemanticPlan.pairs(matchedFacts,byRef){job.ensureActive()}}
                 if(pairs.isEmpty()){Diagnostics.event("memory.semantic.no_suspects",mapOf("character" to work.friendId));return@withTimeoutOrNull Result(ops,byText)}
-                val map=facts.associateBy{it.ref};val groups=split(work,pairs,map,credential.config)
+                if(pairs.size>64){
+                    Diagnostics.event("memory.semantic.fallback",mapOf("character" to work.friendId,"reason" to "pair_cap"))
+                    return@withTimeoutOrNull Result(ops,byText)
+                }
+                val groups=split(work,pairs,map,credential.config)
+                if(groups.size>4){
+                    Diagnostics.event("memory.semantic.fallback",mapOf("character" to work.friendId,"reason" to "judge_cap"))
+                    return@withTimeoutOrNull Result(ops,byText)
+                }
                 val decisions=mutableListOf<SemanticDecision>()
-                for((i,group)in groups.withIndex()){
-                    currentCoroutineContext().ensureActive();rejectUnless(current(),"CANCELLED")
+                for((i,group) in groups.withIndex()){
+                    ensureCurrent()
+                    val groupOld=group.flatMap{listOf(it.left,it.right)}.mapNotNull{map[it]?.takeIf{f->f.operation==null}?.memory}.distinctBy{it.id}
+                    rejectUnless(vectors.memoriesCurrent(work.friendId,groupOld),"SOURCE_CHANGED")
                     val batch="semantic-${work.runId}-$i";val request=request(batch,group,map,credential.config)
                     val response=client.complete(credential.config,credential.key,request)
-                    rejectUnless(current(),"CANCELLED")
+                    ensureCurrent()
                     require(response is TextChatResult.Success&&response.toolCalls.isEmpty())
                     require(!response.text.contains(credential.key)&&!response.text.contains(embedding.key)&&!Regex("(?i)</?think").containsMatchIn(response.text))
                     decisions+=MemorySemanticPlan.parse(batch,group,map,response.text)
                 }
-                val actions=MemorySemanticPlan.actions(facts,decisions)
+                ensureCurrent()
+                val actions=MemorySemanticPlan.actions(matchedFacts,decisions)
                 Diagnostics.event("memory.semantic.judged",mapOf("character" to work.friendId,"new_old_pairs" to pairs.count{it.kind=="NEW_OLD"},"new_new_pairs" to pairs.count{it.kind=="NEW_NEW"},"judge_calls" to groups.size,"verdicts" to decisions.map{mapOf("pair" to it.pair.id,"kind" to it.pair.kind,"verdict" to it.verdict.name,"reason" to Diagnostics.raw(it.reason))}))
-                Result(transform(ops,map,actions),byText)
+                val transformed=transform(ops,map,actions)
+                ensureCurrent()
+                Result(transformed,byText)
             }
             if(result!=null)return result
             Diagnostics.event("memory.semantic.fallback",mapOf("character" to work.friendId,"reason" to "optional_timeout"))
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){currentCoroutineContext().ensureActive();rejectUnless(current(),"CANCELLED");Diagnostics.failure("memory.semantic.fallback",e,mapOf("character" to work.friendId))}
+        catch(e:Exception){
+            if(e is ProcessingRejected&&e.code=="SOURCE_CHANGED")throw e
+            currentCoroutineContext().ensureActive();rejectUnless(current(),"CANCELLED");Diagnostics.failure("memory.semantic.fallback",e,mapOf("character" to work.friendId))
+        }
         return Result(ops,byText)
     }
     companion object {

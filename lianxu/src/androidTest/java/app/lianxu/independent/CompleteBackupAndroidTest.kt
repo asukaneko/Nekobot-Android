@@ -82,6 +82,41 @@ class CompleteBackupAndroidTest {
         }
     }
 
+    @Test fun legacyResponsesIncludeConfigSurvivesColdVaultReadAndFullBackup()=runBlocking {
+        val legacy=ModelConfig("legacy-responses","合成旧版 Responses","custom-responses","https://relay.example.com/v1","relay-model",
+            128000,4096,thinkingMode="high",thinkingCustom="""{"include":["reasoning.encrypted_content"]}""")
+        f.vault.save(legacy,"synthetic-only")
+        // Cold Vault read after cache invalidation must keep the old persisted row, not skip it.
+        ModelVaultCache.invalidate(f.name)
+        val cold=ModelVault(context,f.name,f.store).list().single{it.id==legacy.id}
+        assertEquals(legacy,cold)
+        assertEquals(legacy.thinkingCustom,cold.thinkingCustom)
+        assertNull(ThinkingFields.persistedCustomError(cold.thinkingCustom,responses=true))
+        assertNotNull(ThinkingFields.runtimeConflict(cold))
+
+        // 2.0.0-style full backup export/import restores the same original config and can re-export it.
+        val target=fixture()
+        f.backup.export().use { exported ->
+            val rawConfig=exported.root["models"].asJsonArray.map{it.asJsonObject["config"].asJsonObject}
+                .single{it["id"].asString==legacy.id}
+            assertEquals(legacy.thinkingCustom,rawConfig["thinkingCustom"].asString)
+            pack(exported).use { archive -> target.backup.commit(target.backup.preview(archive,"REPLACE"),true) }
+        }
+        ModelVaultCache.invalidate(target.name)
+        val imported=ModelVault(context,target.name,target.store).list().single{it.id==legacy.id}
+        assertEquals(legacy,imported)
+        assertEquals(legacy.thinkingCustom,imported.thinkingCustom)
+        val conflict=ThinkingFields.runtimeConflict(imported)
+        assertNotNull(conflict);assertTrue(conflict!!.contains("include"))
+        assertTrue(validModelMetadata(imported))
+        // Re-export from the restored vault still carries the legacy custom JSON unchanged.
+        target.backup.export().use { reexported ->
+            val again=reexported.root["models"].asJsonArray.map{it.asJsonObject["config"].asJsonObject}
+                .single{it["id"].asString==legacy.id}
+            assertEquals(legacy.thinkingCustom,again["thinkingCustom"].asString)
+        }
+    }
+
     @Test fun fullBackupRoundTripsExplicitVectorAndDefaultsLegacyChat() = runBlocking {
         val vector = config("relay-vector").copy(embedding = true)
         f.vault.save(vector, "synthetic-only")

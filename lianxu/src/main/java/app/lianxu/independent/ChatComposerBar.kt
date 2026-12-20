@@ -56,8 +56,8 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun ChatComposerBar(
-    draft: String,
-    onDraftChange: (String) -> Unit,
+    draft: androidx.compose.ui.text.input.TextFieldValue,
+    onDraftChange: (androidx.compose.ui.text.input.TextFieldValue) -> Unit,
     attachment: Boolean,
     tray: Boolean,
     onToggleTray: () -> Unit,
@@ -74,8 +74,9 @@ internal fun ChatComposerBar(
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
-    val action = ChatComposerRules.action(draft, attachment, importingImage, replyStarted)
-    val enabled = ChatComposerRules.enabled(action, draft, attachment, importingImage, sendBlocked, inputAvailable)
+    val draftText = draft.text
+    val action = ChatComposerRules.action(draftText, attachment, importingImage, replyStarted)
+    val enabled = ChatComposerRules.enabled(action, draftText, attachment, importingImage, sendBlocked, inputAvailable)
     val dark = Paper.luminance() < .5f
     val shape = RoundedCornerShape(24.dp)
     val interaction = remember { MutableInteractionSource() }
@@ -99,7 +100,7 @@ internal fun ChatComposerBar(
                 AttachButton(importingImage, onPickMedia)
                 BasicTextField(
                     draft,
-                    { value -> onDraftChange(value.take(ChatComposerRules.MAX_CHARS)) },
+                    onDraftChange,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         .focusRequester(inputFocus)
                         .onFocusChanged { onFocused(it.hasFocus) }
@@ -117,7 +118,7 @@ internal fun ChatComposerBar(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 10.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            if (draft.isEmpty()) {
+                            if (draftText.isEmpty()) {
                                 Text(
                                     "说点什么…",
                                     Modifier.testTag("message-placeholder"),

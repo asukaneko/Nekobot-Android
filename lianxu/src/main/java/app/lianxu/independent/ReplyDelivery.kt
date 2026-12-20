@@ -73,6 +73,25 @@ internal class ReplyDelivery {
         settle()
     }
     /** Keep the current response's prose when it already started showing or only adds a sticker. */
+    /** Final prose repeats the prefix streamed before a tool hop; keep already confirmed bubbles once. */
+    fun finishRepeated(text: String) {
+        if (stopped) return
+        val raw = ChatBubbleSegments.split(text)
+        var repeated = 0
+        while (repeated < minOf(raw.size, restored.size) && raw[repeated] == restored[repeated]) repeated++
+        val parts = raw.drop(repeated)
+        val previousRoundSize = (earlier.size - restored.size).coerceAtLeast(0)
+        val overlap = (minOf(previousRoundSize, parts.size) downTo 1).firstOrNull { count ->
+            earlier.takeLast(count) == parts.take(count)
+        } ?: 0
+        repeat(overlap) { earlier.removeAt(earlier.lastIndex) }
+        val confirmed = maxOf(overlap, shown).coerceIn(0, parts.size)
+        current = parts
+        shown = confirmed
+        finished = true
+        settle()
+    }
+    /** Keep the current response's prose when it already started showing or only adds a sticker. */
     fun finishOrdered(parts: List<ReplyPart>, sameResponseSpoken: List<String> = emptyList(), fromSameResponse: Boolean = false): List<ReplyPart>? {
         if(stopped) return null
         val sticker=parts.firstOrNull { it.sticker }

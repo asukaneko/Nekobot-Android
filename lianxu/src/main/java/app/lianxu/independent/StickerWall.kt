@@ -5,10 +5,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,10 +19,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.core.content.edit
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,13 +99,118 @@ import kotlinx.coroutines.*
     }
 }
 
-@Composable internal fun StickerPanel(vm:AppState,role:String,items:List<StickerEntry>,height:androidx.compose.ui.unit.Dp,tap:(StickerEntry)->Unit) {
+@Composable internal fun ChatExpressionTray(
+    vm:AppState,role:String,items:List<StickerEntry>,height:androidx.compose.ui.unit.Dp,
+    draftEmpty:Boolean,onInsertEmoji:(String)->Unit,onBackspace:()->Unit,tap:(StickerEntry)->Unit,
+) {
     val store=vm.processing.store
+    val context=LocalContext.current
+    val prefs=remember(context){context.getSharedPreferences("chat-emoji-tray",android.content.Context.MODE_PRIVATE)}
+    var tab by rememberSaveable{ mutableStateOf(prefs.getString("tab","stickers").takeIf{it=="emoji"||it=="stickers"}?:"stickers") }
+    var category by rememberSaveable{ mutableStateOf("常用") }
+    var recent by remember{ mutableStateOf(readRecentEmojis(prefs)) }
     var preview by remember { mutableStateOf<StickerEntry?>(null) }
-    StickerGrid(store,items,false,false,emptySet(),Modifier.fillMaxWidth().height(height).background(Paper),
-        {vm.open("toolbox-stickers",role)},tap,{preview=it})
+    fun selectTab(next:String){tab=next;prefs.edit{putString("tab",next)}}
+    val dark=Paper.luminance()<.5f
+    val selectedBg=if(dark)Color(0xFF2B3A30) else Color(0xFFE7F0E8)
+    val selectedFg=if(dark)Color(0xFF9ED0AC) else Color(0xFF3F6B4E)
+    val common=(recent+EmojiCuratedCommon).distinct().take(EmojiRecentLimit)
+    val shownEmojis=if(category=="常用")common else (EmojiCategories.firstOrNull{it.first==category}?.second?:EmojiCuratedCommon).distinct()
+    Column(Modifier.fillMaxWidth().height(height).background(Paper).testTag("chat-expression-tray")) {
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            if(tab=="emoji"){
+                Column(Modifier.fillMaxWidth().fillMaxSize().background(Paper).testTag("emoji-tray")) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=10.dp,vertical=6.dp),
+                        horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+                        EmojiCategories.forEach{(name,_)->
+                            val selected=category==name
+                            Box(Modifier.clip(RoundedCornerShape(50)).background(if(selected)selectedBg else Color.Transparent)
+                                .selectable(selected,role=Role.Tab){category=name}
+                                .testTag("emoji-category-$name").heightIn(min=30.dp).padding(horizontal=10.dp,vertical=5.dp),contentAlignment=Alignment.Center){
+                                Text(name,color=if(selected)selectedFg else Muted,style=MaterialTheme.typography.labelSmall,maxLines=1)
+                            }
+                        }
+                    }
+                    LazyVerticalGrid(GridCells.Fixed(7),Modifier.fillMaxWidth().weight(1f).testTag("emoji-grid"),
+                        contentPadding=PaddingValues(horizontal=8.dp,vertical=2.dp),
+                        horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        items(shownEmojis,key={it}){emoji->
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+                                .clickable(role=Role.Button){
+                                    onInsertEmoji(emoji)
+                                    val next=(listOf(emoji)+recent.filterNot{it==emoji}).distinct().take(EmojiRecentLimit)
+                                    recent=next
+                                    prefs.edit{putString("recent",next.joinToString("\u001F"))}
+                                }.testTag("emoji-cell-$emoji").semantics{contentDescription="表情 $emoji"},contentAlignment=Alignment.Center){
+                                Text(emoji,fontSize=24.sp,lineHeight=28.sp,textAlign=TextAlign.Center,color=Ink,maxLines=1)
+                            }
+                        }
+                    }
+                }
+            } else {
+                StickerGrid(store,items,false,false,emptySet(),Modifier.fillMaxWidth().fillMaxSize().background(Paper),
+                    {vm.open("toolbox-stickers",role)},tap,{preview=it})
+            }
+        }
+        HorizontalDivider(color=Line,thickness=.5.dp)
+        Row(Modifier.fillMaxWidth().height(44.dp).background(Paper).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+                TrayTabChip("😊 Emoji",tab=="emoji","tray-tab-emoji",selectedBg,selectedFg){selectTab("emoji")}
+                TrayTabChip("🖼️ 表情包",tab=="stickers","tray-tab-stickers",selectedBg,selectedFg){selectTab("stickers")}
+            }
+            Spacer(Modifier.weight(1f))
+            if(tab=="emoji"){
+                val enabled=!draftEmpty
+                Box(Modifier.heightIn(min=36.dp).clip(RoundedCornerShape(50)).clickable(enabled=enabled,role=Role.Button,onClick=onBackspace)
+                    .testTag("emoji-backspace").semantics{
+                        contentDescription="退格"
+                        stateDescription=if(enabled)"删除前一个字符" else "草稿为空，无需退格"
+                    },contentAlignment=Alignment.Center){
+                    Text("⌫ 退格",color=if(enabled)Muted else Muted.copy(alpha=.35f),style=MaterialTheme.typography.labelMedium,maxLines=1,
+                        modifier=Modifier.padding(horizontal=10.dp,vertical=6.dp))
+                }
+            } else {
+                Text("轻点发送 · 长按预览",color=Muted.copy(alpha=.78f),style=MaterialTheme.typography.labelSmall,maxLines=1)
+            }
+        }
+    }
     preview?.let{StickerEditor(store,it,false,{preview=null})}
 }
+
+@Composable private fun TrayTabChip(label:String,selected:Boolean,tag:String,selectedBg:Color,selectedFg:Color,onClick:()->Unit) {
+    Box(Modifier.clip(RoundedCornerShape(50)).background(if(selected)selectedBg else Color.Transparent)
+        .selectable(selected,role=Role.Tab,onClick=onClick).testTag(tag)
+        .heightIn(min=32.dp).padding(horizontal=10.dp,vertical=6.dp),contentAlignment=Alignment.Center){
+        Text(label,color=if(selected)selectedFg else Muted,style=MaterialTheme.typography.labelMedium,maxLines=1)
+    }
+}
+
+private const val EmojiRecentLimit=24
+private val EmojiCuratedCommon=listOf(
+    "😊","😂","🤭","😌","😴","🥺","😭","😳","🤔","😅","😉","🙂",
+    "😋","🤗","😢","😍","😘","😄","😃","😆","🥰","😎","🙈","🙏"
+)
+private val EmojiCategories=listOf(
+    "常用" to EmojiCuratedCommon,
+    "情绪" to listOf(
+        "😊","😂","🤭","😌","😴","🥺","😭","😳","🤔","😅","😉","🙂","😋","🤗","😢","😍","😘","😄","😃","😆","🥰","😎",
+        "😤","😡","😱","😨","🥳","😔","😞","😶","🙃","😇","🤩","😬","🫠","🥹","😑","🫡","🤯","😮‍💨","🥲","😪"
+    ),
+    "亲密" to listOf(
+        "❤️","❤️‍🔥","💕","💞","💓","💗","💖","💘","💝","💟","😘","🥰","😍","🤗","🫶","🫶🏻","🤝","👨‍👩‍👧",
+        "👩‍❤️‍👨","💑","👩‍❤️‍💋‍👨","😚","😙","🤍","💌","🌹","💐","🧸","🎁"
+    ),
+    "日常" to listOf(
+        "☀️","🌙","🌟","✨","🌧️","☁️","🌈","🍵","☕","🍰","🍜","🍚","🥗","🍎","🌱","🌿","🌷","📖","✏️","📝",
+        "🎧","🎵","🏠","🛏️","🚿","🧹","🧺","🕯️","🪴"
+    ),
+    "手势" to listOf(
+        "👍","👎","👌","✌️","🤞","🤟","🤘","👏","🙌","🤝","🙏","👋","🫡","🫰","🫶","🫶🏻","💪","👊","✊",
+        "🤛","🤜","👈","👉","👆","👇","☝️","✋","🤚","🖐️","🖖"
+    )
+)
+private fun readRecentEmojis(prefs:android.content.SharedPreferences):List<String> =
+    prefs.getString("recent","").orEmpty().split('\u001F').filter{it.isNotBlank()}.distinct().take(EmojiRecentLimit)
 
 @Composable internal fun StickerLibrary(vm:AppState){
     val store=vm.processing.store;val resolver=LocalContext.current.contentResolver

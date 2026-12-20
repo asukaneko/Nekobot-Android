@@ -5,6 +5,9 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 class MemoryVectorTest {
     private val c get()=InstrumentationRegistry.getInstrumentation().targetContext
@@ -20,6 +23,22 @@ class MemoryVectorTest {
         val requests=mutableListOf<List<String>>()
         var action:suspend(List<String>)->List<DoubleArray> = {rows->rows.map{doubleArrayOf(1.0,0.0)}}
         override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>{requests+=texts;return action(texts)}
+    }
+    @Test fun queryDeadlineDisconnectsBlockedResponseBeforeReturningToChat():Unit=runBlocking {
+        memory();vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val access=ModelAccess(vault);MemoryVectorIndex(repo,access,Fake()).index("a")
+        val entered=java.util.concurrent.CountDownLatch(1);val closed=java.util.concurrent.CountDownLatch(1)
+        val http=HttpsMemoryEmbeddingClient(HttpsConnectionFactory{url->object:ProviderMockConnection(url,""){
+            override fun getInputStream()=object:java.io.InputStream(){
+                override fun read():Int {entered.countDown();closed.await(8,java.util.concurrent.TimeUnit.SECONDS);return -1}
+            }
+            override fun disconnect(){closed.countDown()}
+        }})
+        val start=android.os.SystemClock.elapsedRealtime()
+        assertTrue(MemoryVectorIndex(repo,access,http).scores("a","new query").isEmpty())
+        assertEquals(0L,entered.count)
+        assertTrue("request stayed blocked",android.os.SystemClock.elapsedRealtime()-start<4500)
+        assertTrue("connection was not closed",closed.await(1,java.util.concurrent.TimeUnit.SECONDS))
     }
     @Test fun backgroundBailianV4IndexesAllTwentyOneMemories()=runBlocking{
         vault.save(config.copy(providerId="bailian-cn",baseUrl="https://dashscope.aliyuncs.com/compatible-mode/v1",modelId="text-embedding-v4"),"synthetic-only")
@@ -43,7 +62,7 @@ class MemoryVectorTest {
         store = Store(c, name)
         repo = ProcessingRepository(store)
         val upgraded = store.readableDatabase
-        assertEquals(24, upgraded.version)
+        assertEquals(28, upgraded.version)
         val tables = upgraded.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { rows ->
             buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
         }
@@ -95,10 +114,10 @@ class MemoryVectorTest {
         index.index("a");assertTrue(index.scores("a","garden").isEmpty());assertTrue(fake.requests.isEmpty())
     }
     @Test fun backgroundDocumentsAreBoundedAndForegroundOnlyEmbedsOneQuery()=runBlocking{
-        repeat(40){memory("garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id);val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
-        index.index("a");assertEquals(listOf(32),fake.requests.map{it.size});val scores=index.scores("a","query")
-        assertEquals(32,scores.size);assertEquals(listOf("query"),fake.requests.last());assertEquals(2,fake.requests.size)
-        index.index("a");assertEquals(8,fake.requests.last().size);assertEquals(40,index.scores("a","query").size)
+        repeat(72){memory("garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id);val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        index.index("a");assertEquals(listOf(16,16,16,16),fake.requests.map{it.size});assertEquals(64,index.scores("a","query").size)
+        assertEquals(listOf("query"),fake.requests.last());assertEquals(5,fake.requests.size)
+        index.index("a");assertEquals(8,fake.requests.last().size);assertEquals(72,index.scores("a","query").size)
     }
     @Test fun editedDeletedExpiredAndCrossRoleRecordsCannotUseStaleVectors()=runBlocking{
         val a=memory();val b=memory(friend="b");vault.setPurpose(ModelPurpose.EMBEDDING,config.id);val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
@@ -126,7 +145,7 @@ class MemoryVectorTest {
         val m=memory();vault.setPurpose(ModelPurpose.EMBEDDING,config.id);val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
         fake.action={listOf(doubleArrayOf(0.0,0.0))};index.index("a");assertTrue(index.scores("a","query").isEmpty());assertEquals(m,repo.memories("a").single())
         fake.action={rows->rows.map{doubleArrayOf(1.0,0.0)}};index.index("a")
-        fake.action={delay(2500);listOf(doubleArrayOf(1.0,0.0))};assertTrue(index.scores("a","query").isEmpty())
+        fake.action={delay(3500);listOf(doubleArrayOf(1.0,0.0))};assertTrue(index.scores("a","query").isEmpty())
         assertTrue(repo.references("a","garden",99).valid.any{it.memoryId==m.id})
     }
     @Test fun cachedForegroundDoesNotWaitForDocumentIndexMutex()=runBlocking{
@@ -160,20 +179,228 @@ class MemoryVectorTest {
         assertEquals(a.copy(version=a.version+1,valid=false),repo.memories("a").single{it.id==a.id});assertEquals(u,repo.memories("a").first{it.id==u.id})
         repo.read{db->val graph=MemoryAssociations(repo);assertEquals(2,graph.read(db,"a").size);assertEquals(1,graph.verified(db,"a",repo.usableMemories(db,"a")).size)}
     }
-    @Test fun queryDeadlineDisconnectsBlockedResponseBeforeReturningToChat():Unit=runBlocking {
-        memory();vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
-        val access=ModelAccess(vault);MemoryVectorIndex(repo,access,Fake()).index("a")
-        val entered=java.util.concurrent.CountDownLatch(1);val closed=java.util.concurrent.CountDownLatch(1)
-        val http=HttpsMemoryEmbeddingClient(HttpsConnectionFactory{url->object:ProviderMockConnection(url,""){
-            override fun getInputStream()=object:java.io.InputStream(){
-                override fun read():Int {entered.countDown();closed.await(8,java.util.concurrent.TimeUnit.SECONDS);return -1}
+    @Test fun secondIndexBatchTimeoutKeepsFirstBatchAndStopsFurtherRequests()=runBlocking{
+        repeat(40){memory("timeout garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake();var calls=0
+        fake.action={rows->if(++calls==1)rows.map{doubleArrayOf(1.0,0.0)}else throw java.net.SocketTimeoutException("synthetic timeout")}
+        MemoryVectorIndex(repo,ModelAccess(vault),fake).index("a")
+        assertEquals(2,fake.requests.size);assertEquals(16,fake.requests[0].size);assertEquals(16,fake.requests[1].size)
+        val stamp=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).stamp
+        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",stamp).size)
+    }
+    @Test fun revocationAfterFirstIndexBatchStopsBeforeSecondRequest()=runBlocking{
+        repeat(40){memory("revoke garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake();var batches=0
+        val stamp=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).stamp
+        val index=MemoryVectorIndex(repo,ModelAccess(vault),fake,afterIndexBatch={
+            if(++batches==1)vault.setPurpose(ModelPurpose.EMBEDDING,"")
+        })
+        index.index("a")
+        assertEquals(1,fake.requests.size);assertEquals(16,fake.requests.single().size)
+        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",stamp).size)
+    }
+    @Test fun paginatedScoreScanStopsImmediatelyWhenCallerIsCancelled()=runBlocking{
+        repeat(70){memory("cancel garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake);index.index("a")
+        var target:Job?=null;var pages=0
+        val cancellable=MemoryVectorIndex(repo,ModelAccess(vault),fake,afterCachePage={reason->
+            if(reason=="score"&&++pages==1)target?.cancel(CancellationException("synthetic score cancel"))
+        })
+        val job=launch(Dispatchers.Default,start=CoroutineStart.LAZY){
+            cancellable.scores("a","query")
+            error("cancelled score scan must not return")
+        }
+        target=job;job.start();job.join()
+        assertTrue(job.isCancelled);assertEquals(1,pages)
+    }
+    @Test fun afterChatSchedulesSingleIndexAttemptAfterCommittingCatchUp()=runBlocking{
+        val summary=ModelConfig("summary","合成总结","custom","https://example.invalid/v1","mock",64000,2048)
+        vault.save(summary,"synthetic-summary-key");vault.setPurpose(ModelPurpose.MEMORY,summary.id)
+        val embeddingConfig=ModelConfig("index-embedding","合成索引向量","custom","https://example.invalid/v1","mock",64000,2048)
+        vault.save(embeddingConfig,"synthetic-embedding-index-key");vault.setPurpose(ModelPurpose.EMBEDDING,embeddingConfig.id)
+        repo.saveMemoryRules(MemoryRules(recentRounds=1,summaryRounds=1))
+        val ledger=ChatLedger(store)
+        repeat(2){i->val t=ledger.begin("a","synthetic source $i","synthetic-summary");assertTrue(ledger.finish(t.id,t.attempt,"synthetic reply $i"))}
+        val summaryClient=object:TextChatClient{
+            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+                val d=JSONObject(request.messages.last().content)
+                val ops=org.json.JSONArray().put(JSONObject().put("id","one").put("op","ADD").put("target","N1")
+                    .put("category","STATE_FACT").put("about","USER").put("text","新记住的索引事实")
+                    .put("evidence",org.json.JSONArray().put("S1")))
+                return TextChatResult.Success(JSONObject().put("batch_id",d.getString("batch_id")).put("character_id","a")
+                    .put("operations",ops).put("operation_count",ops.length()).put("complete",true)
+                    .put("end_marker",d.getString("batch_id")).toString())
             }
-            override fun disconnect(){closed.countDown()}
-        }})
-        val start=android.os.SystemClock.elapsedRealtime()
-        assertTrue(MemoryVectorIndex(repo,access,http).scores("a","new query").isEmpty())
-        assertEquals(0L,entered.count)
-        assertTrue("request stayed blocked",android.os.SystemClock.elapsedRealtime()-start<2700)
-        assertTrue("connection was not closed",closed.await(1,java.util.concurrent.TimeUnit.SECONDS))
+        }
+        val attempts=java.util.concurrent.atomic.AtomicInteger()
+        val failingIndex=object:MemoryEmbeddingClient{
+            override suspend fun embed(credential:ModelCredential,texts:List<String>,timeout:Int):List<DoubleArray>{
+                attempts.incrementAndGet();throw IllegalStateException("synthetic index failure")
+            }
+        }
+        val valScope=CoroutineScope(SupervisorJob()+Dispatchers.Default)
+        try{
+            val engine=MemoryEngine(valScope,repo,ModelAccess(vault),summaryClient,{})
+            engine.indexEmbeddingClient=failingIndex
+            engine.afterChat("a")
+            withTimeout(15000){
+                while(true){
+                    val children=valScope.coroutineContext.job.children.toList()
+                    if(children.isEmpty())break
+                    children.joinAll()
+                }
+            }
+        }finally{valScope.cancel()}
+        assertEquals(1,attempts.get())
+        assertEquals("COMMITTED",repo.memoryStatus("a").state)
+        assertEquals(1,repo.memories("a").size)
+    }
+    @Test fun deletingQueuedMemoryAfterFirstIndexBatchStopsBeforeSecondRequest()=runBlocking{
+        repeat(40){memory("delete garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val ordered=repo.read{db->repo.usableMemories(db,"a")}
+        val target=ordered[16]
+        val fake=Fake();var first=true
+        val stamp=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING)).stamp
+        val index=MemoryVectorIndex(repo,ModelAccess(vault),fake,afterIndexBatch={
+            if(first){first=false;repo.deleteMemory("a",target.id)}
+        })
+        index.index("a")
+        assertEquals(1,fake.requests.size)
+        assertTrue("requests=${fake.requests} target=${target.id}:${target.text}",fake.requests.flatten().none{it.trim()==target.text})
+        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",stamp).size)
+        assertEquals(39,repo.memories("a").size)
+    }
+    @Test fun statusCountsIndexableDenominatorOversizedAndStorageBytes()=runBlocking{
+        memory("plain one")
+        val unconfigured=MemoryVectorIndex(repo,ModelAccess(vault),Fake())
+        assertEquals(VectorIndexStatus(configured=false),unconfigured.status("a"))
+        assertEquals("约 2.5 MB",vectorStorageLabel((2.5*1024*1024).toLong()))
+        assertEquals(50,vectorPercent(1,2))
+        val embedding=config.copy(id="qianfan-embed",name="合成向量",providerId="qianfan",baseUrl="https://qianfan.baidubce.com/v2",modelId="embedding-v1")
+        vault.save(embedding,"synthetic-only");vault.setPurpose(ModelPurpose.EMBEDDING,embedding.id)
+        repeat(2){memory("长".repeat(1100)+it)}
+        repeat(3){memory("short garden $it")}
+        val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        index.index("a")
+        val status=index.status("a")
+        assertTrue(status.configured)
+        assertEquals(4,status.indexed);assertEquals(4,status.indexable);assertEquals(2,status.oversized)
+        assertEquals("合成向量",status.modelLabel)
+        assertEquals(4*24L,status.storageBytes)
+        assertEquals(0,status.pending);assertEquals(1f,status.fraction)
+        assertTrue(vectorStorageLabel(status.storageBytes).endsWith(" MB"))
+        val credential=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING))
+        val plan=index.planBackfill("a",credential)
+        assertEquals(0,plan.items.size);assertEquals(status,plan.status)
+    }
+    @Test fun searchScoresUsesOneCachedQueryEmbeddingAcrossPagesAndUpdatesOnNewQuery()=runBlocking{
+        repeat(70){memory("search garden $it")};vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        index.index("a");index.index("a");fake.requests.clear()
+        val cache=QueryEmbeddingCache()
+        val scores=index.searchScores("a","query",cache)
+        assertEquals(70,scores.size)
+        assertEquals(listOf(listOf("query")),fake.requests)
+        assertTrue(scores.all{it.key.endsWith("@1")&&it.value>0.99})
+        val again=index.searchScores("a","query",cache)
+        assertEquals(scores,again);assertEquals(1,fake.requests.size)
+        val changed=index.searchScores("a","new query",cache)
+        assertEquals(scores,changed);assertEquals(2,fake.requests.size)
+        assertTrue(index.searchScores("a","  ",cache).isEmpty())
+        val started=CompletableDeferred<Unit>();val blocking=Fake().apply{action={started.complete(Unit);awaitCancellation()}}
+        val blockingIndex=MemoryVectorIndex(repo,ModelAccess(vault),blocking)
+        val job=launch(Dispatchers.Default){blockingIndex.searchScores("a","cancel me",QueryEmbeddingCache())}
+        withTimeout(3000){started.await()};job.cancel();job.join()
+        assertTrue(job.isCancelled)
+    }
+    @Test fun similarMemoriesUsesPrimaryKeySourcePaginatedTopFiveWithZeroNetwork()=runBlocking{
+        val rows=(0 until 70).map{i->StoredMemory("sim-${i.toString().padStart(3,'0')}","a",MemoryCategory.STATE_FACT,"similar memory $i",manual=true,about=MemoryAbout.USER)}
+        repo.tx{db->rows.forEach{repo.saveMemory(db,it)}}
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val credential=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING))
+        val fingerprintIndex=MemoryVectorIndex(repo,ModelAccess(vault),Fake())
+        repo.tx{db->rows.forEachIndexed{i,m->
+            MemoryVectorStore.put(db,"a",m.id,credential.stamp,fingerprintIndex.fingerprint(m),doubleArrayOf(cos(i*PI/180),sin(i*PI/180)))
+        }}
+        val fake=Fake();var pages=0
+        val index=MemoryVectorIndex(repo,ModelAccess(vault),fake,afterCachePage={reason->if(reason=="similar")pages++})
+        val target=rows.first()
+        val raw=repo.read{db->MemoryVectorStore.get(db,"a",credential.stamp,target.id,fingerprintIndex.fingerprint(target))}
+        assertNotNull(raw)
+        assertNull(repo.read{db->MemoryVectorStore.get(db,"a",credential.stamp,target.id,"stale-fingerprint")})
+        assertNull(repo.read{db->MemoryVectorStore.get(db,"a",credential.stamp,"missing-id",fingerprintIndex.fingerprint(target))})
+        val hits=index.similarMemories("a",target,limit=5,minScore=0.55)
+        assertEquals(listOf("sim-001","sim-002","sim-003","sim-004","sim-005"),hits.map{it.id})
+        assertTrue(hits.all{it.score>=0.55&&it.memory.id!=target.id})
+        assertTrue(hits.zipWithNext().all{(a,b)->a.score>=b.score})
+        assertTrue(fake.requests.isEmpty())
+        assertTrue("expected paginated cache scan, pages=$pages",pages>=2)
+        val uncached=StoredMemory("sim-uncached","a",MemoryCategory.STATE_FACT,"no vector",manual=true,about=MemoryAbout.USER)
+        repo.tx{db->repo.saveMemory(db,uncached)}
+        // verify empty for missing source vector and when embedding is cleared
+        assertTrue(index.similarMemories("a",uncached).isEmpty())
+        vault.setPurpose(ModelPurpose.EMBEDDING,"")
+        assertTrue(index.similarMemories("a",target).isEmpty())
+    }
+    @Test fun manualBackfillRevalidatesEachBatchByIdAndSkipsDeletedChangedAndCached()=runBlocking{
+        repeat(40){i->memory("backfill garden $i")}
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val ordered=repo.read{db->repo.usableMemories(db,"a")}
+        val deleted=ordered[16];val changed=ordered[17];val preCached=ordered[18]
+        val credential=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING))
+        val fingerprintIndex=MemoryVectorIndex(repo,ModelAccess(vault),Fake())
+        val fake=Fake();var first=true
+        fake.action={inputs->
+            if(first){
+                first=false
+                repo.deleteMemory("a",deleted.id)
+                repo.tx{db->repo.saveMemory(db,changed.copy(text="改写的正文",version=2))}
+                repo.tx{db->MemoryVectorStore.put(db,"a",preCached.id,credential.stamp,fingerprintIndex.fingerprint(preCached),doubleArrayOf(1.0,0.0))}
+            }
+            inputs.map{doubleArrayOf(1.0,0.0)}
+        }
+        val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        val plan=index.planBackfill("a",credential)
+        assertEquals(40,plan.items.size)
+        var added=0;var progress:VectorIndexStatus?=null
+        val error=index.executeBackfill("a",credential,plan){st,count->progress=st;added=count}
+        assertNull(error)
+        assertEquals(listOf(16,13,8),fake.requests.map{it.size})
+        assertTrue(fake.requests.flatten().none{it==deleted.text||it==changed.text})
+        assertEquals(37,added);assertEquals(37,progress?.indexed)
+        val saved=MemoryVectorStore.fingerprints(store.readableDatabase,"a",credential.stamp)
+        assertEquals(38,saved.size)
+        assertEquals("改写的正文",repo.memories("a").first{it.id==changed.id}.text)
+        assertTrue(repo.memories("a").none{it.id==deleted.id})
+    }
+    @Test fun manualBackfillStopsAfterTwoConsecutiveFailedBatchesWithSavedProgress()=runBlocking{
+        repeat(48){memory("fail garden $it")}
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val credential=requireNotNull(ModelAccess(vault).credential(ModelPurpose.EMBEDDING))
+        val fake=Fake();var calls=0
+        fake.action={rows->
+            if(++calls==1)rows.map{doubleArrayOf(1.0,0.0)} else throw java.net.SocketTimeoutException("synthetic timeout")
+        }
+        val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        val plan=index.planBackfill("a",credential)
+        var added=0
+        val error=index.executeBackfill("a",credential,plan){_,count->added=count}
+        assertEquals(3,calls);assertEquals(16,added)
+        assertEquals("网络超时，已保存前 16 条，随时可继续",error)
+        assertEquals(16,MemoryVectorStore.fingerprints(store.readableDatabase,"a",credential.stamp).size)
+    }
+    @Test fun backgroundIndexYieldsImmediatelyWhenManualBackfillIsActive()=runBlocking{
+        memory("yield garden")
+        vault.setPurpose(ModelPurpose.EMBEDDING,config.id)
+        val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
+        val token=VectorBackfillCoordinator.begin("a")
+        try{
+            val start=android.os.SystemClock.elapsedRealtime()
+            index.index("a")
+            assertTrue(android.os.SystemClock.elapsedRealtime()-start<1500)
+            assertTrue(fake.requests.isEmpty())
+        }finally{VectorBackfillCoordinator.end("a",token)}
+        index.index("a")
+        assertEquals(1,fake.requests.size)
     }
 }

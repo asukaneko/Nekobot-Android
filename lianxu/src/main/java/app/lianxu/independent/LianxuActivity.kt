@@ -210,7 +210,7 @@ class LianxuActivity : FragmentActivity() {
             "role-archive"->RoleArchiveScreen(vm)
             "search"->RoleSearch(vm)
             "search-detail"->GeneratedRoleDetail(vm)
-            "models"->ModelConfigScreen(initialTab=if(vm.voiceGuideNotice!=null) 2 else 0,voiceGuideNotice=vm.voiceGuideNotice,
+            "models"->ModelConfigScreen(initialTab=if(vm.modelsVectorReturnPending) 1 else if(vm.voiceGuideNotice!=null) 2 else 0,voiceGuideNotice=vm.voiceGuideNotice,
                 onBack={if(creationConfigOpen){creationConfigOpen=false;vm.open("create")}else vm.back()},
                 saveForPurpose=if(creationConfigOpen)ModelPurpose.CHAT else null,
                 initialEditConfigId=if(creationConfigOpen)null else vm.modelsTargetConfigId,

@@ -18,6 +18,8 @@ internal object ChatRequestOwner {
     class Attempt(val id:String,val notificationId:Int,val title:String,val stop:(String)->Unit){
         val job=kotlinx.coroutines.SupervisorJob()
         val started=CompletableDeferred<Boolean>()
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        internal fun promoted():Boolean=started.isCompleted&&runCatching{started.getCompleted()}.getOrDefault(false)
     }
     val active=linkedMapOf<String,Attempt>()
     var service:ChatRequestService?=null
@@ -39,6 +41,14 @@ internal object ChatRequestOwner {
         if(a==null||active.remove(a.id)!==a)return
         a.started.complete(false)
         service?.refresh()
+    }
+    /** Attach an already running helper task to the live foreground service without starting a second service. */
+    fun attach(title:String,stop:(String)->Unit):Attempt?{
+        val live=service?:return null
+        val a=Attempt(UUID.randomUUID().toString(),nextId++,title,stop)
+        active[a.id]=a
+        live.refresh()
+        return a
     }
 }
 

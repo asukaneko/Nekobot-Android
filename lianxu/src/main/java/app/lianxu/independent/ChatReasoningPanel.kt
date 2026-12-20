@@ -185,24 +185,31 @@ internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinki
     val current=preview?.takeIf{turn.state==TurnState.PENDING&&it.turnId==turn.id&&it.attempt==turn.attempt}
     val owner="${turn.id}-${turn.attempt}"
     val tools=current?.tools
-    val items=tools?:turn.toolActivities
+    val rawItems=tools?:turn.toolActivities
+    // Active-turn recall/write/appointment receipts moved to the single top slot stay out of the body stream.
+    val hosted=if(turn.state==TurnState.PENDING)topSlotToolActivities(turn.toolActivities+rawItems)else emptyList()
+    val hostedIds=hosted.mapTo(hashSetOf()){it.id}
+    val items=rawItems.filter{it.id !in hostedIds}
+    val hostedBefore=hosted.filter{it.before.isNotBlank()}
+    val breaks=current?.thinkingBreaks.orEmpty().filter{it.toolId !in hostedIds}
     // Once there is thinking to cut into, receipts move out of the card and into the chat flow.
-    val interleaved=current?.let{chatThinkingInterleaved(it.hasReasoning,it.thinkingBreaks,tools.orEmpty())}==true
+    val interleaved=current?.let{chatThinkingInterleaved(it.hasReasoning,breaks,items)}==true
     val shown=current?.bubbles?.take(visible).orEmpty()
-    val hasUpper=items.isNotEmpty()||current?.hasReasoning==true
+    val hasUpper=items.isNotEmpty()||hostedBefore.isNotEmpty()||current?.hasReasoning==true
     val statusText=when(current?.phase){
         ChatReplyPhase.REPLYING->"正在回复…"
         ChatReplyPhase.THINKING->"正在接收回复…"
         else->"正在请求回复…"
     }
     @Composable fun Upper(mod:Modifier){
-        ChatToolActivities(items,mod,capsules=!interleaved,loadRecall=loadRecall)
         current?.let{
             if(it.hasReasoning){
-                if(interleaved)ChatThinkingStream(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,it.thinkingBreaks,tools.orEmpty(),mod,loadRecall=loadRecall)
+                if(interleaved)ChatThinkingStream(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,breaks,items,mod,loadRecall=loadRecall)
                 else ChatReasoningPanel(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,mod)
             }
         }
+        ChatToolActivities(items,mod,capsules=!interleaved,loadRecall=loadRecall)
+        ChatToolActivities(hostedBefore,mod,capsules=false,loadRecall=loadRecall)
     }
     Column(modifier.testTag("reply-preview-$owner"),verticalArrangement=Arrangement.spacedBy(4.dp)){
         if(shown.isEmpty()){

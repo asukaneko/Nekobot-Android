@@ -165,21 +165,27 @@ import androidx.compose.ui.unit.dp
     }
     Row(Modifier.fillMaxWidth()
         .clickable(enabled = !state.busy, role = Role.Button, onClick = onOpen)
-        .testTag("purpose-select-${purpose.key}").padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        DirectoryBadge(purpose.badge())
+        .testTag("purpose-select-${purpose.key}").padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+        Box(Modifier.padding(top = 2.dp)) { DirectoryBadge(purpose.badge()) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(purpose.rowTitle(), color = Ink, style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(purpose.rowTitle(), color = Ink, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    Text(value, Modifier.weight(1f, fill = false), color = if (chosen != null) Ink else Muted,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (chosen != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.size(6.dp).background(ContactTone.Sage.ink, CircleShape).testTag("purpose-dot-${purpose.key}"))
+                    }
+                }
+            }
             Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (effective != null && effective.modelId.isNotBlank()) {
                 Text(effective.modelId, color = Muted, fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Text(value, Modifier.widthIn(max = 132.dp),
-            color = if (chosen != null) Ink else Muted,
-            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (chosen != null) Spacer(Modifier.size(6.dp).background(ContactTone.Sage.ink, CircleShape).testTag("purpose-dot-${purpose.key}"))
     }
 }
 

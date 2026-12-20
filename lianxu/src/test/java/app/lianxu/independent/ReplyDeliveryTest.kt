@@ -167,6 +167,37 @@ class ReplyDeliveryTest {
         assertEquals("已显示",delivery.stop())
     }
 
+    @Test fun repeatedFinalTextKeepsConfirmedPrefixOnceAndPreservesUnseenTail(){
+        val delivery=ReplyDelivery()
+        delivery.update("第一段\n\n第二段",true)
+        delivery.acknowledge(1)
+        delivery.nextResponse()
+        assertEquals(listOf("第一段"),delivery.bubbles)
+        assertEquals(1,delivery.visible)
+        delivery.finishRepeated("第一段\n\n第二段")
+        assertEquals(listOf("第一段","第二段"),delivery.bubbles)
+        assertEquals(1,delivery.visible)
+        assertEquals("第一段",delivery.spoken)
+        assertFalse(delivery.completed.isCompleted)
+        delivery.acknowledge(2)
+        assertTrue(delivery.completed.isCompleted)
+        assertEquals("第一段\n\n第二段",delivery.spoken)
+    }
+
+    @Test fun repeatedFinalTextWithPriorDistinctBubbleDeduplicatesOnlyTrailingSameResponse(){
+        val delivery=ReplyDelivery()
+        delivery.update("先查一下。",true)
+        delivery.acknowledge(1)
+        delivery.nextResponse()
+        delivery.update("旧回答",true)
+        delivery.acknowledge(2)
+        delivery.nextResponse()
+        delivery.finishRepeated("旧回答")
+        assertEquals(listOf("先查一下。","旧回答"),delivery.bubbles)
+        assertEquals(2,delivery.visible)
+        assertEquals("先查一下。\n\n旧回答",delivery.spoken)
+    }
+
     @Test fun restoredReceiptShowsOnlyTheRemainingBubbles(){
         val d=ReplyDelivery();d.restore("一");d.restoreFinal(listOf("一","二","三"))
         assertEquals(1,d.visible);assertFalse(d.completed.isCompleted)
@@ -281,5 +312,15 @@ class ReplyDeliveryTest {
         assertEquals(listOf(ReplyPart("旧话",false),ReplyPart("  旧话",false),sticker),paddedParts)
         assertEquals(2,paddedRetry.visible)
         assertEquals("旧话\n\n  旧话",paddedRetry.spoken)
+    }
+
+    @Test fun sameHopAbsorptionRequiresTheExactFinalTextBubbleSequence() {
+        val lead=MemoryWriteLead("先写下来。\n\n已经记下啦。","act-1")
+        assertEquals("act-1",sameHopAbsorbId(lead,listOf("先写下来。","已经记下啦。")))
+        assertNull("independent transition sentence must not absorb",sameHopAbsorbId(lead,listOf("已经记下啦。")))
+        assertNull("partial match must not absorb",sameHopAbsorbId(lead,listOf("先写下来。")))
+        assertNull("blank tool prose must not absorb",sameHopAbsorbId(MemoryWriteLead("  ","act-1"),listOf("先写下来。")))
+        assertNull("empty final text bubbles must not absorb",sameHopAbsorbId(lead,emptyList()))
+        assertNull(sameHopAbsorbId(null,listOf("先写下来。")))
     }
 }

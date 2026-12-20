@@ -13,43 +13,98 @@ internal object TimeWordEngine {
     }
     fun isWholeExpression(expression:String,source:String,quote:String?=null):Boolean {
         if(quote!=null&&quote.isBlank())return false
-        val text=normalize(source)
-        val matches=(ZhRules.rules+JaRules.rules+EnRules.rules+KoRules.rules).flatMap{it.pattern.findAll(text).toList()}
-        val whole=matches.filter{m->matches.none{other->other.range!=m.range&&other.range.first<=m.range.first&&other.range.last>=m.range.last}}
+        val whole=wholeMatches(normalize(source))
         if(expression.isEmpty())return false
         var at=source.indexOf(expression)
         while(at>=0){
             // Sentinel preserves whitespace at this exact original occurrence during normalization.
             val start=normalize(source.substring(0,at)+"\u0001").length-1
             val end=normalize(source.substring(0,at+expression.length)+"\u0001").length-1
-            var quoted=quote==null
-            if(quote!=null){
-                var q=source.indexOf(quote)
-                while(q>=0){if(q<=at&&at+expression.length<=q+quote.length){quoted=true;break};q=source.indexOf(quote,q+1)}
-            }
-            if(quoted&&whole.any{it.range.first==start&&it.range.last==end-1&&it.value==normalize(expression)})return true
+            if(quotedAt(source,quote,at,expression.length)&&whole.any{it.range.first==start&&it.range.last==end-1&&it.value==normalize(expression)})return true
             at=source.indexOf(expression,at+1)
         }
         return false
     }
+
+    /**
+     * Shared source-position validation for background summaries and immediate memory.
+     * Whole single-day expressions keep their original exact-match boundaries; longer literal
+     * phrases are accepted only when the quoted occurrence is verbatim, not digit-clipped and
+     * no existing time word crosses its normalized interval.
+     */
+    fun isValidInSource(expression:String,source:String,quote:String?=null):Boolean {
+        if(expression.isEmpty()||(quote!=null&&quote.isBlank()))return false
+        val normExpr=normalize(expression)
+        if((ZhRules.rules+JaRules.rules+EnRules.rules+KoRules.rules).any{it.pattern.matchEntire(normExpr)!=null})
+            return isWholeExpression(expression,source,quote)
+        val whole=wholeMatches(normalize(source))
+        var at=source.indexOf(expression)
+        while(at>=0){
+            if(quotedAt(source,quote,at,expression.length)){
+                val leftClipped=expression.first().isDigit()&&source.getOrNull(at-1)?.isDigit()==true
+                val rightClipped=expression.last().isDigit()&&source.getOrNull(at+expression.length)?.isDigit()==true
+                if(!leftClipped&&!rightClipped){
+                    val start=normalize(source.substring(0,at)+"\u0001").length-1
+                    val end=normalize(source.substring(0,at+expression.length)+"\u0001").length-1
+                    if(whole.none{m->(m.range.first<start&&m.range.last>=start)||(m.range.first<=end-1&&m.range.last>end-1)})return true
+                }
+            }
+            at=source.indexOf(expression,at+1)
+        }
+        return false
+    }
+
+    private fun wholeMatches(text:String):List<MatchResult> {
+        val matches=(ZhRules.rules+JaRules.rules+EnRules.rules+KoRules.rules).flatMap{it.pattern.findAll(text).toList()}
+        return matches.filter{m->matches.none{other->other.range!=m.range&&other.range.first<=m.range.first&&other.range.last>=m.range.last}}
+    }
+
+    private fun quotedAt(source:String,quote:String?,at:Int,length:Int):Boolean {
+        if(quote==null)return true
+        var q=source.indexOf(quote)
+        while(q>=0){if(q<=at&&at+length<=q+quote.length)return true;q=source.indexOf(quote,q+1)}
+        return false
+    }
+
     sealed interface Result {
         data class Day(val date: LocalDate) : Result
         data object Unresolved : Result
     }
 
+    private val chineseTimeSuffix=Regex("(?:的)?\\s*(?:凌晨|清晨|早晨|早上|上午|中午|正午|午间|午后|下午|傍晚|黄昏|晚上|晚间|夜里|夜间|深夜|半夜|白天|全天|一大早|一早)$")
+
     fun resolve(timeText: String, spokenDay: LocalDate): Result {
         val text = normalize(timeText)
+        val korean = text.any { it in '\uac00'..'\ud7af' }
+        val english = text.any { it in 'a'..'z' }
+        val japanese = text.any { it in '\u3040'..'\u30ff' }
         val rules = when {
-            text.any { it in '\uac00'..'\ud7af' } -> KoRules.rules
-            text.any { it in 'a'..'z' } -> EnRules.rules
-            text.any { it in '\u3040'..'\u30ff' } -> JaRules.rules
+            korean -> KoRules.rules
+            english -> EnRules.rules
+            japanese -> JaRules.rules
             else -> ZhRules.rules + JaRules.rules + EnRules.numeric
         }
         val dates = rules.mapNotNull { rule ->
             val match = rule.pattern.matchEntire(text) ?: return@mapNotNull null
             runCatching { rule.date(match, spokenDay) }.getOrNull()
         }.distinct()
-        return dates.singleOrNull()?.let(Result::Day) ?: Result.Unresolved
+        if (dates.isNotEmpty()) return dates.singleOrNull()?.let(Result::Day) ?: Result.Unresolved
+        if (korean || english || japanese) return Result.Unresolved
+        val exact = when (text) {
+            "今早", "今晨", "今晚", "今夜" -> spokenDay
+            "明早", "明晨", "明晚", "明夜" -> spokenDay.plusDays(1)
+            "昨早", "昨晨", "昨晚", "昨夜" -> spokenDay.minusDays(1)
+            else -> null
+        }
+        if (exact != null) return Result.Day(exact)
+        val suffix = chineseTimeSuffix.find(text) ?: return Result.Unresolved
+        val base = text.substring(0, suffix.range.first).trim()
+        if (base.isEmpty()) return Result.Unresolved
+        val baseDates = (ZhRules.rules + JaRules.rules + EnRules.numeric).mapNotNull { rule ->
+            val match = rule.pattern.matchEntire(base) ?: return@mapNotNull null
+            runCatching { rule.date(match, spokenDay) }.getOrNull()
+        }.distinct()
+        return baseDates.singleOrNull()?.let(Result::Day) ?: Result.Unresolved
     }
 
     private fun normalize(value: String) = Normalizer.normalize(value, Normalizer.Form.NFKC)

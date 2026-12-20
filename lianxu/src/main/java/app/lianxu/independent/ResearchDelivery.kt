@@ -15,6 +15,9 @@ internal data class ResearchOutput(
             put("layout", OrderedChatReply.encode(ordered))
             sticker?.let { put("asset", it.hash); put("entry", it.id); put("version", it.version) }
             if (target != null && ordered.any { it.voice }) put("voice", stableDigest(target.toString()))
+            val voices = ordered.filter { it.voice }
+            if (voices.any { it.voiceTone != null }) put("voice_tones", org.json.JSONArray(voices.map { it.voiceTone ?: JSONObject.NULL }))
+            if (voices.any { it.voiceGuidance != null }) put("voice_guidances", org.json.JSONArray(voices.map { it.voiceGuidance ?: JSONObject.NULL }))
         }.toString()
     }
 }
@@ -27,14 +30,15 @@ internal object ResearchDelivery {
     data class Offer(val request: TextChatRequest, val stickers: StickerCandidates?, val voice: VoiceTarget?)
 
     /** 先保证原文、上下文和回复预算，余量不足时不塞目录。只提供表达工具。 */
-    fun offer(request: TextChatRequest, config: ModelConfig, candidates: StickerCandidates?, voice: VoiceTarget?): Offer {
+    fun offer(request: TextChatRequest, config: ModelConfig, candidates: StickerCandidates?, voice: VoiceTarget?,
+              director: VoiceDirectorConfig = VoiceDirectorConfig()): Offer {
         if (candidates == null && voice == null) return Offer(request, null, null)
         val left = config.contextTokens.toLong() - request.outputLimit - 512 -
             request.messages.sumOf { ConservativeTokens.tokens(it.content).toLong() + 10 }
         fun fits(tools: List<Map<String, Any>>, guide: String) =
             ConservativeTokens.tokens(org.json.JSONArray(tools).toString()) + ConservativeTokens.tokens(guide) < left
-        val voiceTools = listOfNotNull(OrderedChatReply.definition.takeIf { voice != null })
-        val tools = voiceTools + listOfNotNull(SendSticker.definition(voice != null).takeIf { candidates != null })
+        val voiceTools = listOfNotNull(OrderedChatReply.definition(director).takeIf { voice != null })
+        val tools = voiceTools + listOfNotNull(SendSticker.definition(voice != null, director).takeIf { candidates != null })
         if (candidates != null && fits(tools, candidates.guide)) {
             val first = request.messages.firstOrNull()
             if (first?.role == "system") {
@@ -104,21 +108,37 @@ internal object ResearchDelivery {
         } else Stickers.attachAssistant(db, task.role, message, index, item)
     }
 
-    fun publishVoice(store: Store, task: ResearchTask) {
+    suspend fun publishVoice(store: Store, task: ResearchTask) {
         val turn = task.forPlayback() ?: return
         val stamp = task.media?.optString("voice")?.takeIf { it.isNotBlank() } ?: return
         val parts = OrderedChatReply.decode(task.answer, task.layout) ?: return
         val app = store.applicationContext
         val account = BreezeVoiceAccount(app)
-        val target = account.target(task.role)?.takeIf { stableDigest(it.toString()) == stamp } ?: return
+        val target = account.target(task.role)?.takeIf { stableDigest(it.toString()) == stamp }
+        if(target==null){
+            parts.forEachIndexed { index, part ->
+                if(part.voice)VoiceFallback.downgradeResearch(store,task.id,task.attempt,part.text,OrderedChatReply.audioKey(turn,task.answer,index,part))
+            }
+            return
+        }
         val last = parts.indexOfLast { it.voice }
         val ids = parts.mapIndexedNotNull { index, part ->
             if (part.voice) OrderedChatReply.audioKey(turn, task.answer, index, part) else null
         }
+        fun JsonArrayValues(array: org.json.JSONArray?): List<Any?> = array?.let { list ->
+            List(list.length()) { index -> list.opt(index).takeUnless { it == JSONObject.NULL } }
+        }.orEmpty()
+        val tones = JsonArrayValues(task.media?.optJSONArray("voice_tones")).map { sanitizeVoiceToneModifier(it) }
+        val guidances = JsonArrayValues(task.media?.optJSONArray("voice_guidances")).map { sanitizeVoiceGuidanceModifier(it) }
         ChatVoiceDelivery.registerPending(app, task.role, ids)
+        var voiceIndex = -1
         parts.forEachIndexed { index, part ->
             if (!part.voice) return@forEachIndexed
+            voiceIndex++
+            val aiTone = tones.getOrNull(voiceIndex)
+            val aiGuidance = guidances.getOrNull(voiceIndex)
             val key = OrderedChatReply.audioKey(turn, task.answer, index, part)
+            val database=store.databaseName
             ChatVoiceDelivery.submit(app, task.role, key, valid = {
                 account.target(task.role) == target && store.readableDatabase.rawQuery(
                     """SELECT 1 FROM research_tasks r JOIN messages m ON m.id=r.message_id
@@ -126,8 +146,13 @@ internal object ResearchDelivery {
                     AND NOT EXISTS(SELECT 1 FROM message_state WHERE message_id IN(m.id,r.source_id) AND deleted=1)""",
                     arrayOf(task.id, task.message.toString(), task.role, task.answer)
                 ).use { it.moveToFirst() }
-            }, trace = VoiceTrace(turn.id, turn.attempt, target.provider, index)) {
-                account.synthesize(task.role, RequestedVoiceReply(part.text, target), moreVoiceParts = index < last)
+            }, trace = VoiceTrace(turn.id, turn.attempt, target.provider, index), onFallback = {
+                Store(app,database).use { fallback ->
+                    VoiceFallback.downgradeResearch(fallback,task.id,task.attempt,part.text,key)
+                }
+            }) {
+                val direction = resolveVoiceDirection(account.voiceDirector(task.role), aiTone, aiGuidance)
+                account.synthesize(task.role, RequestedVoiceReply(part.text, target, direction.instructions, direction.guidanceScale), moreVoiceParts = index < last)
             }
         }
     }

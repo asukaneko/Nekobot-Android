@@ -115,7 +115,7 @@ private fun time(at:Long)=Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()
             }
             ticks.forEach{Text(it,style=MaterialTheme.typography.labelSmall,color=Muted)}
         }
-        Text("聊完沉默 2～4 小时自动唤醒；连发 3 次未回自动暂停",style=MaterialTheme.typography.bodySmall,color=Muted)
+        Text("聊完沉默 2～4 小时自动唤醒；按每日上限与免打扰调节节奏",style=MaterialTheme.typography.bodySmall,color=Muted)
     }
 }
 private fun contactTone(kind:String)=when(kind){"followup"->ContactTone.Sage;"say"->ContactTone.Plum;else->ContactTone.Amber}

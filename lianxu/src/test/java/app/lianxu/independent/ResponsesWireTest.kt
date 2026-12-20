@@ -496,6 +496,49 @@ class ResponsesWireTest {
         assertEquals("call_9", highRes.toolCalls.single().id)
     }
 
+    @Test fun directorFieldsStayOptionalOnAllThreeWireSchemas(){
+        val director=VoiceDirectorConfig(true,"",null)
+        val request=plain.copy(tools=listOf(OrderedChatReply.definition(director),SendSticker.definition(true,director)))
+        fun segmentProps(parameters:JSONObject):JSONObject=parameters.getJSONObject("properties")
+            .getJSONObject("segments").getJSONObject("items").getJSONObject("properties")
+        fun required(parameters:JSONObject):List<String>{
+            val arr=parameters.getJSONObject("properties").getJSONObject("segments").getJSONObject("items").getJSONArray("required")
+            return (0 until arr.length()).map{arr.getString(it)}
+        }
+        // 1) OpenAI Chat Completions (function wrapper)
+        val chat=ImageWire.body(ModelConfig("c","合成","custom","https://example.invalid/v1","gpt-5"),request,false)
+        val chatTools=chat.getJSONArray("tools")
+        assertEquals(2,chatTools.length())
+        for(i in 0 until chatTools.length()){
+            val tool=chatTools.getJSONObject(i).getJSONObject("function")
+            val params=tool.getJSONObject("parameters")
+            assertTrue(segmentProps(params).has("tone"))
+            assertTrue(segmentProps(params).has("guidance"))
+            assertFalse(required(params).any{it=="tone"||it=="guidance"})
+        }
+        // 2) Responses wire (flat function tool with strict=false)
+        val responses=ResponsesWire.body(ModelConfig("r","合成","custom-responses","https://relay.example.com/v1","m",64000,4096),request,false)
+        val responseTools=responses.getJSONArray("tools")
+        assertEquals(2,responseTools.length())
+        for(i in 0 until responseTools.length()){
+            val tool=responseTools.getJSONObject(i)
+            assertFalse(tool.getBoolean("strict"))
+            assertTrue(segmentProps(tool.getJSONObject("parameters")).has("tone"))
+            assertTrue(segmentProps(tool.getJSONObject("parameters")).has("guidance"))
+            assertFalse(required(tool.getJSONObject("parameters")).any{it=="tone"||it=="guidance"})
+        }
+        // 3) Anthropic Messages (input_schema)
+        val anthropic=AnthropicWire.body(ModelConfig("a","合成","anthropic","https://api.anthropic.com/v1","claude-haiku-5-5"),request,false)
+        val anthropicTools=anthropic.getJSONArray("tools")
+        assertEquals(2,anthropicTools.length())
+        for(i in 0 until anthropicTools.length()){
+            val schema=anthropicTools.getJSONObject(i).getJSONObject("input_schema")
+            assertTrue(segmentProps(schema).has("tone"))
+            assertTrue(segmentProps(schema).has("guidance"))
+            assertFalse(required(schema).any{it=="tone"||it=="guidance"})
+        }
+    }
+
     @Test fun reviewHardeningBlocksStatefulFieldsClampsMinTokensChecksDriftAndMapsErrors() {
         // P0 #1: conversation / previous_response_id blocked on custom-responses, allowed on legacy custom OpenAI.
         assertNotNull(ThinkingFields.customError("""{"conversation":"conv_1"}""", responses = true))

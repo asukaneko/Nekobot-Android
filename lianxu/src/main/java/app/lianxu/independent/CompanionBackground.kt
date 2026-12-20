@@ -73,27 +73,53 @@ class CompanionWorker(context:Context,params:WorkerParameters):CoroutineWorker(c
                 var recover=false
                 var failure:ContactFailureKind?=null
                 var temporary=false;var failureDetail="";var secret:String?=null
+                var snapshotRef:CompanionSnapshot?=null
+                var accessRef:ModelAccess?=null
+                var credentialRef:ModelCredential?=null
                 try{
                     currentCoroutineContext().ensureActive()
-                    val access=ModelAccess(vault)
-                    val credential=access.credential(ModelPurpose.CHAT)?:throw CompanionModelFailure(ChatFailure.MISSING_CONFIG)
+                    val access=ModelAccess(vault);accessRef=access
+                    val credential=access.credential(ModelPurpose.CHAT)?:throw CompanionModelFailure(ChatFailure.MISSING_CONFIG);credentialRef=credential
                     secret=credential.key
-                    val recent=repo.recentContactRounds(o.role)
-                    val query=ProactiveMaterial.ownReason(o).ifBlank{recent.takeLast(4).joinToString("\n"){it.text}}
-                    val snapshot=repo.contactSnapshot(o,query,budget=(credential.config.contextTokens-credential.config.outputTokens).coerceAtLeast(0))
-                    if(!access.current(ModelPurpose.CHAT,credential.stamp))return@withLock
+                    if(!access.current(ModelPurpose.CHAT,credential.stamp)){recover=true;return@withLock}
                     if(!repo.current(o,CompanionRuntime.owner)){recover=true;return@withLock}
+                    val recent=repo.recentContactRounds(o.role)
+                    val plan=repo.proactiveQueryPlan(o,recent)
+                    var queryInvalid=false
+                    val canEmbed:suspend()->Boolean={
+                        val valid=!isStopped&&!CompanionRuntime.busy(o.role)&&access.current(ModelPurpose.CHAT,credential.stamp)&&
+                            repo.proactiveQueryCurrent(o,CompanionRuntime.owner,plan.dependencies)
+                        if(!valid)queryInvalid=true
+                        valid
+                    }
+                    // At most one foreground query embedding; timeout/failure/unconfigured falls back to keywords.
+                    val vectors=MemoryVectorIndex(ProcessingRepository(store),access).scores(o.role,plan.query,canEmbed=canEmbed)
+                    if(queryInvalid){recover=true;return@withLock}
+                    if(!access.current(ModelPurpose.CHAT,credential.stamp)){recover=true;return@withLock}
+                    if(!repo.proactiveQueryCurrent(o,CompanionRuntime.owner,plan.dependencies)){recover=true;return@withLock}
                     val factsNow=AppServices.companionClock()
-                    val facts=repo.contactPaceDescription(o.role,factsNow)+"\n"+"最近已发话题："+repo.recentTopics(o.role)
+                    val topicsNow=repo.recentTopics(o.role)
+                    val facts=repo.contactPaceDescription(o.role,factsNow)+"\n"+"最近已发话题："+topicsNow
                     val sourceAt=store.readableDatabase.rawQuery("SELECT created FROM companion_sources WHERE role=? AND source_id=? ORDER BY revision DESC LIMIT 1",arrayOf(o.role,o.source.toString())).use{if(it.moveToFirst())it.getLong(0)else null}
                     val decisionAt=AppServices.companionClock()
-                    val decision=CompanionModel(AppServices.createTextClient()).reconsider(credential.config,credential.key,o,snapshot,snapshot.roleProfile,decisionAt,facts,sourceAt,recent,recent.firstOrNull{it.id==o.source}){access.current(ModelPurpose.CHAT,credential.stamp)&&repo.current(store.readableDatabase,snapshot)&&!isStopped&&!CompanionRuntime.busy(o.role)}
+                    val snapshot=repo.contactSnapshot(o,plan.query,budget=0,vectors=vectors,readFacts=facts,config=credential.config,decisionAt=decisionAt);snapshotRef=snapshot
+                    if(snapshot.recentTopics!=topicsNow){recover=true;return@withLock}
+                    if(!access.current(ModelPurpose.CHAT,credential.stamp)){recover=true;return@withLock}
+                    if(!repo.current(o,CompanionRuntime.owner) || !repo.current(store.readableDatabase,snapshot)){recover=true;return@withLock}
+                    val recentForModel=snapshot.proactiveRecent.orEmpty()
+                    val decision=CompanionModel(AppServices.createTextClient()).reconsider(credential.config,credential.key,o,snapshot,snapshot.roleProfile,decisionAt,facts,sourceAt,recentForModel,recentForModel.firstOrNull{it.id==o.source}){access.current(ModelPurpose.CHAT,credential.stamp)&&repo.current(store.readableDatabase,snapshot)&&!isStopped&&!CompanionRuntime.busy(o.role)}
                     currentCoroutineContext().ensureActive()
                     if(isStopped||CompanionRuntime.busy(o.role)){recover=true;return@withLock}
                     val message=repo.conclude(o,CompanionRuntime.owner,decision,snapshot,executionCurrent={job.isActive&&!isStopped&&!CompanionRuntime.busy(o.role)},decisionAt=decisionAt){access.current(ModelPurpose.CHAT,credential.stamp)}
                     if(message!=null){CompanionRuntime.changed();CompanionNotifications(applicationContext,store,repo).post(message)}
                 }catch(e:CancellationException){recover=true;throw e}
-                catch(e:Exception){ temporary=ContactFailures.transient(e);failure=ContactFailures.classify(e);failureDetail=ContactFailures.detail(e,listOfNotNull(secret)) }
+                catch(e:Exception){
+                    val snapshotInvalid=e is CompanionModelFailure && e.failure==ChatFailure.SOURCE_CHANGED &&
+                        (snapshotRef==null || !repo.current(store.readableDatabase,snapshotRef!!) ||
+                            accessRef?.let{it.current(ModelPurpose.CHAT,credentialRef?.stamp.orEmpty())}==false || isStopped || CompanionRuntime.busy(o.role))
+                    if(snapshotInvalid)recover=true
+                    else{temporary=ContactFailures.transient(e);failure=ContactFailures.classify(e);failureDetail=ContactFailures.detail(e,listOfNotNull(secret))}
+                }
                 finally{withContext(NonCancellable){repo.release(o,CompanionRuntime.owner,recover,failure,failureDetail,temporary)}}
             }}finally{CompanionRuntime.unregister(candidate.role,job)}
             return if(busy)Result.retry() else Result.success()

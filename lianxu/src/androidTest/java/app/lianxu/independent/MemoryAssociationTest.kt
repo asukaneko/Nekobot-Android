@@ -37,6 +37,27 @@ class MemoryAssociationTest {
         clipped.getJSONArray("evidence").getJSONObject(0).put("quote","1月2日放假")
         assertTrue(b.apply(w,clipped).isNotEmpty())
     }
+    @Test fun mergedQuotesDoNotEnlargeClippedDateEvidence():Unit=runBlocking {
+        val changes=SourceChanges(repo)
+        changes.confirm(changes.preview("a",source.user.id,"user","1月2日放假，11月2日做检查",false))
+        source=repo.sources("a").single()
+        val (b,w)=work()
+        val clipped=op().put("date_expression","1月2日")
+        clipped.put("evidence",JSONArray().apply{
+            put(JSONObject().put("turn",source.source.turnId).put("version",source.source.version).put("side","user").put("quote","1月2日做检查"))
+            put(JSONObject().put("turn",source.source.turnId).put("version",source.source.version).put("side","user").put("quote","放假"))
+        })
+        assertEquals("DATE_EVIDENCE",(runCatching{b.apply(w,clipped)}.exceptionOrNull() as ProcessingRejected).code)
+    }
+    @Test fun clippedTimeOfDayExpressionInsideLongerTimeWordIsRejected():Unit=runBlocking {
+        val changes=SourceChanges(repo)
+        changes.confirm(changes.preview("a",source.user.id,"user","大前天白天",false))
+        source=repo.sources("a").single()
+        val (b,w)=work()
+        val clipped=op().put("date_expression","前天白天")
+        clipped.getJSONArray("evidence").getJSONObject(0).put("quote","前天白天")
+        assertEquals("DATE_EVIDENCE",(runCatching{b.apply(w,clipped)}.exceptionOrNull() as ProcessingRejected).code)
+    }
     @Test fun oversizedGraphIsReadWithoutLosingUtf8AndMalformedGraphCannotBeReplaced()=runBlocking{
         val associations=MemoryAssociations(repo)
         val edge=JSONObject().put("character","a").put("source","s").put("target","t").put("source_version",1).put("target_version",1)

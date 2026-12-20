@@ -11,12 +11,37 @@ internal enum class ChatWireProtocol {
     OPENAI_CHAT, ANTHROPIC_MESSAGES, OPENAI_RESPONSES;
 
     companion object {
-        fun of(config: ModelConfig): ChatWireProtocol = when {
-            config.providerId == "custom-responses" -> OPENAI_RESPONSES
-            config.providerId == "opencode-go" && ResponsesWire.goServesResponses(config.modelId) -> OPENAI_RESPONSES
-            config.providerId == "anthropic" || config.providerId == "custom-anthropic" -> ANTHROPIC_MESSAGES
-            config.providerId == "opencode-go" && AnthropicWire.goServesMessages(config.modelId) -> ANTHROPIC_MESSAGES
-            else -> OPENAI_CHAT
+        private val goApiWires=mapOf("chat-completions" to OPENAI_CHAT,"messages" to ANTHROPIC_MESSAGES,"responses" to OPENAI_RESPONSES)
+        /** Provider/series fallback that does not depend on mutable directory cache or request-bound capabilities. */
+        fun staticOf(config:ModelConfig):ChatWireProtocol=when {
+            config.providerId=="custom-responses"->OPENAI_RESPONSES
+            config.providerId=="anthropic"||config.providerId=="custom-anthropic"->ANTHROPIC_MESSAGES
+            config.providerId=="opencode-go"&&ResponsesWire.goServesResponses(config.modelId)->OPENAI_RESPONSES
+            config.providerId=="opencode-go"&&AnthropicWire.goServesMessages(config.modelId)->ANTHROPIC_MESSAGES
+            else->OPENAI_CHAT
+        }
+        private fun fromGoCatalog(entry:ModelDirectoryEntry,modelId:String):ChatWireProtocol? {
+            val supported=entry.apis.filter{it in goApiWires}
+            val recommended=entry.recommendedApi?.lowercase()
+            if(recommended!=null&&(entry.apis.isEmpty()||recommended in entry.apis))goApiWires[recommended]?.let{return it}
+            if(supported.size==1)return goApiWires[supported.single()]
+            if(supported.size>1){
+                if(ResponsesWire.goServesResponses(modelId)&&"responses" in supported)return OPENAI_RESPONSES
+                if(AnthropicWire.goServesMessages(modelId)&&"messages" in supported)return ANTHROPIC_MESSAGES
+                for(api in listOf("chat-completions","messages","responses"))if(api in supported)return goApiWires[api]
+            }
+            return null
+        }
+        fun of(config: ModelConfig): ChatWireProtocol {
+            if(config.providerId=="opencode-go"){
+                if(ProviderRequestMetadata.verifiedGoBase(config.baseUrl)){
+                    config.catalogEntry?.let{entry->fromGoCatalog(entry,config.modelId)?.let{return it}}
+                }
+                if(ResponsesWire.goServesResponses(config.modelId))return OPENAI_RESPONSES
+                if(AnthropicWire.goServesMessages(config.modelId))return ANTHROPIC_MESSAGES
+                return OPENAI_CHAT
+            }
+            return staticOf(config)
         }
     }
 }

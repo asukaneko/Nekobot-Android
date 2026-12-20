@@ -43,18 +43,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Lianxu content-first memory browser. Operational metadata lives in details and maintenance. */
-@Composable internal fun MemoryExperience(vm:AppState,friend:Friend,navigation:MemoryNavigation){
+@Composable internal fun MemoryExperience(vm:AppState,friend:Friend,navigation:MemoryNavigation,active:Boolean=true){
     val repo=vm.processing;val scope=rememberCoroutineScope()
     val summaryRoles by repo.store.memorySummary.roles.collectAsState();val summarizing=friend.id in summaryRoles
     val summaryProgress by repo.store.memorySummary.progress.collectAsState()
+    val vectorStates by vm.vectorBackfillStates.collectAsState()
+    val vectorState=vectorStates[friend.id]
+    val vectorAvailable=vectorState?.let{it.configured&&it.indexed>0}==true
     var memories by remember(friend.id){mutableStateOf(emptyList<StoredMemory>())};var candidates by navigation.candidates
     var reviews by navigation.reviews;var budget by navigation.budget
     var task by remember(friend.id){mutableStateOf<ProcessingRepository.TaskStatus?>(null)}
@@ -68,9 +75,46 @@ import kotlinx.coroutines.launch
     var memoryFilter by rememberSaveable(friend.id){mutableIntStateOf(0)}
     var query by rememberSaveable(friend.id){mutableStateOf("")}
     var candidatesReturn by rememberSaveable(friend.id){mutableStateOf("browse")}
+    var semanticMode by rememberSaveable(friend.id){mutableStateOf(false)}
+    var semanticQuery by remember(friend.id){mutableStateOf("")}
+    var semanticScores by remember(friend.id){mutableStateOf<Map<String,Double>?>(null)}
+    var semanticJob by remember(friend.id){mutableStateOf<Job?>(null)}
+    var semanticRunning by remember(friend.id){mutableStateOf(false)}
+    val semanticCache=remember(friend.id){QueryEmbeddingCache()}
+    DisposableEffect(friend.id){onDispose{semanticJob?.cancel()}}
+    LaunchedEffect(friend.id,vm.processingRevision,active){
+        if(active)vm.refreshVectorStatus(friend.id)
+    }
+    LaunchedEffect(active,friend.id){
+        if(!active){
+            semanticJob?.cancel();semanticJob=null;semanticScores=null;semanticQuery="";semanticRunning=false
+        }
+    }
+    fun cancelSemanticSearch(){
+        semanticJob?.cancel();semanticJob=null;semanticScores=null;semanticQuery="";semanticRunning=false
+    }
+    fun triggerSemanticSearch(){
+        val q=query.trim()
+        if(q.isEmpty()||!vectorAvailable)return
+        semanticJob?.cancel()
+        semanticRunning=true
+        val job=scope.launch{
+            try{
+                val scores=vm.vectorIndex().searchScores(friend.id,q,semanticCache)
+                if(query.trim()==q){semanticScores=scores;semanticQuery=q}
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){if(query.trim()==q){semanticScores=emptyMap();semanticQuery=q}}
+            finally{
+                if(semanticJob===kotlinx.coroutines.currentCoroutineContext()[Job]){semanticJob=null;semanticRunning=false}
+            }
+        }
+        semanticJob=job
+    }
 
     var detailId by navigation.detailId
     var mode by navigation.mode
+    var similarAnchorId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
+    var detailStack by rememberSaveable(friend.id,stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editorSession by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var editorTarget by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
@@ -96,10 +140,38 @@ import kotlinx.coroutines.launch
         task=repo.memoryStatus(friend.id)
     }
     fun action(block:suspend()->Unit){if(busy)return;busy=true;error="";scope.launch{try{block();vm.refreshProcessing()}catch(e:CancellationException){throw e}catch(e:Exception){error=processingMessage((e as? ProcessingRejected)?.code?:"FORMAT")}finally{busy=false}}}
+    fun restoreStackEntry(entry:String){
+        if(entry.startsWith("S|")){detailId=null;mode="similar";similarAnchorId=entry.removePrefix("S|")}
+        else if(entry.startsWith("D|")){
+            val rest=entry.removePrefix("D|");val sep=rest.indexOf('|')
+            mode=if(sep>=0)rest.substring(0,sep) else "browse"
+            detailId=if(sep>=0)rest.substring(sep+1) else rest
+        }else detailId=null
+    }
     fun back(){
         when{
-            detailId!=null->detailId=null
+            detailId!=null->{
+                val top=detailStack.lastOrNull()
+                if(top!=null){
+                    detailStack=detailStack.dropLast(1)
+                    restoreStackEntry(top)
+                }else{
+                    detailId=null
+                    if(mode=="similar"){mode="browse";similarAnchorId=null}
+                }
+            }
+            mode=="similar"->{
+                val top=detailStack.lastOrNull()
+                if(top!=null){
+                    detailStack=detailStack.dropLast(1)
+                    restoreStackEntry(top)
+                }else{
+                    val anchor=similarAnchorId
+                    similarAnchorId=null;detailId=anchor;mode="browse"
+                }
+            }
             mode=="candidates"->mode=candidatesReturn.ifBlank{"browse"}
+            mode=="vectors"->mode="manage"
             mode=="manage"->{mode="browse";if(navigation.directMaintenance)vm.back()}
             mode!="browse"->mode="browse"
             else->vm.back()
@@ -112,7 +184,7 @@ import kotlinx.coroutines.launch
     var dialogue by remember(detailId){mutableStateOf<SourceDialogue?>(null)}
     LaunchedEffect(detail,vm.processingRevision){dialogue=detail?.evidence?.firstOrNull()?.let{e->repo.sources(friend.id).let{memorySourceDialogue(it,e)}}}
     Column(Modifier.fillMaxSize().background(Chrome)){
-        val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";else->"记忆详情"}
+        val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";mode=="vectors"->"向量建档";mode=="similar"->"意思相近的回忆";else->"记忆"}
         if(navigation.inDetail)AppTopBar(topTitle,{back()},extra={if(detail!=null)Box{
             SoftTextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
             DropdownMenu(detailMenu,{detailMenu=false}){
@@ -127,6 +199,9 @@ import kotlinx.coroutines.launch
         val detail=memories.firstOrNull{it.id==panel.second}
         val shownMode=panel.first
         if(detail!=null){
+            val similarHits by produceState<List<SimilarMemoryHit>>(emptyList(),detail.id,detail.version,detail.text,vectorState?.configured,vectorState?.indexed){
+                value=runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(friend.id,detail)}}.getOrDefault(emptyList())
+            }
             Column(Modifier.fillMaxSize().padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)){
                     Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
@@ -168,6 +243,19 @@ import kotlinx.coroutines.launch
                                     }
                                 } else Text("那段聊天已经不在了",color=Muted,style=MaterialTheme.typography.bodySmall)
 
+                            }
+                        }
+                    }
+                    if(similarHits.isNotEmpty()){
+                        Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
+                            modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){
+                                detailStack=detailStack+("D|$mode|${detail.id}")
+                                similarAnchorId=detail.id
+                                mode="similar"
+                                detailId=null
+                            }.testTag("memory-similar-entry")){
+                            Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically){
+                                Text("意思相近的回忆 · ${similarHits.size} 条 ›",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=Ink)
                             }
                         }
                     }
@@ -257,11 +345,49 @@ import kotlinx.coroutines.launch
             }
         }else if(shownMode=="manage"){
             MemoryManageScreen(vm,friend.id,task,summarizing,failure,reviews,budget,busy,error,summaryProgress[friend.id],candidates,
+                vectorState=vectorState,
+                onVectors={mode="vectors"},
                 onRules={mode="browse";vm.open("settings-memory",friend.id)},
                 onCandidates={candidatesReturn="manage";mode="candidates"},
                 onSources={action{sourceRows=repo.sources(friend.id)}},
                 onGotoCore={memoryFilter=1;query="";mode="browse"},
                 action=::action)
+        }else if(shownMode=="vectors"){
+            VectorBackfillPage(vm,friend.id,vectorState,onGotoConfig={vm.openVectorModelConfig(friend.id,navigation.directMaintenance)})
+        }else if(shownMode=="similar"){
+            val anchor=memories.firstOrNull{it.id==similarAnchorId}
+            val hits by produceState<List<SimilarMemoryHit>>(emptyList(),anchor?.id,anchor?.version,anchor?.text,vectorState?.configured,vectorState?.indexed){
+                val target=anchor
+                value=if(target==null)emptyList() else runCatching{withContext(Dispatchers.Default){vm.vectorIndex().similarMemories(friend.id,target,limit=5)}}.getOrDefault(emptyList())
+            }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page)
+                .testTag("memory-similar-page"),verticalArrangement=Arrangement.spacedBy(14.dp)){
+                Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper){
+                    Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        Text("参考这条记忆",style=MaterialTheme.typography.labelSmall,color=Muted)
+                        Text(anchor?.text.orEmpty(),Modifier.testTag("memory-similar-anchor"),style=MaterialTheme.typography.bodyMedium,color=Ink,
+                            maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
+                }
+                if(hits.isEmpty())Text("还没有找到更多意思相近的记忆。",Modifier.padding(horizontal=4.dp),color=Muted,style=MaterialTheme.typography.bodySmall)
+                else hits.forEach{hit->
+                    val percent=(hit.score*100).let{it.toInt()+if(it-it.toInt()>=0.5)1 else 0}.coerceIn(0,100)
+                    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),color=Paper,
+                        modifier=Modifier.fillMaxWidth().clickable(role=Role.Button){
+                            detailStack=detailStack+("S|${similarAnchorId.orEmpty()}")
+                            detailId=hit.memory.id
+                        }.testTag("similar-memory-${hit.memory.id}")){
+                        Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            Text(hit.memory.text,style=MaterialTheme.typography.bodyLarge,color=Ink,maxLines=4,overflow=TextOverflow.Ellipsis)
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                Text("${hit.memory.category.label} · ${memoryUiDate(hit.memory.evidence.firstOrNull()?.sourceAt?:hit.memory.createdAt)}",
+                                    Modifier.weight(1f),color=Muted,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text("$percent% 相似 ›",color=GreenText,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                            }
+                        }
+                    }
+                }
+            }
         }else{
             Column(Modifier.fillMaxSize().padding(horizontal=UiSpace.page).testTag("memory-browser")){
                 val focusManager=LocalFocusManager.current
@@ -282,14 +408,33 @@ import kotlinx.coroutines.launch
                         Box(Modifier.weight(1f),contentAlignment=Alignment.CenterStart){
                             if(query.isEmpty())Text(if(memories.isNotEmpty())"搜索 ${memories.size} 条记忆…" else "搜索记忆…",
                                 color=Muted.copy(alpha=.68f),style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            BasicTextField(query,{query=it.take(80)},Modifier.fillMaxWidth().focusRequester(searchFocus).testTag("memory-search"),singleLine=true,
+                            BasicTextField(query,{next->
+                                val value=next.take(80)
+                                if(value!=query){query=value;if(semanticMode)cancelSemanticSearch()}
+                            },Modifier.fillMaxWidth().focusRequester(searchFocus).testTag("memory-search"),singleLine=true,
                                 textStyle=MaterialTheme.typography.bodyMedium.copy(color=Ink),cursorBrush=SolidColor(GreenText),
                                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
-                                keyboardActions=KeyboardActions(onSearch={focusManager.clearFocus();keyboard?.hide()}))
+                                keyboardActions=KeyboardActions(onSearch={if(semanticMode)triggerSemanticSearch();focusManager.clearFocus();keyboard?.hide()}))
                         }
-                        if(query.isNotEmpty())Box(Modifier.size(32.dp).clip(CircleShape).clickable(role=Role.Button){query=""}
+                        if(query.isNotEmpty())Box(Modifier.size(32.dp).clip(CircleShape).clickable(role=Role.Button){query="";cancelSemanticSearch()}
                             .testTag("memory-search-clear").semantics{contentDescription="清除搜索"},contentAlignment=Alignment.Center){
                             Text("×",color=Muted,style=MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                    if(vectorAvailable){
+                        val selected=semanticMode
+                        val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
+                        val bg=if(selected)(if(dark)Color(0xFF26352B) else Color(0xFFE5F0E7)) else Paper
+                        val fg=if(selected)(if(dark)Color(0xFF9ED0AC) else Color(0xFF3F6B4E)) else Muted
+                        Box(Modifier.heightIn(min=40.dp).clip(RoundedCornerShape(50)).background(bg)
+                            .border(.5.dp,if(selected)(if(dark)Color(0xFF3B5342) else Color(0xFFBFD8C4)) else Line.copy(alpha=.55f),RoundedCornerShape(50))
+                            .clickable(role=Role.Button){
+                                if(semanticMode){semanticMode=false;cancelSemanticSearch()}
+                                else{semanticMode=true;if(query.trim().isNotEmpty())triggerSemanticSearch()}
+                            }.testTag("memory-search-semantic-toggle")
+                            .semantics{contentDescription="按意思搜索";stateDescription=if(selected)"已开启按意思搜索" else "当前按字面筛选"},
+                            contentAlignment=Alignment.Center){
+                            Text(if(selected)"按意思" else "字面",Modifier.padding(horizontal=9.dp,vertical=8.dp),color=fg,style=MaterialTheme.typography.labelSmall,maxLines=1)
                         }
                     }
                     Box(Modifier.size(48.dp).clip(CircleShape).clickable(enabled=!summarizing,role=Role.Button){openEditor(null)}
@@ -341,14 +486,37 @@ import kotlinx.coroutines.launch
                 val trimmedQuery=query.trim()
                 val terms=remember(query){memorySearchTerms(query)}
                 val filtered=remember(memories,memoryFilter,query){filterMemories(memories,memoryFilter,query)}
+                val scoresForQuery=if(semanticMode&&trimmedQuery.isNotEmpty()&&semanticQuery==trimmedQuery)semanticScores else null
+                val semanticPending=semanticMode&&trimmedQuery.isNotEmpty()&&scoresForQuery==null
+                val semanticWaiting=semanticPending&&semanticRunning
+                val semanticPrompt=semanticPending&&!semanticRunning
+                val semanticHits=if(scoresForQuery!=null)remember(memories,memoryFilter,scoresForQuery){semanticSearchResults(memories,memoryFilter,scoresForQuery)} else emptyList()
+                val displayed=when{semanticPending->emptyList();scoresForQuery!=null->semanticHits.map{it.first};else->filtered}
+                val scoreMap=if(scoresForQuery!=null)semanticHits.associate{it.first.id to it.second} else null
+                val semanticEmpty=scoresForQuery!=null
                 val emptyText=when{
+                    semanticWaiting->"正在按意思查找…"
+                    semanticPrompt->"点键盘搜索，按意思查找「$trimmedQuery」"
+                    semanticEmpty->"没有找到意思相近的记忆"
                     filtered.isEmpty()&&trimmedQuery.isNotEmpty()->"没有找到「$trimmedQuery」相关的记忆"
                     memoryFilter==1->"还没有设为核心的记忆"
                     memoryFilter==3->"写下希望记住的小事。"
                     else->"还没有记下什么，多聊聊吧"
                 }
-                MemoryTimeline(filtered,memories,edges,clarity,candidates.mapNotNull{it.targetId}.toSet(),memoryLists[memoryFilter],
-                    memoryFilter==3,!summarizing&&!busy,{detailId=it},query=trimmedQuery,searchTerms=terms,emptyText=emptyText,
+                val trySemantic=!semanticMode&&trimmedQuery.isNotEmpty()&&filtered.isEmpty()&&vectorAvailable
+                MemoryTimeline(displayed,memories,edges,clarity,candidates.mapNotNull{it.targetId}.toSet(),memoryLists[memoryFilter],
+                    memoryFilter==3,!summarizing&&!busy,{detailStack=emptyList();similarAnchorId=null;detailId=it},query=trimmedQuery,
+                    searchTerms=if(semanticEmpty||semanticPending)emptyList() else terms,scoreById=scoreMap,
+                    emptyActionLabel=when{
+                        trySemantic->"试试按意思搜「$trimmedQuery」›"
+                        semanticPrompt&&vectorAvailable->"按意思搜「$trimmedQuery」›"
+                        else->null
+                    },
+                    onEmptyAction={
+                        if(trySemantic){semanticMode=true;triggerSemanticSearch()}
+                        else if(semanticPrompt&&vectorAvailable){focusManager.clearFocus();keyboard?.hide();triggerSemanticSearch()}
+                    },
+                    emptyText=emptyText,
                     showCoreDemote=memoryFilter==1&&budget?.overGoal==true,onDemote={demote=it})
             }
         }
@@ -424,6 +592,8 @@ import kotlinx.coroutines.launch
     failure: MemoryBatchRepository.Failure?, reviews: List<MemoryBatchRepository.Review>,
     budget: CoreBudgetState?, busy: Boolean, error: String, progress: MemorySummaryGuard.Progress? = null,
     candidates: List<ProcessingRepository.Candidate>,
+    vectorState: VectorBackfillState?,
+    onVectors: () -> Unit,
     onRules: () -> Unit, onCandidates: () -> Unit, onSources: () -> Unit, onGotoCore: () -> Unit,
     action: (suspend () -> Unit) -> Unit
 ) {
@@ -475,6 +645,13 @@ import kotlinx.coroutines.launch
         else -> ""
     }
     val actionError = error.ifEmpty { vm.error }
+    val vectorStatusText=when{
+        vectorState==null->"…"
+        vectorState.running->"补建中 ${vectorPercent(vectorState.indexed,vectorState.indexable)}% ›"
+        !vectorState.configured->"未配置 ›"
+        vectorState.indexed>=vectorState.indexable->"已全部建档 ›"
+        else->"${vectorCount(vectorState.indexed)} / ${vectorCount(vectorState.indexable)} ›"
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = UiSpace.page)
         .testTag("memory-manage"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -587,6 +764,9 @@ import kotlinx.coroutines.launch
                     Text("调整 ›", color = muted, style = MaterialTheme.typography.bodySmall)
                 }
                 HorizontalDivider(thickness = .5.dp, color = line)
+                MaintenanceRow("向量建档", vectorStatusText, muted, Modifier.testTag("memory-vector-entry"),
+                    subtitle = "把记忆存入本地向量库，支持按意思搜索与相似回忆", onClick = onVectors)
+                HorizontalDivider(thickness = .5.dp, color = line)
                 MaintenanceRow("原始聊天来源记录", "查看 ›", muted, Modifier.testTag("processing-sources"), onClick = onSources)
                 if (candidates.isNotEmpty()) {
                     HorizontalDivider(thickness = .5.dp, color = line)
@@ -625,11 +805,124 @@ import kotlinx.coroutines.launch
     }
 }
 
-@Composable private fun MaintenanceRow(label: String, value: String, muted: Color, modifier: Modifier, onClick: () -> Unit) {
+@Composable private fun MaintenanceRow(label: String, value: String, muted: Color, modifier: Modifier, subtitle: String? = null, onClick: () -> Unit) {
     Row(modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp)
-        .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Text(value, color = muted, style = MaterialTheme.typography.bodySmall)
+        .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            if (subtitle != null) Text(subtitle, color = muted, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Text(value, color = if (subtitle != null) GreenText else muted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+    }
+}
+
+@Composable private fun VectorBackfillPage(vm:AppState,role:String,state:VectorBackfillState?,onGotoConfig:()->Unit){
+    val dark=MaterialTheme.colorScheme.surface.luminance()<0.5f
+    fun tone(light:Long,night:Long)=Color(if(dark)night else light)
+    val paper=tone(0xFFFBF8F2,0xFF231F1B)
+    val ink=tone(0xFF2D261F,0xFFEFE7DC)
+    val muted=tone(0xFF6E6355,0xFFA19586)
+    val line=tone(0xFFE4DACB,0xFF342E28)
+    val green=tone(0xFF3F6B4E,0xFF7DAC8B)
+    val greenSoft=tone(0xFFE5F0E7,0xFF283A2E)
+    val red=tone(0xFFB04439,0xFFE2867B)
+    val redSoft=tone(0xFFF7E4E1,0xFF3D2825)
+    val metric=tone(0xFFFFFFFF,0xFF2B2621)
+    if(state==null){
+        Box(Modifier.fillMaxSize().testTag("memory-vector-page"),contentAlignment=Alignment.Center){
+            Text("正在读取本地向量进度…",color=muted,style=MaterialTheme.typography.bodyMedium)
+        }
+        return
+    }
+    var meteredAccepted by rememberSaveable(role){mutableStateOf(false) }
+    var showMeteredDialog by rememberSaveable(role){mutableStateOf(false) }
+    val complete=state.configured&&state.indexed>=state.indexable
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=UiSpace.page)
+        .testTag("memory-vector-page"),verticalArrangement=Arrangement.spacedBy(16.dp)){
+        Spacer(Modifier.height(4.dp))
+        Surface(shape=RoundedCornerShape(24.dp),color=paper,contentColor=ink,border=BorderStroke(.5.dp,line)){
+            Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Text("${vectorCount(state.indexed)} / ${vectorCount(state.indexable)} 条",Modifier.testTag("vector-progress-count"),
+                    style=MaterialTheme.typography.headlineSmall,color=ink)
+                Text(if(complete)"已全部建档" else if(!state.configured)"尚未配置向量模型" else "已存入本地向量库",
+                    style=MaterialTheme.typography.labelMedium,color=muted)
+                LinearProgressIndicator(progress={if(state.configured)state.fraction else 0f},
+                    modifier=Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                    color=if(state.configured)green else line,trackColor=line)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Surface(Modifier.weight(1f),shape=RoundedCornerShape(16.dp),color=metric,border=BorderStroke(.5.dp,line)){
+                        Column(Modifier.padding(horizontal=12.dp,vertical=11.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            Text("本地占用",color=muted,style=MaterialTheme.typography.labelSmall)
+                            Text(if(state.configured)vectorStorageLabel(state.storageBytes) else "未配置",color=ink,
+                                style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                    Surface(Modifier.weight(1f),shape=RoundedCornerShape(16.dp),color=metric,border=BorderStroke(.5.dp,line)){
+                        Column(Modifier.padding(horizontal=12.dp,vertical=11.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            Text("当前模型",color=muted,style=MaterialTheme.typography.labelSmall)
+                            Text(if(state.configured)state.modelLabel.ifBlank{"已配置"} else "未配置",color=ink,
+                                style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                if(state.oversized>0) Text("另有 ${vectorCount(state.oversized)} 条内容过长已自动跳过，不计入总数",
+                    Modifier.testTag("vector-oversized-note"),color=muted,style=MaterialTheme.typography.labelSmall)
+            }
+        }
+        when{
+            !state.configured->{
+                Surface(shape=RoundedCornerShape(20.dp),color=paper,contentColor=ink,border=BorderStroke(.5.dp,line),modifier=Modifier.testTag("vector-empty-state")){
+                    Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                        Text("还没有配置向量模型",style=MaterialTheme.typography.titleMedium,color=ink)
+                        Text("配好向量模型后，就能把记忆存进本地向量库，按意思搜索并发现相近的回忆。",style=MaterialTheme.typography.bodySmall,color=muted)
+                        Spacer(Modifier.height(2.dp))
+                        SoftButton(onClick=onGotoConfig,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp).testTag("vector-goto-config"),
+                            colors=ButtonDefaults.buttonColors(containerColor=greenSoft,contentColor=green)){
+                            Text("前往配置向量模型 ›",style=MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+            state.running->{
+                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                    SoftButton(onClick={vm.stopVectorBackfill(role)},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp).testTag("vector-backfill-stop"),
+                        colors=ButtonDefaults.buttonColors(containerColor=redSoft,contentColor=red)){
+                        Text("停止补建",style=MaterialTheme.typography.labelLarge)
+                    }
+                    Text("本轮已补 ${vectorCount(state.addedThisRun)} 条",Modifier.testTag("vector-added-this-run"),color=ink,style=MaterialTheme.typography.bodyMedium)
+                    Text("离开本页也会继续，随时可停。",color=muted,style=MaterialTheme.typography.bodySmall)
+                    if(state.error.isNotBlank())Text(state.error,color=red,style=MaterialTheme.typography.bodySmall)
+                }
+            }
+            complete->{
+                Surface(shape=RoundedCornerShape(18.dp),color=greenSoft,contentColor=green,border=BorderStroke(.5.dp,green.copy(alpha=.25f))){
+                    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        Text("已完成 · 全部可建档记忆都已存入本地向量库",Modifier.testTag("vector-complete-state"),style=MaterialTheme.typography.bodyMedium,color=green)
+                        if(state.addedThisRun>0)Text("本轮已补 ${vectorCount(state.addedThisRun)} 条",Modifier.testTag("vector-added-this-run"),color=green.copy(alpha=.85f),style=MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            else->{
+                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                    SoftButton(onClick={
+                        if(!meteredAccepted&&vm.isVectorNetworkMetered())showMeteredDialog=true else vm.startVectorBackfill(role)
+                    },modifier=Modifier.fillMaxWidth().heightIn(min=52.dp).testTag("vector-backfill-start")){
+                        Text("开始补建剩余 ${vectorCount(state.pending)} 条",style=MaterialTheme.typography.labelLarge)
+                    }
+                    if(state.addedThisRun>0)Text("本轮已补 ${vectorCount(state.addedThisRun)} 条",Modifier.testTag("vector-added-this-run"),color=muted,style=MaterialTheme.typography.bodySmall)
+                    if(state.error.isNotBlank())Text(state.error,Modifier.testTag("vector-backfill-error"),color=red,style=MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        Text("向量只保存在本机，用于按意思搜索与相似回忆；不会改变原始记忆内容与数据库结构。",
+            Modifier.padding(horizontal=4.dp),color=muted,style=MaterialTheme.typography.labelSmall)
+        Spacer(Modifier.height(10.dp))
+    }
+    if(showMeteredDialog){
+        AlertDialog(onDismissRequest={showMeteredDialog=false},title={Text("正在使用移动网络")},
+            text={Text("补建需要把记忆正文发给你配置的向量模型。当前不是 Wi-Fi，继续可能消耗少量移动流量，随时可以停止，进度会保留。")},
+            confirmButton={SoftTextButton({showMeteredDialog=false;meteredAccepted=true;vm.startVectorBackfill(role)},modifier=Modifier.testTag("vector-metered-confirm")){Text("继续补建")}},
+            dismissButton={SoftTextButton({showMeteredDialog=false}){Text("先不补建")}})
     }
 }
 

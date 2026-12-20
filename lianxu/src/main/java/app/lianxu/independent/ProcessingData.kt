@@ -68,9 +68,10 @@ object MemoryDates {
     /** Birthday is opt-in metadata. A missing birth year never uses the source year. */
     fun birthday(expression:String?):Pair<String?,String?> {
         if(expression.isNullOrBlank())return null to null
-        val full=Regex("(?<![0-9])([0-9]{4})[年/-]([0-9]{1,2})[月/-]([0-9]{1,2})(?:日|号)?(?![0-9])").find(expression)
+        val text=java.text.Normalizer.normalize(expression,java.text.Normalizer.Form.NFKC).trim()
+        val full=Regex("(?<![0-9])([0-9]{4})[年/-]([0-9]{1,2})[月/-]([0-9]{1,2})(?:日|号)?(?![0-9])").matchEntire(text)
         if(full!=null){val (y,m,d)=full.destructured;val date=runCatching{LocalDate.of(y.toInt(),m.toInt(),d.toInt())}.getOrNull()?:return null to null;return date.toString() to date.toString().takeLast(5)}
-        val match=Regex("(?<![0-9])([0-9]{1,2})[月/-]([0-9]{1,2})(?:日|号)?(?![0-9])").find(expression)?:return null to null
+        val match=Regex("(?<![0-9])([0-9]{1,2})[月/-]([0-9]{1,2})(?:日|号)?(?![0-9])").matchEntire(text)?:return null to null
         val value="%02d-%02d".format(java.util.Locale.ROOT,match.groupValues[1].toInt(),match.groupValues[2].toInt())
         return null to runCatching{monthDay(value)}.getOrNull()
     }

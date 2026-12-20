@@ -14,7 +14,7 @@ internal object ChatVoiceDelivery {
     val pendingByRole = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val revision = MutableStateFlow(0L)
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
-    private val tails = mutableMapOf<String, Job>()
+    private val tails = mutableMapOf<String, CompletableDeferred<Unit>>()
     private val activeIds = mutableSetOf<String>()
     val definition = OrderedChatReply.definition
     fun key(role:String,turn:String,attempt:Int,text:String) = stableDigest(listOf(role,turn,attempt.toString(),text).joinToString("\u0000"))
@@ -56,17 +56,25 @@ internal object ChatVoiceDelivery {
     }
 
     fun submit(context:Context, role:String, id:String, valid:()->Boolean, trace:VoiceTrace?=null,
-        visibility:(()->VoiceStatus)?=null, synthesize:suspend()->ByteArray) {
-        submitFile(file(context,id), role,id,valid,trace,visibility?.let { read ->
+        visibility:(()->VoiceStatus)?=null, onFallback:(suspend()->Unit)?=null, synthesize:suspend()->ByteArray):Job? {
+        return submitFile(file(context,id), role,id,valid,trace,visibility?.let { read ->
             suspend { withContext(Dispatchers.Main.immediate) { read() } }
-        },decode={VoiceAudio.decode(it)},synthesize=synthesize)
+        },decode={VoiceAudio.decode(it)},synthesize=synthesize,onFallback=onFallback)
     }
 
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     @Synchronized internal fun submitFile(file:File, role:String, id:String, valid:()->Boolean,
-        trace:VoiceTrace?, visibility:(suspend ()->VoiceStatus)?, decode:(File)->Unit, synthesize:suspend()->ByteArray) {
-        if(id in activeIds) return
+        trace:VoiceTrace?, visibility:(suspend ()->VoiceStatus)?, decode:(File)->Unit, synthesize:suspend()->ByteArray):Job? =
+        submitFile(file,role,id,valid,trace,visibility,decode,synthesize,null)
+
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    @Synchronized internal fun submitFile(file:File, role:String, id:String, valid:()->Boolean,
+        trace:VoiceTrace?, visibility:(suspend ()->VoiceStatus)?, decode:(File)->Unit, synthesize:suspend()->ByteArray,
+        onFallback:(suspend()->Unit)?):Job? {
+        if(id in activeIds) return null
+        val reported=java.util.concurrent.atomic.AtomicBoolean(false)
         fun outcome(status:VoiceStatus, reason:VoiceReason?=null) {
-            if (trace == null) return
+            if (trace == null || !reported.compareAndSet(false,true)) return
             ChatVoiceDiagnostics.outcome(trace,status,reason)
             if (visibility != null) scope.launch {
                 val surface=try { visibility() } catch(e:CancellationException){throw e} catch(_:Exception){VoiceStatus.VISIBILITY_UNKNOWN}
@@ -77,16 +85,19 @@ internal object ChatVoiceDelivery {
             if(id in pending.value) { removePending(role,id);revision.update{it+1} }
             trace?.record(VoiceStage.CACHE,VoiceStatus.CACHE_HIT)
             outcome(VoiceStatus.AUDIO_READY)
-            return
+            return null
         }
         activeIds+=id
-        val before=tails[role]
+        val previous=tails[role]
+        val gate=CompletableDeferred<Unit>()
+        tails[role]=gate
         trace?.record(VoiceStage.QUEUE, VoiceStatus.STARTED)
         addPending(role,id)
-        val job=scope.launch(start=CoroutineStart.LAZY) {
+        val job=scope.launch(start=CoroutineStart.ATOMIC) {
             var temp: File?=null
             var stage=VoiceStage.QUEUE
             var started=System.nanoTime()
+            var ready=false
             fun begin(next:VoiceStage) {
                 stage=next; started=System.nanoTime()
                 trace?.record(stage,VoiceStatus.STARTED)
@@ -94,15 +105,17 @@ internal object ChatVoiceDelivery {
             fun end(status:VoiceStatus,reason:VoiceReason?=null) {
                 trace?.record(stage,status,reason,TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started))
             }
-            fun stillValid():Boolean {
+            suspend fun stillValid():Boolean {
                 stage=VoiceStage.VALIDATE; started=System.nanoTime()
+                currentCoroutineContext().ensureActive()
                 if(valid()) return true
                 end(VoiceStatus.CANCELLED,VoiceReason.STALE_TARGET_OR_MESSAGE)
                 outcome(VoiceStatus.TEXT_FALLBACK,VoiceReason.STALE_TARGET_OR_MESSAGE)
                 return false
             }
             try {
-                before?.join()
+                previous?.join()
+                currentCoroutineContext().ensureActive()
                 if(!stillValid()) return@launch
                 begin(VoiceStage.SYNTHESIS)
                 val bytes=synthesize()
@@ -117,7 +130,9 @@ internal object ChatVoiceDelivery {
                 end(VoiceStatus.SUCCEEDED)
                 if(stillValid()) {
                     begin(VoiceStage.CACHE)
+                    currentCoroutineContext().ensureActive()
                     check(f.renameTo(file))
+                    ready=true
                     end(VoiceStatus.SUCCEEDED)
                     outcome(VoiceStatus.AUDIO_READY)
                 }
@@ -129,13 +144,26 @@ internal object ChatVoiceDelivery {
                 val reason=if(stage==VoiceStage.CACHE && e is IllegalStateException) VoiceReason.RENAME_FAILED else safeReason(stage,e)
                 end(VoiceStatus.FAILED,reason)
                 outcome(VoiceStatus.TEXT_FALLBACK,reason)
-            } finally {temp?.delete();synchronized(this@ChatVoiceDelivery){activeIds.remove(id);removePending(role,id);revision.update{it+1}}}
+            } finally {
+                temp?.delete()
+                try {
+                    if(!ready)withContext(NonCancellable+Dispatchers.IO){runCatching{onFallback?.invoke()}}
+                } finally {
+                    synchronized(this@ChatVoiceDelivery){activeIds.remove(id);removePending(role,id);revision.update{it+1}}
+                }
+            }
         }
-        tails[role]=job
-        job.invokeOnCompletion { synchronized(this@ChatVoiceDelivery){
-            if(activeIds.remove(id) && id in pending.value){removePending(role,id);revision.update{it+1}}
-            if(tails[role]===job) tails.remove(role)
-        }}
+        job.invokeOnCompletion { _ ->
+            if(!reported.get()) outcome(VoiceStatus.TEXT_FALLBACK)
+            scope.launch {
+                runCatching { previous?.join() }
+                gate.complete(Unit)
+                synchronized(this@ChatVoiceDelivery){
+                    if(tails[role]===gate && gate.isCompleted) tails.remove(role)
+                }
+            }
+        }
         job.start()
+        return job
     }
 }
