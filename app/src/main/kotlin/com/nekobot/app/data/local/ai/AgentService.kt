@@ -331,6 +331,31 @@ internal fun toolTimeoutResult(toolName: String, limitMs: Long): Map<String, Any
     )
 }
 
+/**
+ * 进度监测的外部等待信号：等待用户授权、后台任务或长命令时不把“暂时没有验收变化”算成停滞。
+ * 这些字段只用于运行时判断，不写入用户可见正文。
+ */
+private fun Map<String, Any>.signalsWaitForUser(): Boolean {
+    if (this["require_confirmation"] == true || this["waiting"] == true || this["needs_user"] == true) return true
+    return this["status"]?.toString()?.lowercase() in setOf("waiting_user", "waiting", "authorization")
+}
+
+private fun Map<String, Any>.signalsBackgroundTask(): Boolean {
+    if (this["background"] == true || this["job_id"] != null || this["task_id"] != null) return true
+    return this["status"]?.toString()?.lowercase() in setOf("background", "running_async", "pending")
+}
+
+private fun Map<String, Any>.signalsLongRunning(): Boolean {
+    if (this["running"] == true || this["in_progress"] == true) return true
+    val status = this["status"]?.toString()?.lowercase()
+    return status in setOf("running", "in_progress", "progress", "streaming")
+}
+
+private fun Map<String, Any>.signalsPagination(): Boolean {
+    if (this["has_more"] == true || this["next_page"] != null || this["next_cursor"] != null) return true
+    return this["done"] == false
+}
+
 // ============================================================================
 // 异常类型
 // ============================================================================
@@ -429,7 +454,9 @@ data class ToolLoopResult(
      *
      * 上层据此决定文案与"可继续"提示——不能把它当成失败。
      */
-    val budgetBreach: String? = null
+    val budgetBreach: String? = null,
+    /** M4：本轮最终验收结论；没有契约或未执行到验收时为 null。 */
+    val taskVerdict: TaskVerdict? = null
 )
 
 /** 工具执行结果（含循环结果和准备好的消息） */
@@ -479,7 +506,11 @@ data class ToolLoopSession(
     /** 工具结果被上下文裁剪时，按工具调用编号查回已保存的证据引用。 */
     val evidenceReference: ((Map<String, Any>) -> String?)? = null,
     /** 写操作回执控制器（M3）；只读工具不会产生回执。 */
-    val operationController: AgentOperationController? = null
+    val operationController: AgentOperationController? = null,
+    /** M4：任务验收契约；为空时保持原有完成判断。 */
+    val taskAcceptance: AgentTaskAcceptanceController? = null,
+    /** M4：无进展监测；仅在有契约条件时由上层安装。 */
+    val progressMonitor: ProgressMonitor? = null
 )
 
 /** 准备好的聊天上下文 */
@@ -1342,7 +1373,11 @@ suspend fun runToolCallLoop(
     /** 裁剪旧工具结果时返回证据编号；只读引用，不重跑写操作。 */
     evidenceReference: ((Map<String, Any>) -> String?)? = null,
     /** 写操作回执控制器（M3）：执行前落库、未知拦截与批内补齐。 */
-    operationController: AgentOperationController? = null
+    operationController: AgentOperationController? = null,
+    /** M4：任务验收契约。 */
+    taskAcceptance: AgentTaskAcceptanceController? = null,
+    /** M4：无进展监测。 */
+    progressMonitor: ProgressMonitor? = null
 ): ToolLoopResult {
     val ledger = budgetLedger ?: AgentRunBudgetLedger(budget, nowMs = nowMs)
     val toolMessages = initialMessages.map { it.toMutableMap() }.toMutableList()
@@ -1361,6 +1396,8 @@ suspend fun runToolCallLoop(
     var modelCallCount = 0
     var modelCallDurationMs = 0.0
     var budgetBreach: AgentBudgetBreach? = null
+    var lastTaskVerdict: TaskVerdict? = null
+    var acceptanceStorageUnavailable = false
 
     fun result(
         exitReason: AgentLoopExitReason,
@@ -1383,7 +1420,8 @@ suspend fun runToolCallLoop(
         failoverEvents = allFailoverEvents.toList(),
         usageRecords = usageRecords.toList(),
         modelCallDurationMs = modelCallDurationMs.takeIf { modelCallCount > 0 },
-        budgetBreach = budgetBreach?.name
+        budgetBreach = budgetBreach?.name,
+        taskVerdict = lastTaskVerdict
     )
 
     /**
@@ -1734,6 +1772,7 @@ suspend fun runToolCallLoop(
             // 执行每个工具调用：连续的只读工具并行执行（结果顺序与副作用顺序保持不变）
             var loopAbortMessage: String? = null
             var callIndex = 0
+            val iterationToolResults = mutableListOf<Map<String, Any>>()
             while (callIndex < toolCalls.size) {
                 if (shouldStop()) {
                     return result(AgentLoopExitReason.CANCELLED, iterations = iteration + 1)
@@ -1816,6 +1855,13 @@ suspend fun runToolCallLoop(
                     }
                     val toolCall = outcome.toolCall
                     val toolResult = outcome.result
+                    iterationToolResults += toolResult
+                    try {
+                        taskAcceptance?.observeToolResult(toolCall, toolResult)
+                    } catch (_: Exception) {
+                        // 验收条件无法保存时不能把任务宣告为完成；在最终收尾处按未通过处理。
+                        acceptanceStorageUnavailable = true
+                    }
 
                     // Agent Hook：工具执行后（agent.tool.after_call）
                     hooks?.onAgentToolAfterCall?.invoke(
@@ -1898,6 +1944,34 @@ suspend fun runToolCallLoop(
                 callIndex += batch.size
             }
             hooks?.onCheckpoint?.invoke(iteration, toolMessages.map { it.toMap() })
+            if (!acceptanceStorageUnavailable &&
+                progressMonitor != null &&
+                taskAcceptance != null &&
+                taskAcceptance.hasConditions()
+            ) {
+                val snapshot = taskAcceptance.progressSnapshot(iteration)
+                val action = progressMonitor.observe(
+                    snapshot.copy(
+                        waitingForUser = iterationToolResults.any { it.signalsWaitForUser() },
+                        awaitingBackgroundTask = iterationToolResults.any { it.signalsBackgroundTask() },
+                        longRunningOperation = iterationToolResults.any { it.signalsLongRunning() },
+                        paginationProgress = iterationToolResults.any { it.signalsPagination() }
+                    )
+                )
+                if (action == ProgressAction.PAUSE) {
+                    return result(
+                        AgentLoopExitReason.STALLED,
+                        finalContentArg = taskAcceptance.progressFeedback(action),
+                        iterations = iteration + 1
+                    )
+                }
+                if (action != ProgressAction.NONE) {
+                    appendMessage(
+                        mutableMapOf("role" to "system", "content" to taskAcceptance.progressFeedback(action)),
+                        persist = false
+                    )
+                }
+            }
             loopAbortMessage?.let { message ->
                 return result(AgentLoopExitReason.STALLED, finalContentArg = message, iterations = iteration + 1)
             }
@@ -1933,6 +2007,48 @@ suspend fun runToolCallLoop(
                 AgentLoopExitReason.EMPTY_RESPONSE
             } else {
                 AgentLoopExitReason.FINAL_RESPONSE
+            }
+            if (reason == AgentLoopExitReason.FINAL_RESPONSE && taskAcceptance != null) {
+                if (acceptanceStorageUnavailable) {
+                    return result(
+                        AgentLoopExitReason.STALLED,
+                        finalContentArg = "验收状态未能保存，已暂停，不能确认任务完成。",
+                        iterations = iteration + 1
+                    )
+                }
+                val verdict = runCatching { taskAcceptance.evaluate() }.getOrElse {
+                    return result(
+                        AgentLoopExitReason.STALLED,
+                        finalContentArg = "验收检查失败，已暂停，不能确认任务完成。",
+                        iterations = iteration + 1
+                    )
+                }
+                lastTaskVerdict = verdict
+                if (!verdict.completed) {
+                    if (verdict.status == TaskVerdictStatuses.BLOCKED) {
+                        return result(
+                            AgentLoopExitReason.WAITING_USER,
+                            finalContentArg = taskAcceptance.blockedMessage(verdict),
+                            iterations = iteration + 1
+                        )
+                    }
+                    if (!taskAcceptance.tryConsumeRepairRound()) {
+                        return result(
+                            AgentLoopExitReason.STALLED,
+                            finalContentArg = taskAcceptance.repairExhaustedMessage(verdict),
+                            iterations = iteration + 1
+                        )
+                    }
+                    // 反馈只进入模型上下文，不写入聊天记录；候选答复不提前交付给用户。
+                    appendMessage(
+                        mutableMapOf(
+                            "role" to "system",
+                            "content" to taskAcceptance.repairFeedback(verdict)
+                        ),
+                        persist = false
+                    )
+                    continue
+                }
             }
             return result(reason, iterations = iteration + 1)
         }
@@ -1981,7 +2097,9 @@ suspend fun runToolLoopSession(session: ToolLoopSession): ToolExecutionResult {
         budgetReservation = session.budgetReservation,
         nowMs = session.nowMs,
         evidenceReference = session.evidenceReference,
-        operationController = session.operationController
+        operationController = session.operationController,
+        taskAcceptance = session.taskAcceptance,
+        progressMonitor = session.progressMonitor
     )
     return ToolExecutionResult(loopResult = loopResult, preparedMessages = preparedMessages)
 }

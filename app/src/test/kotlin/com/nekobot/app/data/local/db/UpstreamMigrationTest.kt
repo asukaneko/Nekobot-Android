@@ -19,7 +19,7 @@ import java.sql.DriverManager
 class UpstreamMigrationTest(private val version: Int) {
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "v{0} to latest")
-        fun versions() = ((31..63) + listOf(68, 69)).map { arrayOf(it) }
+        fun versions() = ((31..63) + listOf(68, 69, 70)).map { arrayOf(it) }
     }
 
     @Test fun upgradePreservesDataAndMatchesCurrentSchemaAfterReopen() {
@@ -121,6 +121,9 @@ class UpstreamMigrationTest(private val version: Int) {
                     assertEquals("", scalar(connection, "SELECT intent_digest FROM local_agent_operation_receipts WHERE operation_id='operation-1'"))
                     assertEquals("0", scalar(connection, "SELECT step_index FROM local_agent_operation_receipts WHERE operation_id='operation-1'"))
                     assertEquals("1", scalar(connection, "SELECT COUNT(*) FROM local_agent_operation_receipts WHERE operation_id='operation-1' AND tool_call_id IS NULL AND user_decision IS NULL"))
+                    // M4：旧根任务没有验收契约与修复次数，保持 NULL / 0。
+                    assertEquals("0", scalar(connection, "SELECT repair_attempts FROM local_agent_root_runs WHERE root_run_id='root-agent'"))
+                    assertEquals("1", scalar(connection, "SELECT COUNT(*) FROM local_agent_root_runs WHERE root_run_id='root-agent' AND contract_json IS NULL"))
                     statement.executeUpdate("DELETE FROM local_sessions WHERE id='agent-session'")
                 }
                 for (table in listOf(

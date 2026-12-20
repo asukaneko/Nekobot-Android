@@ -197,6 +197,15 @@ open class PipelineCallbacks {
      */
     internal var runOperationController: AgentOperationController? = null
 
+    /**
+     * M4：任务验收控制器。本地 Agent 频道在启动一轮时安装；
+     * 为空时工具循环不增加验收检查，保持普通问答与旧路径行为。
+     */
+    internal var runTaskAcceptance: AgentTaskAcceptanceController? = null
+
+    /** M4：无进展监测；只处理有验收契约的任务。 */
+    internal var runProgressMonitor: ProgressMonitor? = null
+
     open suspend fun prepareCharacterPromptSettings(ctx: PipelineContext) = Unit
 
     open fun getCompanionSpeakingPrompt(ctx: PipelineContext): String? = null

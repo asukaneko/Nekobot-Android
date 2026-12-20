@@ -998,7 +998,14 @@ class AIPipeline {
             maxIterations = maxToolIterations,
             hooks = hooks,
             shouldStop = ctx::shouldStop,
-            pendingUserMessages = { callbacks.drainPendingUserMessages(ctx) },
+            pendingUserMessages = {
+                val messages = callbacks.drainPendingUserMessages(ctx)
+                // M4：用户在任务中途补充明确要求时递增目标修订号，旧证据不再沿用。
+                messages.forEach { message ->
+                    callbacks.runTaskAcceptance?.reviseGoal(message)
+                }
+                messages
+            },
             // 模型配置的上下文窗口即本轮输入预算：工具循环内超限时先裁剪历史工具结果，
             // 而不是等到下一轮才开始压缩（长任务常常一轮就撑满窗口）。
             inputOverheadTokens = estimateToolDefinitionsTokens(tools),
@@ -1013,7 +1020,9 @@ class AIPipeline {
                 callbacks.agentBudgetReservation(messages, estimateToolDefinitionsTokens(tools))
             },
             evidenceReference = { message -> callbacks.agentToolEvidenceReference(ctx, message) },
-            operationController = callbacks.runOperationController
+            operationController = callbacks.runOperationController,
+            taskAcceptance = callbacks.runTaskAcceptance,
+            progressMonitor = callbacks.runProgressMonitor
         )
 
         // Agent Hook：工具循环开始（agent.session.start）
@@ -1061,6 +1070,9 @@ class AIPipeline {
             )
             ctx.metadata[AGENT_METADATA_EXIT_REASON] = loopResult.exitReason.name
             ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = outcome.completed
+            loopResult.taskVerdict?.let { verdict ->
+                ctx.metadata[AGENT_METADATA_VERDICT_STATUS] = verdict.status
+            }
 
             if (loopResult.exitReason == AgentLoopExitReason.BUDGET_LIMIT) {
                 // 预算收尾不是失败：保留预算文案与工具轨迹，标记元数据供诊断页/UI 区分。

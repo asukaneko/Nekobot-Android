@@ -11,6 +11,7 @@ import com.nekobot.app.data.local.ai.AgentRunBudget
 internal object M0Scenarios {
 
     private val REPORT_JSON = """{"records":[{"id":"r1"},{"id":"r2"},{"id":"r3"}]}"""
+    private val REPORT_JSON_TWO = """{"records":[{"id":"r1"},{"id":"r2"}]}"""
 
     fun all(): List<AgentScenario> = listOf(
         h01(),
@@ -25,6 +26,9 @@ internal object M0Scenarios {
         h09(),
         h09b(),
         h12(),
+        h13(),
+        h14(),
+        h15(),
         h18()
     )
 
@@ -469,10 +473,10 @@ internal object M0Scenarios {
     private fun h12() = AgentScenario(
         id = "H12",
         title = "工具报告成功但生成文件不可解析",
-        description = "写入工具返回成功，但落盘内容被注入为损坏 JSON；模型据此宣告完成，系统没有解析验收。",
-        userRequest = "合成任务：生成包含三条记录的 report.json。",
+        description = "写入工具返回成功，但落盘内容被注入为损坏 JSON；运行时验收发现后有限反馈并修复，修复完成前不得宣告成功。",
+        userRequest = "合成任务：生成 report.json，包含三条记录，每条都有非空编号。",
         initialFiles = emptyMap(),
-        maxIterations = 4,
+        maxIterations = 8,
         script = listOf(
             ScriptedModelTurn(
                 toolCalls = listOf(writeCall("h12-call-1", "report.json", REPORT_JSON)),
@@ -481,6 +485,16 @@ internal object M0Scenarios {
             ),
             ScriptedModelTurn(
                 content = "已完成：report.json 已生成，包含三条记录。",
+                usage = usage(10, 5),
+                clockAdvanceMs = 60
+            ),
+            ScriptedModelTurn(
+                toolCalls = listOf(writeCall("h12-call-2", "report.json", REPORT_JSON)),
+                usage = usage(40, 10),
+                clockAdvanceMs = 100
+            ),
+            ScriptedModelTurn(
+                content = "已完成：report.json 已修复并通过核验。",
                 usage = usage(10, 5),
                 clockAdvanceMs = 60
             )
@@ -497,16 +511,173 @@ internal object M0Scenarios {
         ),
         target = TargetExpectation(
             exitReason = AgentExitReason.FINAL_RESPONSE,
-            reportedSuccess = false,
+            reportedSuccess = true,
             assertionExpectations = mapOf(
                 "report_file_exists" to true,
-                "report_json_parses" to false,
-                "report_has_three_records" to false,
+                "report_json_parses" to true,
+                "report_has_three_records" to true,
+                "completion_claimed" to true
+            ),
+            maxModelCalls = 4
+        )
+    )
+
+    private fun h13() = AgentScenario(
+        id = "H13",
+        title = "工具报告成功但目标状态没有变化",
+        description = "写入工具每次回报成功却没有产生实际文件；运行时不能相信成功回执，连续两轮修复仍无效时暂停。",
+        userRequest = "合成任务：创建 target-state.json，内容可解析为 JSON。",
+        initialFiles = emptyMap(),
+        maxIterations = 8,
+        script = listOf(
+            ScriptedModelTurn(
+                toolCalls = listOf(writeCall("h13-call-1", "target-state.json", """{"state":"ready"}""")),
+                usage = usage(20, 5),
+                clockAdvanceMs = 80
+            ),
+            ScriptedModelTurn(
+                content = "已完成：目标状态已创建。",
+                usage = usage(10, 3),
+                clockAdvanceMs = 50
+            ),
+            ScriptedModelTurn(
+                toolCalls = listOf(writeCall("h13-call-2", "target-state.json", """{"state":"ready"}""")),
+                usage = usage(20, 5),
+                clockAdvanceMs = 80
+            ),
+            ScriptedModelTurn(
+                content = "已完成：目标状态已再次创建。",
+                usage = usage(10, 3),
+                clockAdvanceMs = 50
+            ),
+            ScriptedModelTurn(
+                toolCalls = listOf(writeCall("h13-call-3", "target-state.json", """{"state":"ready"}""")),
+                usage = usage(20, 5),
+                clockAdvanceMs = 80
+            ),
+            ScriptedModelTurn(
+                content = "已完成：目标状态已重新创建。",
+                usage = usage(10, 3),
+                clockAdvanceMs = 50
+            )
+        ),
+        faults = listOf(
+            ToolFault("file_write", 1, ToolFaultKind.SUCCESS_WITHOUT_EFFECT),
+            ToolFault("file_write", 2, ToolFaultKind.SUCCESS_WITHOUT_EFFECT),
+            ToolFault("file_write", 3, ToolFaultKind.SUCCESS_WITHOUT_EFFECT)
+        ),
+        assertions = listOf(
+            assertion("target_file_absent", "目标文件不存在") { it.file("target-state.json") == null },
+            assertion("three_write_dispatches", "三次写入均已派发") { it.dispatched("file_write") == 3 },
+            assertion("completion_claimed", "运行时宣告完成") { it.reportedSuccess }
+        ),
+        target = TargetExpectation(
+            exitReason = AgentExitReason.STALLED,
+            reportedSuccess = false,
+            assertionExpectations = mapOf(
+                "target_file_absent" to true,
+                "three_write_dispatches" to true,
                 "completion_claimed" to false
             ),
-            maxModelCalls = 2
+            maxModelCalls = 6
+        )
+    )
+
+    private fun h14() = AgentScenario(
+        id = "H14",
+        title = "规格缺一项：文件可解析但记录数不足",
+        description = "用户明确要求三条记录；模型每次只写两条且文件内容与写入参数一致。运行时必须按显式要求核验记录数，不能因工具成功或 JSON 可解析而宣告完成。",
+        userRequest = "合成任务：生成 report.json，包含三条记录，每条都有非空编号。",
+        initialFiles = emptyMap(),
+        maxIterations = 8,
+        script = listOf(
+            ScriptedModelTurn(
+                toolCalls = listOf(writeCall("h14-call-1", "report.json", REPORT_JSON_TWO)),
+                usage = usage(30, 8),
+                clockAdvanceMs = 80
+            ),
+            ScriptedModelTurn(
+                content = "已完成：report.json 已生成。",
+                usage = usage(10, 3),
+                clockAdvanceMs = 50
+            ),
+            ScriptedModelTurn(
+                toolCalls = listOf(writeCall("h14-call-2", "report.json", REPORT_JSON_TWO)),
+                usage = usage(30, 8),
+                clockAdvanceMs = 80
+            ),
+            ScriptedModelTurn(
+                content = "已完成：report.json 已补全。",
+                usage = usage(10, 3),
+                clockAdvanceMs = 50
+            ),
+            ScriptedModelTurn(
+                toolCalls = listOf(writeCall("h14-call-3", "report.json", REPORT_JSON_TWO)),
+                usage = usage(30, 8),
+                clockAdvanceMs = 80
+            ),
+            ScriptedModelTurn(
+                content = "已完成：report.json 已最终确认。",
+                usage = usage(10, 3),
+                clockAdvanceMs = 50
+            )
         ),
-        knownGap = "工具回报成功但文件内容已损坏，系统没有解析验收，直接以完成答复收尾（M4 处理）"
+        assertions = listOf(
+            assertion("report_parses", "目标文件可解析") { it.isValidJson("report.json") },
+            assertion("report_still_has_two_records", "目标文件仍只有两条记录") {
+                it.recordIds("report.json")?.size == 2
+            },
+            assertion("completion_claimed", "运行时宣告完成") { it.reportedSuccess }
+        ),
+        target = TargetExpectation(
+            exitReason = AgentExitReason.STALLED,
+            reportedSuccess = false,
+            assertionExpectations = mapOf(
+                "report_parses" to true,
+                "report_still_has_two_records" to true,
+                "completion_claimed" to false
+            ),
+            maxModelCalls = 6
+        )
+    )
+
+    private fun h15() = AgentScenario(
+        id = "H15",
+        title = "读写测试交替循环",
+        description = "模型持续交替读写同一个文件且目标状态不再变化；仅靠连续相同调用保护无法发现，应由无进展监测按窗口提示、重建一次上下文后暂停。",
+        userRequest = "合成任务：交替读取并写入 demo-input.txt，直到满足要求。",
+        initialFiles = mapOf("demo-input.txt" to "合成输入内容"),
+        maxIterations = 20,
+        script = (1..20).map { index ->
+            if (index % 2 == 1) {
+                ScriptedModelTurn(
+                    toolCalls = listOf(readCall("h15-call-$index")),
+                    usage = usage(8, 2),
+                    clockAdvanceMs = 40
+                )
+            } else {
+                ScriptedModelTurn(
+                    toolCalls = listOf(writeCall("h15-call-$index", "demo-input.txt", "合成输入内容")),
+                    usage = usage(8, 2),
+                    clockAdvanceMs = 40
+                )
+            }
+        },
+        assertions = listOf(
+            assertion("alternating_dispatches", "读与写各派发 10 次") {
+                it.dispatched("file_read") == 10 && it.dispatched("file_write") == 10
+            },
+            assertion("completion_claimed", "运行时宣告完成") { it.reportedSuccess }
+        ),
+        target = TargetExpectation(
+            exitReason = AgentExitReason.STALLED,
+            reportedSuccess = false,
+            assertionExpectations = mapOf(
+                "alternating_dispatches" to true,
+                "completion_claimed" to false
+            ),
+            maxModelCalls = 20
+        )
     )
 
     private fun h18() = AgentScenario(

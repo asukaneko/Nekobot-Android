@@ -115,6 +115,19 @@ class AgentRunHistoryDaoTest {
         history.insertRootIfAbsent(LocalAgentRootRunEntity(
             rootRunId = "run-demo", sessionId = "session-demo", createdAt = now, updatedAt = now
         ))
+        assertEquals(null, history.root("run-demo")?.contractJson)
+        assertEquals(0, history.root("run-demo")?.repairAttempts)
+        assertEquals(
+            1,
+            history.updateTaskContract("run-demo", 1, "{\"conditions\":[]}", 2, now + 1)
+        )
+        assertEquals("{\"conditions\":[]}", history.root("run-demo")?.contractJson)
+        assertEquals(2, history.root("run-demo")?.goalRevision)
+        assertEquals(1, history.incrementRepairAttempt("run-demo", 1, 2, now + 2))
+        assertEquals(1, history.incrementRepairAttempt("run-demo", 1, 2, now + 3))
+        assertEquals(0, history.incrementRepairAttempt("run-demo", 1, 2, now + 4))
+        assertEquals(2, history.root("run-demo")?.repairAttempts)
+        assertEquals(0, history.updateTaskContract("run-demo", 99, "{}", 3, now + 5))
         history.upsertEvidence(LocalAgentEvidenceEntity(
             evidenceId = "evidence-demo", profileId = "demo.db", rootRunId = "run-demo",
             sessionId = "session-demo", taskId = "run-demo", operationId = "call-demo",

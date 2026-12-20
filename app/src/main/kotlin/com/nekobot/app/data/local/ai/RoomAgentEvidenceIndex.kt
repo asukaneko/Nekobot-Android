@@ -80,13 +80,14 @@ internal class RoomAgentRunHistoryWriter(
         sessionId: String,
         generation: Int,
         exitReason: AgentLoopExitReason,
+        verdictStatus: String = TaskVerdictStatuses.NOT_EVALUATED,
         now: Long
     ): Int {
         val updated = dao.finishRun(
             rootRunId = rootRunId,
             generation = generation,
             exitReason = exitReason.name,
-            verdictStatus = "not_evaluated",
+            verdictStatus = verdictStatus,
             updatedAt = now
         )
         if (updated == 1) {

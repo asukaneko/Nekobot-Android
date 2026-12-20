@@ -1236,6 +1236,8 @@ internal class LocalPipelineCallbacks(
                         sessionId = session.id,
                         generation = agentRunGeneration,
                         exitReason = exitReason,
+                        verdictStatus = (ctx.metadata[AGENT_METADATA_VERDICT_STATUS] as? String)
+                            ?: TaskVerdictStatuses.NOT_EVALUATED,
                         now = System.currentTimeMillis()
                     )
                     if (finished == 1) expireEvidenceWhenRootIdle(runId)

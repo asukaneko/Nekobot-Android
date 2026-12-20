@@ -33,6 +33,11 @@ import com.nekobot.app.data.local.ai.AgentRunStage
 import com.nekobot.app.data.local.ai.AgentHarnessStorageFormat
 import com.nekobot.app.data.local.ai.AgentToolRecoveryState
 import com.nekobot.app.data.local.ai.RoomAgentRunHistoryWriter
+import com.nekobot.app.data.local.ai.AgentTaskAcceptanceController
+import com.nekobot.app.data.local.ai.AgentTaskScope
+import com.nekobot.app.data.local.ai.ProgressMonitor
+import com.nekobot.app.data.local.ai.RoomAgentTaskContractStore
+import com.nekobot.app.data.local.ai.WorkspaceTaskVerificationEnvironment
 import com.nekobot.app.data.local.ai.repairIncompleteAgentToolTail
 import com.nekobot.app.data.local.ai.toPersistedRecord
 import com.nekobot.app.data.local.ai.AgentRunStatus
@@ -8558,6 +8563,27 @@ class LocalRepository(
                 )
                 operationController.recoverStale()
                 callbacks.runOperationController = operationController
+
+                // M4：验收契约按根任务持久化；环境只读工作区，验证不触发工具或模型调用。
+                val acceptance = AgentTaskAcceptanceController(
+                    scope = AgentTaskScope(
+                        sessionId = sessionId,
+                        rootRunId = agentRunId,
+                        taskId = agentRunId,
+                        generation = agentRunGeneration
+                    ),
+                    environment = WorkspaceTaskVerificationEnvironment(
+                        workspaceRoot = appContext?.filesDir
+                            ?.let { LocalWorkspaceStorage.resolve(it, sessionId) },
+                        sharedWorkspaceRoot = appContext?.filesDir
+                            ?.let { LocalWorkspaceStorage.resolveShared(it) }
+                    ),
+                    store = RoomAgentTaskContractStore(db),
+                    operationController = operationController
+                )
+                acceptance.ensureContract(effectiveUserMessage)
+                callbacks.runTaskAcceptance = acceptance
+                callbacks.runProgressMonitor = ProgressMonitor()
             }
         }
 

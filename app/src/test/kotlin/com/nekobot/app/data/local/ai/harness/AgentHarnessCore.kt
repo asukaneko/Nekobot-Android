@@ -6,6 +6,11 @@ import com.nekobot.app.data.local.ai.AgentLoopExitReason
 import com.nekobot.app.data.local.ai.AgentRunBudget
 import com.nekobot.app.data.local.ai.AgentRunBudgetLedger
 import com.nekobot.app.data.local.ai.AgentBudgetReservationRequest
+import com.nekobot.app.data.local.ai.AgentTaskAcceptanceController
+import com.nekobot.app.data.local.ai.AgentTaskScope
+import com.nekobot.app.data.local.ai.ProgressMonitor
+import com.nekobot.app.data.local.ai.TaskFileObservation
+import com.nekobot.app.data.local.ai.TaskVerificationEnvironment
 import com.nekobot.app.data.local.ai.InMemoryAgentOperationJournal
 import com.nekobot.app.data.local.ai.estimateLocalMessagesTokens
 import com.nekobot.app.data.local.ai.resolveAgentLoopOutcome
@@ -248,6 +253,16 @@ internal class InMemoryToolEnvironment(
 
     fun effectCountForFile(path: String): Int = effectCountsByTarget["file:$path"] ?: 0
 
+    /** M4 只读验收：与工具输出共用一个内存文件视图，不产生副作用。 */
+    fun readForVerification(path: String): String? {
+        val normalized = path.trim()
+            .replace('\\', '/')
+            .removePrefix("/workspace/")
+            .removePrefix("workspace/")
+            .trimStart('/')
+        return files[normalized]
+    }
+
     private fun recordEffect(name: String, args: Map<String, Any>) {
         val target = when (name) {
             "file_write" -> "file:${args["path"]?.toString().orEmpty()}"
@@ -365,6 +380,8 @@ internal data class AgentScenario(
     val stopAfterModelCalls: Int? = null,
     val maxIterations: Int = 8,
     val maxConsecutiveErrors: Int = 3,
+    /** M4：每个根任务最多自动修复轮次；0 表示只验收不修复。 */
+    val maxRepairAttempts: Int = 2,
     val budget: AgentRunBudget = AgentRunBudget.UNLIMITED,
     val contextBudgetTokens: Int = 0,
     val preserveConversation: Boolean = false,
@@ -520,6 +537,30 @@ internal object M0ScenarioRunner {
                 "harness-op-${scenario.id.lowercase()}-$operationSequence"
             }
         )
+        val acceptance = AgentTaskAcceptanceController(
+            scope = AgentTaskScope(
+                sessionId = "harness-${scenario.id.lowercase()}",
+                rootRunId = "harness-root-${scenario.id.lowercase()}",
+                taskId = "harness-root-${scenario.id.lowercase()}",
+                generation = 1
+            ),
+            environment = object : TaskVerificationEnvironment {
+                override fun read(path: String): TaskFileObservation {
+                    val content = environment.readForVerification(path)
+                        ?: return TaskFileObservation(false, false, failure = "文件不存在")
+                    return TaskFileObservation(
+                        exists = true,
+                        readable = true,
+                        text = content,
+                        sizeBytes = content.toByteArray(Charsets.UTF_8).size.toLong()
+                    )
+                }
+            },
+            operationController = operationController,
+            nowMs = clock::nowMs,
+            maxRepairAttempts = scenario.maxRepairAttempts
+        )
+        acceptance.ensureContract(scenario.userRequest)
         val hooks = ToolLoopHooks(
             onToolMessageAppended = { message, usage -> storage.appendToolMessage(message, usage) },
             onModelUsageRecorded = { usage -> storage.recordUsage(usage) },
@@ -549,7 +590,9 @@ internal object M0ScenarioRunner {
                 )
             },
             nowMs = clock::nowMs,
-            operationController = operationController
+            operationController = operationController,
+            taskAcceptance = acceptance,
+            progressMonitor = if (acceptance.hasConditions()) ProgressMonitor() else null
         )
         var loopResult: ToolLoopResult? = null
         var error: Throwable? = null

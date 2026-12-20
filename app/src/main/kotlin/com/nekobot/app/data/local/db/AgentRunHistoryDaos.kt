@@ -33,6 +33,23 @@ interface AgentRunHistoryDao {
     @Query("UPDATE local_agent_root_runs SET goal_revision = :goalRevision, updated_at = :updatedAt WHERE root_run_id = :rootRunId AND generation = :generation")
     fun updateGoalRevision(rootRunId: String, generation: Int, goalRevision: Int, updatedAt: Long): Int
 
+    @Query("UPDATE local_agent_root_runs SET contract_json = :contractJson, goal_revision = :goalRevision, updated_at = :updatedAt WHERE root_run_id = :rootRunId AND generation = :generation")
+    fun updateTaskContract(
+        rootRunId: String,
+        generation: Int,
+        contractJson: String,
+        goalRevision: Int,
+        updatedAt: Long
+    ): Int
+
+    @Query("UPDATE local_agent_root_runs SET repair_attempts = repair_attempts + 1, updated_at = :updatedAt WHERE root_run_id = :rootRunId AND generation = :generation AND repair_attempts < :maxRepairs")
+    fun incrementRepairAttempt(
+        rootRunId: String,
+        generation: Int,
+        maxRepairs: Int,
+        updatedAt: Long
+    ): Int
+
     @Query("DELETE FROM local_agent_root_runs WHERE root_run_id = :rootRunId")
     fun deleteRoot(rootRunId: String): Int
 

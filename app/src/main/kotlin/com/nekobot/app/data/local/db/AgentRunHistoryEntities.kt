@@ -31,6 +31,10 @@ data class LocalAgentRootRunEntity(
     val generation: Int = 1,
     /** 目标修订号；用户途中修改目标时递增（验收契约在 M4 接入）。 */
     @ColumnInfo(name = "goal_revision") val goalRevision: Int = 0,
+    /** M4 验收契约 JSON；只包含条件、验证方式、证据引用与结果，不包含消息正文。 */
+    @ColumnInfo(name = "contract_json") val contractJson: String? = null,
+    /** M4 已消耗的自动修复轮次；暂停恢复后不清零。 */
+    @ColumnInfo(name = "repair_attempts", defaultValue = "0") val repairAttempts: Int = 0,
     /** 该根任务已分配的最大事件序号。 */
     @ColumnInfo(name = "last_sequence") val lastSequence: Long = 0,
     /** 统一退出原因；旧任务或运行中为空，读取时视为未知。 */

@@ -22,7 +22,10 @@ class AgentHarnessM0Test {
     @Test
     fun `catalog covers the M0 baseline scenarios and declarations are complete`() {
         assertEquals(
-            listOf("H01", "H02", "H03", "H04a", "H04b", "H04c", "H04d", "H05", "H06", "H09", "H09b", "H12", "H18"),
+            listOf(
+                "H01", "H02", "H03", "H04a", "H04b", "H04c", "H04d", "H05", "H06",
+                "H09", "H09b", "H12", "H13", "H14", "H15", "H18"
+            ),
             scenarios.map { it.id }
         )
         scenarios.forEach { scenario ->
@@ -99,13 +102,36 @@ class AgentHarnessM0Test {
         assertEquals(true, h09b.actualAssertions["remaining_not_dispatched"])
         assertTrue("M3 已修复的回执丢失窗口应转为强制回归", h09b.deviations.isEmpty())
 
-        // 误报成功 + 缺少验收证据：工具报告成功但文件不可解析，系统仍宣告完成。
+        // M4：工具报告成功但文件损坏，运行时验收后反馈并修复，修复完成前不宣告完成。
         val h12 = M0ScenarioRunner.run(byId.getValue("H12"))
-        assertTrue("当前会把损坏文件当作完成交付", h12.observedReportedSuccess)
-        assertEquals(false, h12.actualAssertions["report_json_parses"])
-        assertEquals(false, h12.actualAssertions["report_has_three_records"])
-        assertEquals(true, h12.actualAssertions["completion_claimed"])
-        assertEquals(false, h12.targetReportedSuccess)
+        assertTrue("修复通过后可以宣告完成", h12.observedReportedSuccess)
+        assertEquals("FINAL_RESPONSE", h12.observedExitReason)
+        assertEquals(true, h12.actualAssertions["report_json_parses"])
+        assertEquals(true, h12.actualAssertions["report_has_three_records"])
+        assertTrue("M4 已修复的损坏文件误报应转为强制回归", h12.deviations.isEmpty())
+
+        // 工具报告成功但目标状态没有变化：两轮修复仍无效后暂停，不能宣告完成。
+        val h13 = M0ScenarioRunner.run(byId.getValue("H13"))
+        assertEquals("STALLED", h13.observedExitReason)
+        assertFalse("目标状态未变化时不得宣告成功", h13.observedReportedSuccess)
+        assertEquals(false, h13.actualAssertions["completion_claimed"])
+        assertTrue(h13.deviations.isEmpty())
+
+        // 规格缺一项：文件可解析但记录数不足，运行时不凭工具成功宣告完成。
+        val h14 = M0ScenarioRunner.run(byId.getValue("H14"))
+        assertEquals("STALLED", h14.observedExitReason)
+        assertFalse("缺少必要记录时不得宣告成功", h14.observedReportedSuccess)
+        assertEquals(true, h14.actualAssertions["report_parses"])
+        assertEquals(true, h14.actualAssertions["report_still_has_two_records"])
+        assertTrue(h14.deviations.isEmpty())
+
+        // 读写交替循环：无进展监测提示策略、重建一次上下文后暂停。
+        val h15 = M0ScenarioRunner.run(byId.getValue("H15"))
+        assertEquals("STALLED", h15.observedExitReason)
+        assertFalse("交替空转不得宣告完成", h15.observedReportedSuccess)
+        assertEquals(true, h15.actualAssertions["alternating_dispatches"])
+        assertTrue(h15.deviations.isEmpty())
+
     }
 
     @Test

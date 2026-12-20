@@ -175,6 +175,7 @@ internal const val AGENT_METADATA_EXIT_REASON = "agent_exit_reason"
 internal const val AGENT_METADATA_DEGRADED = "agent_degraded"
 internal const val AGENT_METADATA_DEGRADED_REASON = "agent_degraded_reason"
 internal const val AGENT_METADATA_COMPLETION_VERIFIED = "agent_completion_verified"
+internal const val AGENT_METADATA_VERDICT_STATUS = "agent_verdict_status"
 
 internal fun markAgentDegradedFallback(
     metadata: MutableMap<String, Any>,
