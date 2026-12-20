@@ -99,6 +99,9 @@ internal object ChatQuickAction {
     /** 默认工具栏：表情包 + 常用操作。 */
     val defaultIds: List<String> = listOf(STICKER, IMAGE, FILE, WORKSPACE, SEARCH, FAVORITES)
 
+    /** 新建页仅开放能写入草稿的操作，保留其余按钮的位置与全局配置。 */
+    fun availableBeforeCreation(id: String): Boolean = id == STICKER || id == IMAGE || id == FILE
+
     /** 过滤未知 id 并去重，保持顺序；用于读取历史配置与编辑结果。 */
     fun normalize(ids: List<String>): List<String> = ids.filter { it in allIds }.distinct()
 

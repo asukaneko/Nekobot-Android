@@ -493,6 +493,9 @@ class UnifiedRepository(
     suspend fun getSessionChatModels(id: String): Resource<com.nekobot.app.data.model.SessionChatModels> =
         sessionChatModelsResult { local.getSessionChatModels(id) }
 
+    suspend fun getDraftChatModels(workspaceSetId: String?) =
+        sessionChatModelsResult { local.getDraftChatModels(workspaceSetId) }
+
     suspend fun setSessionChatModel(id: String, modelId: String?): Resource<com.nekobot.app.data.model.SessionChatModels> =
         sessionChatModelsResult { local.setSessionChatModel(id, modelId) }
 

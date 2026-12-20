@@ -36,10 +36,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nekobot.app.R
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.model.SessionChatModels
+import com.nekobot.app.data.model.withPrimary
 import com.nekobot.app.ui.BaseViewModel
 import com.nekobot.app.ui.components.NekoDialog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/** 草稿仅在本页调整主模型，建会话后再写入会话设置。 */
+internal data class ChatModelTarget(
+    val sessionId: String?,
+    val draft: AgentComposerDraft?,
+    val workspaceSetId: String?
+)
 
 class SessionChatModelViewModel : BaseViewModel() {
     private val _models = MutableStateFlow(SessionChatModels())
@@ -48,10 +56,13 @@ class SessionChatModelViewModel : BaseViewModel() {
     private val _loaded = MutableStateFlow(false)
     val loaded = _loaded.asStateFlow()
 
-    fun load(sessionId: String) {
+    internal fun load(target: ChatModelTarget) {
         clearError()
         launchResult(
-            block = { unified.getSessionChatModels(sessionId) },
+            block = {
+                if (target.sessionId != null) unified.getSessionChatModels(target.sessionId)
+                else unified.getDraftChatModels(target.workspaceSetId)
+            },
             onSuccess = {
                 _models.value = it
                 _loaded.value = true
@@ -73,15 +84,16 @@ class SessionChatModelViewModel : BaseViewModel() {
 }
 
 /** 会话聊天模型 ViewModel 的共享 key：+ 面板入口与输入工具行胶囊共用同一份状态。 */
-private fun sessionChatModelVmKey(sessionId: String) =
-    "chat_model_${ServiceContainer.prefs.activeDbName}_$sessionId"
+private fun sessionChatModelVmKey(target: ChatModelTarget) =
+    "chat_model_${ServiceContainer.prefs.activeDbName}_${target.sessionId ?: "draft_${target.workspaceSetId}"}"
 
 @Composable
-internal fun SessionChatModelPickerEntry(sessionId: String, enabled: Boolean) {
-    val vm: SessionChatModelViewModel = viewModel(key = sessionChatModelVmKey(sessionId))
-    val queue by vm.models.collectAsStateWithLifecycle()
-    var open by remember(vm, sessionId) { mutableStateOf(false) }
-    LaunchedEffect(vm, sessionId) { vm.load(sessionId) }
+internal fun SessionChatModelPickerEntry(target: ChatModelTarget, enabled: Boolean) {
+    val vm: SessionChatModelViewModel = viewModel(key = sessionChatModelVmKey(target))
+    val models by vm.models.collectAsStateWithLifecycle()
+    val queue = models.withPrimary(target.draft?.modelId)
+    var open by remember(vm, target) { mutableStateOf(false) }
+    LaunchedEffect(vm, target) { vm.load(target) }
 
     if (queue.characterQueueConfigured) return
 
@@ -91,13 +103,13 @@ internal fun SessionChatModelPickerEntry(sessionId: String, enabled: Boolean) {
         value = if (queue.customized) {
             queue.models.firstOrNull()?.name.orEmpty()
         } else stringResource(R.string.chat_model_follow_default),
-        onClick = { open = true; vm.load(sessionId) },
+        onClick = { open = true; vm.load(target) },
         enabled = enabled
     )
 
     if (open) {
         SessionChatModelDialog(
-            sessionId = sessionId,
+            target = target,
             enabled = enabled,
             vm = vm,
             onDismiss = { open = false }
@@ -114,16 +126,17 @@ internal fun SessionChatModelPickerEntry(sessionId: String, enabled: Boolean) {
  */
 @Composable
 internal fun SessionChatModelChip(
-    sessionId: String,
+    target: ChatModelTarget,
     enabled: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     if (!ServiceContainer.prefs.isLocalMode) return
-    val vm: SessionChatModelViewModel = viewModel(key = sessionChatModelVmKey(sessionId))
-    val queue by vm.models.collectAsStateWithLifecycle()
+    val vm: SessionChatModelViewModel = viewModel(key = sessionChatModelVmKey(target))
+    val models by vm.models.collectAsStateWithLifecycle()
+    val queue = models.withPrimary(target.draft?.modelId)
     val loaded by vm.loaded.collectAsStateWithLifecycle()
-    LaunchedEffect(vm, sessionId) { vm.load(sessionId) }
+    LaunchedEffect(vm, target) { vm.load(target) }
 
     // 首次读取完成前不渲染，避免先显示兜底文案再跳变
     if (queue.characterQueueConfigured || !loaded) return
@@ -139,7 +152,7 @@ internal fun SessionChatModelChip(
             .clip(RoundedCornerShape(50))
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
             .clickable(enabled = enabled) {
-                vm.load(sessionId)
+                vm.load(target)
                 onClick()
             }
             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -165,14 +178,14 @@ internal fun SessionChatModelChip(
 /** P0 模型弹窗宿主：状态由输入区外层持有，输入法收起、工具行折叠时弹窗不会消失。 */
 @Composable
 internal fun SessionChatModelDialogHost(
-    sessionId: String,
+    target: ChatModelTarget,
     enabled: Boolean,
     onDismiss: () -> Unit
 ) {
-    val vm: SessionChatModelViewModel = viewModel(key = sessionChatModelVmKey(sessionId))
-    LaunchedEffect(vm, sessionId) { vm.load(sessionId) }
+    val vm: SessionChatModelViewModel = viewModel(key = sessionChatModelVmKey(target))
+    LaunchedEffect(vm, target) { vm.load(target) }
     SessionChatModelDialog(
-        sessionId = sessionId,
+        target = target,
         enabled = enabled,
         vm = vm,
         onDismiss = onDismiss
@@ -182,14 +195,24 @@ internal fun SessionChatModelDialogHost(
 /** P0 模型弹窗：会话级主模型选择（+ 面板入口与输入工具行胶囊共用）。 */
 @Composable
 private fun SessionChatModelDialog(
-    sessionId: String,
+    target: ChatModelTarget,
     enabled: Boolean,
     vm: SessionChatModelViewModel,
     onDismiss: () -> Unit
 ) {
-    val queue by vm.models.collectAsStateWithLifecycle()
+    val models by vm.models.collectAsStateWithLifecycle()
+    val queue = models.withPrimary(target.draft?.modelId)
     val loading by vm.loading.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+
+    fun choose(id: String?) {
+        if (target.sessionId != null) {
+            vm.select(target.sessionId, id, onDismiss)
+        } else {
+            requireNotNull(target.draft).modelId = id
+            onDismiss()
+        }
+    }
 
     NekoDialog(
         onDismiss = onDismiss,
@@ -206,7 +229,7 @@ private fun SessionChatModelDialog(
             }
             if (error != null) {
                 Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = { vm.load(sessionId) }, enabled = !loading) {
+                TextButton(onClick = { vm.load(target) }, enabled = !loading) {
                     Text(stringResource(R.string.common_retry))
                 }
             } else {
@@ -214,7 +237,7 @@ private fun SessionChatModelDialog(
                     title = stringResource(R.string.chat_model_follow_default),
                     selected = !queue.customized,
                     enabled = enabled && !loading,
-                    onClick = { vm.select(sessionId, null) { onDismiss() } }
+                    onClick = { choose(null) }
                 )
                 queue.models.forEachIndexed { index, model ->
                     ChatSettingChoice(
@@ -222,7 +245,7 @@ private fun SessionChatModelDialog(
                         subtitle = model.model,
                         selected = queue.customized && index == 0,
                         enabled = enabled && !loading,
-                        onClick = { vm.select(sessionId, model.id) { onDismiss() } }
+                        onClick = { choose(model.id) }
                     )
                 }
                 if (!loading && queue.models.isEmpty()) {

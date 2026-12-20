@@ -8,6 +8,14 @@ import org.junit.Test
 class ChatQuickActionsTest {
 
     @Test
+    fun `欢迎页只启用可加入草稿的按钮`() {
+        assertEquals(
+            listOf(ChatQuickAction.STICKER, ChatQuickAction.IMAGE, ChatQuickAction.FILE),
+            ChatQuickAction.allIds.filter(ChatQuickAction::availableBeforeCreation)
+        )
+    }
+
+    @Test
     fun `normalize 过滤未知 id 并去重保持顺序`() {
         val result = ChatQuickAction.normalize(
             listOf("unknown", ChatQuickAction.SEARCH, ChatQuickAction.STICKER, ChatQuickAction.SEARCH)

@@ -138,6 +138,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -991,50 +992,56 @@ private fun CommandDetailDialog(
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun ModernChatComposer(
-    modifier: Modifier,
-    sessionId: String,
-    session: Session?,
-    companionSearchRequest: Int,
-    companionFavoritesRequest: Int,
+internal fun ModernChatComposer(
+    modifier: Modifier = Modifier,
+    sessionId: String?,
+    draft: AgentComposerDraft? = null,
+    draftWorkspaceSetId: String? = null,
+    creating: Boolean = false,
+    session: Session? = null,
+    companionSearchRequest: Int = 0,
+    companionFavoritesRequest: Int = 0,
     companionClearRequest: Int = 0,
-    onDismissCompanionSettings: () -> Unit,
-    messages: List<Message>,
-    sending: Boolean,
-    delayReplyPending: Boolean,
+    onDismissCompanionSettings: () -> Unit = {},
+    messages: List<Message> = emptyList(),
+    sending: Boolean = false,
+    delayReplyPending: Boolean = false,
     /** 会话级"AI 正在运行"（前台发送 ∨ 全局生成登记）：后台收尾/唤醒运行阶段也显示停止按钮。 */
-    sessionGenerating: Boolean,
+    sessionGenerating: Boolean = false,
     /** 上下文压缩进行中：压缩按钮切换为进行中样式。 */
-    compressing: Boolean,
-    plotChoices: List<PlotChoice>,
-    plotChoicesLoading: Boolean,
-    plotMode: Boolean,
-    plotRealTimeSync: Boolean,
+    compressing: Boolean = false,
+    plotChoices: List<PlotChoice> = emptyList(),
+    plotChoicesLoading: Boolean = false,
+    plotMode: Boolean = false,
+    plotRealTimeSync: Boolean = false,
     isAgentSession: Boolean,
     queuedMessages: List<QueuedChatMessage> = emptyList(),
     onSendQueuedNow: (String?) -> Unit = {},
     onRemoveQueued: (String) -> Unit = {},
-    yoloEnabled: Boolean,
-    yoloAvailable: Boolean,
+    yoloEnabled: Boolean = false,
+    yoloAvailable: Boolean = false,
     skillsEnabled: Boolean,
     /** 已导入的表情包（点选后独立发送 `[名称]`，保留输入框草稿）。 */
     stickers: List<LocalStickerEntity> = emptyList(),
     onOpenStickers: () -> Unit = {},
-    onToggleYolo: () -> Unit,
+    onToggleYolo: () -> Unit = {},
     onSend: (String, String?, List<Map<String, Any>>, ReasoningEffort) -> Unit,
-    onDelayInputContentChanged: (Boolean) -> Unit,
-    shouldKeepComposerOpen: (String, Boolean) -> Boolean,
-    onStop: () -> Unit,
-    onCompress: () -> Unit,
-    onOpenContextAnalysis: () -> Unit,
-    onClear: () -> Unit,
-    onRegeneratePlotChoices: () -> Unit,
-    onOpenWorkspace: () -> Unit,
-    onJumpToLatest: () -> Unit,
-    onTogglePlotMode: () -> Unit,
-    onTogglePlotRealTimeSync: () -> Unit,
+    onDelayInputContentChanged: (Boolean) -> Unit = {},
+    shouldKeepComposerOpen: (String, Boolean) -> Boolean = { _, _ -> false },
+    onStop: () -> Unit = {},
+    onCompress: () -> Unit = {},
+    onOpenContextAnalysis: () -> Unit = {},
+    onClear: () -> Unit = {},
+    onRegeneratePlotChoices: () -> Unit = {},
+    onOpenWorkspace: () -> Unit = {},
+    onJumpToLatest: () -> Unit = {},
+    onTogglePlotMode: () -> Unit = {},
+    onTogglePlotRealTimeSync: () -> Unit = {},
     onJumpToMessage: (Message) -> Unit = {}
 ) {
+    require((sessionId == null) == (draft != null))
+    val stagingKey = sessionId ?: PendingAttachmentStore.DRAFT_STAGING_KEY
+    val modelTarget = ChatModelTarget(sessionId, draft, draftWorkspaceSetId)
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
@@ -1047,13 +1054,13 @@ private fun ModernChatComposer(
     // 输入框与键盘之间会多出一条背景色长条。
     val composerBottomInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
 
-    var inputField by remember(sessionId) {
-        mutableStateOf(
-            TextFieldValue(ServiceContainer.prefs.getChatInputDraft(sessionId))
+    var inputField by remember(sessionId, draft) {
+        draft?.field ?: mutableStateOf(
+            TextFieldValue(ServiceContainer.prefs.getChatInputDraft(requireNotNull(sessionId)))
         )
     }
     val input = inputField.text
-    val workspaceMentionTrigger = remember(inputField) { findWorkspaceMention(inputField) }
+    val workspaceMentionTrigger = remember(sessionId, inputField) { sessionId?.let { findWorkspaceMention(inputField) } }
     // 命令胶囊：/goal、/spec 前缀在输入框内替换为彩色胶囊（视觉变换隐藏命令字符，
     // 胶囊由 decorationBox 在同样位置绘制；发送内容不受影响，仍是原始文本）
     val commandCapsule = remember(input) { matchCommandCapsule(input) }
@@ -1064,7 +1071,7 @@ private fun ModernChatComposer(
     }
     // 输入框草稿持久化：退出会话后保留
     LaunchedEffect(input, sessionId) {
-        ServiceContainer.prefs.setChatInputDraft(sessionId, input)
+        if (sessionId != null) ServiceContainer.prefs.setChatInputDraft(sessionId, input)
     }
     LaunchedEffect(input.isNotBlank()) {
         onDelayInputContentChanged(input.isNotBlank())
@@ -1089,7 +1096,7 @@ private fun ModernChatComposer(
     val reasoningRevision by reasoningPrefs.reasoningSettingsRevision.collectAsStateWithLifecycle()
     val companionReasoningRepository = if (companionChat && reasoningPrefs.isLocalMode) ServiceContainer.localRepository else null
     val readReasoningEffort = {
-        companionReasoningRepository?.companionReasoningEffort(sessionId) ?: reasoningPrefs.getReasoningEffort(isAgentSession)
+        companionReasoningRepository?.companionReasoningEffort(requireNotNull(sessionId)) ?: reasoningPrefs.getReasoningEffort(isAgentSession)
     }
     val reasoningEffort = reasoningRevision.let { readReasoningEffort() }
     var inputExpanded by remember { mutableStateOf(false) }
@@ -1098,18 +1105,18 @@ private fun ModernChatComposer(
     }
     var pendingPlotChoiceId by remember { mutableStateOf<String?>(null) }
     var filePickMode by remember { mutableStateOf<String?>(null) }
-    var fileBusy by remember { mutableStateOf(false) }
+    var fileBusy by remember(draft) { draft?.fileBusy ?: mutableStateOf(false) }
     // 待发送附件：图片显示缩略图，其他文件显示文件卡片（不再把引用写进输入框）
     // 只暂存在应用私有目录并按会话持久化，退出会话重进后依然保留；发送时才真正上传到工作区
-    var pendingAttachments by remember(sessionId) {
-        mutableStateOf(PendingAttachmentStore.load(context, sessionId))
+    var pendingAttachments by remember(sessionId, draft) {
+        draft?.attachments ?: mutableStateOf(PendingAttachmentStore.load(context, stagingKey))
     }
 
     // 统一的候选附件写入：同步持久化，并删除被移除附件的暂存文件
     fun applyPendingAttachments(next: List<Map<String, Any>>) {
         val removed = pendingAttachments.filter { previous -> next.none { it === previous } }
         pendingAttachments = next
-        PendingAttachmentStore.save(context, sessionId, next)
+        PendingAttachmentStore.save(context, stagingKey, next)
         removed.forEach { previous -> PendingAttachmentStore.deleteStaged(context, previous["path"] as? String) }
     }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -1145,7 +1152,7 @@ private fun ModernChatComposer(
     var workspaceMentionLoadFailed by remember(sessionId) { mutableStateOf(false) }
 
     LaunchedEffect(sessionId, workspaceMentionPath, workspaceMentionTrigger != null) {
-        if (workspaceMentionTrigger == null) return@LaunchedEffect
+        if (sessionId == null || workspaceMentionTrigger == null) return@LaunchedEffect
         workspaceMentionFiles = emptyList()
         workspaceMentionLoading = true
         workspaceMentionLoadFailed = false
@@ -1280,14 +1287,14 @@ private fun ModernChatComposer(
             var failedCount = 0
             try {
                 val staged = withContext(Dispatchers.IO) {
-                    uris.mapNotNull { uri ->
+                    (if (draft == null) uris else uris.take(MAX_CHAT_ATTACHMENT_PICK)).mapNotNull { uri ->
                         val payload = chatReadUriFile(context, uri)
                         if (payload == null) {
                             failedCount++
                             return@mapNotNull null
                         }
                         val (name, bytes) = payload
-                        PendingAttachmentStore.stage(context, sessionId, name, chatGuessAttachmentMime(name), bytes)
+                        PendingAttachmentStore.stage(context, stagingKey, name, chatGuessAttachmentMime(name), bytes)
                             ?: run {
                                 failedCount++
                                 null
@@ -1306,7 +1313,7 @@ private fun ModernChatComposer(
 
     // 快捷工具栏的“上传到工作区”：用户主动上传，立即传到工作区，不进入候选附件
     fun uploadPickedUrisToWorkspace(uris: List<android.net.Uri>) {
-        if (uris.isEmpty()) return
+        if (sessionId == null || uris.isEmpty()) return
         fileBusy = true
         scope.launch {
             var uploadedCount = 0
@@ -1348,7 +1355,7 @@ private fun ModernChatComposer(
     // 上传细节与「新建 Agent 会话」页共用同一实现（见 ChatAttachmentSupport.kt）
     suspend fun uploadPendingAttachments(source: List<Map<String, Any>>): List<Map<String, Any>>? {
         if (source.isEmpty()) return emptyList()
-        val result = uploadStagedChatAttachments(context, sessionId, source)
+        val result = uploadStagedChatAttachments(context, requireNotNull(sessionId), source)
         if (!result.allUploaded) {
             toast(context.getString(R.string.chat_attachments_failed, result.failedCount))
             return null
@@ -1374,7 +1381,8 @@ private fun ModernChatComposer(
         if (mode == "upload") uploadPickedUrisToWorkspace(uris) else stagePickedUris(uris)
     }
 
-    val pendingShare by ServiceContainer.pendingShare.collectAsStateWithLifecycle()
+    val incomingShare by ServiceContainer.pendingShare.collectAsStateWithLifecycle()
+    val pendingShare = incomingShare.takeIf { sessionId != null }
     var confirmedIncomingShareId by remember { mutableStateOf<String?>(null) }
     val shareAwaitingUploadConfirmation = pendingShare?.takeIf {
         it.attachments.isNotEmpty() && confirmedIncomingShareId != it.id
@@ -1423,7 +1431,7 @@ private fun ModernChatComposer(
                     }
                     val mime = attachment.mimeType.ifBlank { chatGuessAttachmentMime(attachment.name) }
                     PendingAttachmentStore
-                        .stageFromFile(context, sessionId, file, attachment.name, mime)
+                        .stageFromFile(context, stagingKey, file, attachment.name, mime)
                         ?.also { runCatching { file.delete() } }
                 }
             }
@@ -1447,7 +1455,7 @@ private fun ModernChatComposer(
     }
 
     LaunchedEffect(showFavorites, favoritesVersion) {
-        if (!showFavorites) return@LaunchedEffect
+        if (sessionId == null || !showFavorites) return@LaunchedEffect
         favoritesLoading = true
         favorites = when (val result = ServiceContainer.unified.listMessageFavorites(sessionId)) {
             is Resource.Success -> {
@@ -1537,6 +1545,7 @@ private fun ModernChatComposer(
     // Agent 会话始终使用 agentLiveContextUsage（含工具定义与工具轨迹），圆环与
     // + 面板占比分母同源；运行期间按 [liveContextRefreshIntervalMs] 持续重算。
     LaunchedEffect(sessionId, messageCount, contextRevision, sending) {
+        if (sessionId == null) return@LaunchedEffect
         // 进度条分母：当前激活聊天模型的上下文窗口长度（max_context_length）
         // 本地模式和远程模式均通过 unified.getActiveContextLength() 统一获取
         maxTokens = withContext(Dispatchers.IO) {
@@ -1664,9 +1673,9 @@ private fun ModernChatComposer(
 
             val actionPanel: @Composable (Boolean) -> Unit = { inSheet ->
                 ModernChatActionPanel(
-                    showClearAction = !companionChat,
+                    showClearAction = sessionId != null && !companionChat,
                     inSheet = inSheet,
-                    sessionId = sessionId,
+                    modelTarget = modelTarget,
                     modelSwitchEnabled = !sessionGenerating && !replyBusy && !compressing,
                     messageCount = messageCount,
                     cacheHitRate = cacheStats?.hitRate,
@@ -1683,15 +1692,15 @@ private fun ModernChatComposer(
                     reasoningEffort = reasoningEffort,
                     yoloEnabled = yoloEnabled,
                     yoloAvailable = yoloAvailable,
-                    toolSetSummary = rememberToolSetSummary(sessionId, toolSetRevision),
-                    toolSetAvailable = isAgentSession && ServiceContainer.prefs.isLocalMode,
+                    toolSetSummary = if (sessionId != null) rememberToolSetSummary(sessionId, toolSetRevision) else "",
+                    toolSetAvailable = sessionId != null && isAgentSession && ServiceContainer.prefs.isLocalMode,
                     onReasoningEffortChange = { effort ->
-                        companionReasoningRepository?.setCompanionReasoningEffort(sessionId, effort)
+                        companionReasoningRepository?.setCompanionReasoningEffort(requireNotNull(sessionId), effort)
                             ?: reasoningPrefs.setReasoningEffort(isAgentSession, effort)
                     },
-                    customReasoning = companionReasoningRepository?.companionCustomReasoning(sessionId) ?: reasoningPrefs.getCustomReasoning(isAgentSession),
+                    customReasoning = companionReasoningRepository?.companionCustomReasoning(requireNotNull(sessionId)) ?: reasoningPrefs.getCustomReasoning(isAgentSession),
                     onCustomReasoningChange = {
-                        companionReasoningRepository?.setCompanionCustomReasoning(sessionId, it)
+                        companionReasoningRepository?.setCompanionCustomReasoning(requireNotNull(sessionId), it)
                             ?: reasoningPrefs.setCustomReasoning(isAgentSession, it)
                     },
                     showCharacterThinkingSettings = session?.companionMode != true && isCharacterThinkingSession(session),
@@ -1707,6 +1716,10 @@ private fun ModernChatComposer(
                         if (companionChat) onDismissCompanionSettings()
                         closePanel()
                         onOpenContextAnalysis()
+                    },
+                    onSendImage = {
+                        closePanel()
+                        handleQuickAction(ChatQuickAction.IMAGE)
                     },
                     onSendFile = {
                         if (companionChat) onDismissCompanionSettings()
@@ -1782,7 +1795,7 @@ private fun ModernChatComposer(
                             }
                         }
                         // 硬件键盘 Ctrl+Enter：输入框内拦截 + Activity pre-IME 兜底
-                        RegisterChatSendShortcut(sessionId, companionCanSend, companionSendDraft)
+                        RegisterChatSendShortcut(stagingKey, companionCanSend, companionSendDraft)
                         if (pendingAttachments.isNotEmpty()) {
                             PendingChatAttachments(sessionId = sessionId, attachments = pendingAttachments,
                                 onRemove = { target ->
@@ -1849,7 +1862,7 @@ private fun ModernChatComposer(
                             sessionId = sessionId,
                             attachments = pendingAttachments,
                             onRemove = { target ->
-                                applyPendingAttachments(pendingAttachments.filterNot { it === target })
+                                if (!creating) applyPendingAttachments(pendingAttachments.filterNot { it === target })
                             }
                         )
                     }
@@ -1946,13 +1959,19 @@ private fun ModernChatComposer(
                             // 快捷键/发送按钮能否发送：草稿与附件直接读快照状态，
                             // 否则按键回调里拿到的是上一帧的输入内容（外接键盘下会漏发或发旧内容）
                             val canSendDraftNow: () -> Boolean = {
-                                val draft = inputField.text.isNotBlank() || pendingAttachments.isNotEmpty()
-                                draft && !fileBusy && (!sending || isAgentSession || delayReplyPending)
+                                val hasContent = inputField.text.isNotBlank() || pendingAttachments.isNotEmpty()
+                                hasContent && !creating && !fileBusy && (!sending || isAgentSession || delayReplyPending)
                             }
                             // 发送草稿：主操作按钮与 Ctrl+Enter 快捷键共用同一入口
                             val sendDraft: () -> Unit = send@{
                                 if (!canSendDraftNow()) return@send
                                 val text = inputField.text
+                                if (sessionId == null) {
+                                    // 新会话创建成功后才上传并清理附件。创建失败时保留整个草稿。
+                                    closePanel()
+                                    onSend(text, null, pendingAttachments, readReasoningEffort())
+                                    return@send
+                                }
                                 val choiceId = pendingPlotChoiceId
                                 val attachments = pendingAttachments
                                 // 候选附件在点击发送时才上传到工作区；上传失败则保留草稿与附件
@@ -1981,7 +2000,7 @@ private fun ModernChatComposer(
                                 }
                             }
                             // 硬件键盘 Ctrl+Enter：输入框内拦截 + Activity pre-IME 兜底
-                            RegisterChatSendShortcut(sessionId, canSendDraftNow, sendDraft)
+                            RegisterChatSendShortcut(stagingKey, canSendDraftNow, sendDraft)
                             val onPrimaryAction: () -> Unit = {
                                 when (action) {
                                     ModernComposerAction.STOP -> onStop()
@@ -2019,6 +2038,7 @@ private fun ModernChatComposer(
                                         )
                                         IconButton(
                                             onClick = togglePanel,
+                                            enabled = !creating,
                                             modifier = Modifier
                                                 .size(44.dp)
                                                 .clip(CircleShape)
@@ -2061,7 +2081,7 @@ private fun ModernChatComposer(
                                                 }
                                             },
                                             // Agent 会话生成中仍可输入，发送的消息会进入排队队列
-                                            enabled = delayReplyPending || !sending || isAgentSession,
+                                            enabled = !creating && (delayReplyPending || !sending || isAgentSession),
                                             maxLines = 5,
                                             visualTransformation = commandCapsuleTransformation,
                                             textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -2069,6 +2089,7 @@ private fun ModernChatComposer(
                                             ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .then(if (draft != null) Modifier.focusRequester(draft.focus) else Modifier)
                                                 // 硬件键盘 Ctrl+Enter：直接发送草稿（与发送按钮同一入口）
                                                 .onCtrlEnterSend(
                                                     canSend = canSendDraftNow,
@@ -2132,7 +2153,7 @@ private fun ModernChatComposer(
                                         exit = shrinkHorizontally(animationSpec = tween(140)) +
                                             fadeOut(animationSpec = tween(70))
                                     ) {
-                                        ComposerPrimaryActionButton(action = action, onClick = onPrimaryAction)
+                                        ComposerPrimaryActionButton(action = action, onClick = onPrimaryAction, busy = creating)
                                     }
                                 }
 
@@ -2145,7 +2166,8 @@ private fun ModernChatComposer(
                                         fadeOut(animationSpec = tween(90))
                                 ) {
                                     ComposerToolRow(
-                                        sessionId = sessionId,
+                                        modelTarget = modelTarget,
+                                        creating = creating,
                                         modelSwitchEnabled = !sessionGenerating && !replyBusy && !compressing,
                                         action = action,
                                         onTogglePanel = togglePanel,
@@ -2180,7 +2202,8 @@ private fun ModernChatComposer(
                                 // AI 执行中或延迟回复等待期间禁用「压缩上下文」：压缩会重写历史边界，
                                 // 正在运行的任务/待发批次会丢失工作记忆；达到阈值的自动压缩不受影响。
                                 isActionEnabled = { id ->
-                                    id != ChatQuickAction.COMPRESS || (!replyBusy && !compressing)
+                                    if (draft != null) !creating && !fileBusy && ChatQuickAction.availableBeforeCreation(id)
+                                    else id != ChatQuickAction.COMPRESS || (!replyBusy && !compressing)
                                 },
                                 onAction = handleQuickAction
                             )
@@ -2244,7 +2267,7 @@ private fun ModernChatComposer(
         )
     }
 
-    if (showFavorites) {
+    if (sessionId != null && showFavorites) {
         ModernFavoritesDialog(
             companion = companionChat,
             characterName = if (companionChat) companionChatTitle(session) else session?.characterName,
@@ -2256,7 +2279,7 @@ private fun ModernChatComposer(
         )
     }
 
-    if (showToolSetDialog) {
+    if (sessionId != null && showToolSetDialog) {
         AgentToolSetDialog(
             sessionId = sessionId,
             onDismiss = { showToolSetDialog = false },
@@ -2267,7 +2290,7 @@ private fun ModernChatComposer(
     // 输入工具行的「当前模型」入口：弹窗挂在输入区外层，不随工具行折叠而消失
     if (showChatModelDialog) {
         SessionChatModelDialogHost(
-            sessionId = sessionId,
+            target = modelTarget,
             enabled = !sessionGenerating && !replyBusy && !compressing,
             onDismiss = { showChatModelDialog = false }
         )
@@ -2290,8 +2313,10 @@ private fun ModernChatComposer(
             stickers = stickers,
             onPick = { sticker ->
                 stickerPickerOpen = false
-                // 复用正常发送流程；草稿、剧情选项和待发送附件留在输入区。
-                onSend("[${sticker.name}]", null, emptyList(), readReasoningEffort())
+                // 欢迎页先把表情加入草稿；已有会话沿用独立发送。
+                val token = "[${sticker.name}]"
+                if (draft != null) updateInput(inputField.text + token)
+                else onSend(token, null, emptyList(), readReasoningEffort())
             },
             onManage = {
                 stickerPickerOpen = false
@@ -2390,6 +2415,7 @@ private fun ComposerPrimaryActionButton(
     action: ModernComposerAction,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    busy: Boolean = false,
     idleAsSend: Boolean = false
 ) {
     val idleActionColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
@@ -2414,13 +2440,15 @@ private fun ComposerPrimaryActionButton(
     IconButton(
         // 工具行里的空闲发送位只做展示，点击交给旁边的语音按钮
         onClick = onClick,
-        enabled = !(idleAsSend && action == ModernComposerAction.VOICE),
+        enabled = !busy && !(idleAsSend && action == ModernComposerAction.VOICE),
         modifier = modifier
             .size(44.dp)
             .clip(CircleShape)
             .background(Brush.linearGradient(listOf(actionStartColor, actionEndColor)))
     ) {
-        Crossfade(
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+        } else Crossfade(
             targetState = action,
             animationSpec = tween(durationMillis = 180),
             label = "composer_action_icon"
@@ -2457,7 +2485,8 @@ private fun ComposerPrimaryActionButton(
  */
 @Composable
 private fun ComposerToolRow(
-    sessionId: String,
+    modelTarget: ChatModelTarget,
+    creating: Boolean,
     modelSwitchEnabled: Boolean,
     action: ModernComposerAction,
     onTogglePanel: () -> Unit,
@@ -2471,6 +2500,7 @@ private fun ComposerToolRow(
     ) {
         IconButton(
             onClick = onTogglePanel,
+            enabled = !creating,
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
@@ -2491,12 +2521,12 @@ private fun ComposerToolRow(
             contentAlignment = Alignment.CenterStart
         ) {
             SessionChatModelChip(
-                sessionId = sessionId,
-                enabled = modelSwitchEnabled,
+                target = modelTarget,
+                enabled = !creating && modelSwitchEnabled,
                 onClick = onModelClick
             )
         }
-        IconButton(onClick = onVoice, modifier = Modifier.size(40.dp)) {
+        IconButton(enabled = !creating, onClick = onVoice, modifier = Modifier.size(40.dp)) {
             Icon(
                 imageVector = Icons.Filled.Mic,
                 contentDescription = stringResource(R.string.chat_voice_input),
@@ -2507,6 +2537,7 @@ private fun ComposerToolRow(
         ComposerPrimaryActionButton(
             action = action,
             onClick = onAction,
+            busy = creating,
             idleAsSend = true
         )
     }
@@ -2517,7 +2548,7 @@ private fun ComposerToolRow(
  */
 @Composable
 private fun PendingChatAttachments(
-    sessionId: String,
+    sessionId: String?,
     attachments: List<Map<String, Any>>,
     onRemove: (Map<String, Any>) -> Unit
 ) {
@@ -2541,7 +2572,7 @@ private fun PendingChatAttachments(
             val localFile = (attachment["path"] as? String)
                 ?.let { java.io.File(it) }
                 ?.takeIf { it.isFile }
-                ?: resolveLocalWorkspaceFile(context, sessionId, name)
+                ?: sessionId?.let { resolveLocalWorkspaceFile(context, it, name) }
             val isImage = classifyFilePreview(name, mime) == FilePreviewType.IMAGE
 
             Surface(
@@ -2552,7 +2583,7 @@ private fun PendingChatAttachments(
             ) {
                 Box {
                     if (isImage) {
-                        val model: Any? = localFile ?: buildWorkspaceFileUrl(sessionId, name)
+                        val model: Any? = localFile ?: sessionId?.let { buildWorkspaceFileUrl(it, name) }
                         if (model != null) {
                             val previewModel = model
                             AsyncImage(
@@ -3090,7 +3121,7 @@ private fun ModernChatActionPanel(
     showClearAction: Boolean = true,
     /** 抽屉（底部弹层）展开：外层容器由抽屉提供，这里只保留贴边内容。 */
     inSheet: Boolean = false,
-    sessionId: String,
+    modelTarget: ChatModelTarget,
     modelSwitchEnabled: Boolean,
     messageCount: Int,
     cacheHitRate: Double?,
@@ -3117,6 +3148,7 @@ private fun ModernChatActionPanel(
     onOpenToolSet: () -> Unit,
     onCompress: () -> Unit,
     onOpenContextAnalysis: () -> Unit,
+    onSendImage: () -> Unit,
     onSendFile: () -> Unit,
     onOpenWorkspace: () -> Unit,
     onSearch: () -> Unit,
@@ -3128,6 +3160,7 @@ private fun ModernChatActionPanel(
     onTogglePlotRealTimeSync: () -> Unit,
     onClear: () -> Unit
 ) {
+    val hasSession = modelTarget.sessionId != null
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -3149,7 +3182,7 @@ private fun ModernChatActionPanel(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item {
+            if (hasSession) item {
                 ModernContextCard(
                     allowCompression = allowCompression,
                     messageCount = messageCount,
@@ -3177,16 +3210,16 @@ private fun ModernChatActionPanel(
                         modifier = Modifier.weight(1f)
                     )
                     ModernQuickAction(
-                        icon = Icons.Filled.Folder,
-                        title = stringResource(R.string.chat_workspace),
-                        subtitle = stringResource(R.string.chat_browse_files),
-                        enabled = true,
-                        onClick = onOpenWorkspace,
+                        icon = if (hasSession) Icons.Filled.Folder else ChatQuickAction.iconOf(ChatQuickAction.IMAGE),
+                        title = stringResource(if (hasSession) R.string.chat_workspace else R.string.chat_quick_action_image),
+                        subtitle = stringResource(if (hasSession) R.string.chat_browse_files else R.string.chat_send_file_subtitle),
+                        enabled = hasSession || !fileBusy,
+                        onClick = if (hasSession) onOpenWorkspace else onSendImage,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
-            item {
+            if (hasSession) item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ModernQuickAction(
                         icon = Icons.Filled.Search,
@@ -3208,7 +3241,7 @@ private fun ModernChatActionPanel(
             }
             if (ServiceContainer.prefs.isLocalMode) {
                 item {
-                    SessionChatModelPickerEntry(sessionId, enabled = modelSwitchEnabled)
+                    SessionChatModelPickerEntry(modelTarget, enabled = modelSwitchEnabled)
                 }
             }
             item {
@@ -3244,6 +3277,7 @@ private fun ModernChatActionPanel(
                     )
                 }
             }
+            if (!hasSession) return@LazyColumn
             item { ModernSectionTitle(stringResource(R.string.chat_session_tools)) }
             item {
                 Surface(

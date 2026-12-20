@@ -19,6 +19,7 @@ fun ModeHomeScreen(
     onBack: () -> Unit,
     onHome: () -> Unit,
     onOpenChat: (String) -> Unit,
+    onOpenStickers: () -> Unit,
     /** 新建会话后进入聊天：模式欢迎页从返回栈里退掉，返回时直接回到首页。 */
     onOpenNewChat: (String) -> Unit,
     onOpenSessions: (HomeMode) -> Unit,
@@ -50,14 +51,15 @@ fun ModeHomeScreen(
             onBack = onBack,
             onHome = onHome,
             onOpenChat = onOpenChat,
+            onOpenStickers = onOpenStickers,
             onChatCreated = onOpenNewChat,
             onOpenSessions = { onOpenSessions(HomeMode.AGENT) },
             onSwitchMode = onSwitchMode,
             workspaceSets = workspaceSets,
             onProjects = onProjects,
             onWorkspaceSetsChanged = viewModel::refreshWorkspaceSets,
-            onCreateSession = { text, attachments, workspaceSetId, onReady ->
-                viewModel.createAgentSession(context, text, attachments, workspaceSetId, onReady)
+            onCreateSession = { text, attachments, workspaceSetId, modelId, onReady ->
+                viewModel.createAgentSession(context, text, attachments, workspaceSetId, modelId, onReady)
             }
         )
 

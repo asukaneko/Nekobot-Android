@@ -179,6 +179,8 @@ import com.nekobot.app.data.model.WorkspaceSet
 import com.nekobot.app.data.model.WorkspaceProject
 import com.nekobot.app.data.model.ProjectOverview
 import com.nekobot.app.data.model.SessionChatModel
+import com.nekobot.app.data.model.SessionChatModels
+import com.nekobot.app.data.model.withPrimary
 import com.nekobot.app.data.model.TokenRankings
 import com.nekobot.app.data.model.TokenStats
 import com.nekobot.app.data.model.Tool
@@ -2285,6 +2287,12 @@ class LocalRepository(
         reportAchievement: Boolean = true
     ): Session = withContext(Dispatchers.IO) {
         val now = nowIso()
+        // 先校验选择，模型失效时保留欢迎页草稿，避免创建空会话。
+        val initialOrder = req.initialChatModelId?.let { modelId ->
+            val queue = getDraftChatModels(req.workspaceSetId).withPrimary(modelId)
+            require(queue.customized) { ServiceContainer.getString(com.nekobot.app.R.string.chat_model_update_failed) }
+            queue.models.map { it.id }
+        }
         val id = if (temporary) TemporarySession.newId() else UUID.randomUUID().toString()
         val character = req.characterId?.let { characterDao.getById(it) }
         if (req.companionMode && (character == null || !req.sessionMode.equals("agent", true))) {
@@ -2349,6 +2357,7 @@ class LocalRepository(
                     db.companionExamplesDao().save(com.nekobot.app.data.local.db.CompanionExamplesEntity(entity.id, "waiting"))
                 }
             }
+            if (initialOrder != null) ServiceContainer.prefs.setSessionChatModelOrder(id, initialOrder, db.dbName)
             projectTools.update(id, projectMode)
             // 成员标记写盘：新会话的工作区直接指向工作集共享目录
             if (workspaceSetId != null) {
@@ -11000,6 +11009,13 @@ ${AiOutputLanguage.directive()}
         aiModelDao.listAll()
     }
 
+    /** 新建 Agent 时预览实际队列，无需用占位会话读取偏好。 */
+    suspend fun getDraftChatModels(workspaceSetId: String?): SessionChatModels = withContext(Dispatchers.IO) {
+        val projectModel = workspaceSetId?.let { db.workspaceSetDao().getById(it)?.projectData()?.modelId }
+        val models = com.nekobot.app.data.local.ai.applySessionModelOrder(queueFor("chat"), listOfNotNull(projectModel))
+        SessionChatModels(models.map { SessionChatModel(it.id, it.name, it.model, it.priority) })
+    }
+
     suspend fun getSessionChatModels(sessionId: String): com.nekobot.app.data.model.SessionChatModels =
         withContext(Dispatchers.IO) {
             val session = sessionDao.getById(sessionId)
@@ -11024,9 +11040,7 @@ ${AiOutputLanguage.directive()}
             require(!queue.characterQueueConfigured) { "这个角色已设置独立模型队列，请在角色的聊天模型设置中修改。" }
             val models = queue.models
             require(modelId == null || models.any { it.id == modelId })
-            val order = if (modelId == null) emptyList() else {
-                listOf(modelId) + models.map { it.id }.filter { it != modelId }
-            }
+            val order = if (modelId == null) emptyList() else queue.withPrimary(modelId).models.map { it.id }
             ServiceContainer.prefs.setSessionChatModelOrder(sessionId, order, db.dbName)
             getSessionChatModels(sessionId)
         }

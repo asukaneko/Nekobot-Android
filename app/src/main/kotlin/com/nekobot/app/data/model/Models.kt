@@ -164,7 +164,9 @@ data class CreateSessionRequest(
     /** 仅供本地模式创建角色会话时选择六维状态来源，不发送给远程服务。 */
     @Transient val relationshipStateSource: String = RELATIONSHIP_STATE_SOURCE_INHERIT,
     /** 仅供本地模式：新会话直接加入的工作集；服务器模式不支持工作集。 */
-    @Transient val workspaceSetId: String? = null
+    @Transient val workspaceSetId: String? = null,
+    /** 本地 Agent 欢迎页选定的首选模型，留空时沿用工作集或全局设置。 */
+    @Transient val initialChatModelId: String? = null
 )
 
 const val RELATIONSHIP_STATE_SOURCE_INITIAL = "initial"

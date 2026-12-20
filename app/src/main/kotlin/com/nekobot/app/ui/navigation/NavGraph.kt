@@ -571,6 +571,7 @@ fun NekobotNavGraph() {
                 arguments = listOf(navArgument("mode") { type = NavType.StringType })
             ) { entry ->
                 ModeHomeScreen(
+                    onOpenStickers = { navController.navigate(Routes.STICKERS) },
                     onProjects = { id -> navController.navigate(id?.let(Routes::project) ?: Routes.PROJECTS) },
                     modeValue = entry.arguments?.getString("mode").orEmpty(),
                     onBack = { navController.popBackStack() },

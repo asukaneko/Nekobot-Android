@@ -92,6 +92,7 @@ class ModeHomeViewModel : BaseViewModel() {
         firstText: String,
         attachments: List<Map<String, Any>>,
         workspaceSetId: String?,
+        modelId: String?,
         onReady: (sessionId: String, failedAttachments: Int) -> Unit
     ) {
         if (_creating.value) return
@@ -107,6 +108,7 @@ class ModeHomeViewModel : BaseViewModel() {
                     senderName = "Agent",
                     characterId = "",
                     userId = ServiceContainer.prefs.username.takeIf { it.isNotBlank() },
+                    initialChatModelId = modelId,
                     workspaceSetId = workspaceSetId?.takeIf { it.isNotBlank() }
                 )
                 when (val result = unified.createSession(request)) {
