@@ -72,7 +72,9 @@ data class SubagentTask(
      *
      * 重启后为 null，只能按旧状态字段映射为"已中断"等兼容值，不能推断成功。
      */
-    val exitReason: AgentLoopExitReason? = null
+    val exitReason: AgentLoopExitReason? = null,
+    /** 存储格式标记：旧记录为 0，M2 新任务为 1。 */
+    val storageFormat: Int = AgentHarnessStorageFormat.LEGACY
 ) {
     /** 前台与后台统一的 JSON 序列化，供工具返回给父模型。 */
     fun toJson(gson: Gson = Gson()): String = gson.toJson(this)
@@ -213,7 +215,8 @@ object SubagentTaskStore {
             runInBackground = runInBackground,
             parentMessageId = parentMessageId,
             parentToolCallId = parentToolCallId,
-            sourceTaskId = sourceTaskId
+            sourceTaskId = sourceTaskId,
+            storageFormat = AgentHarnessStorageFormat.CURRENT
         )
         try {
             persist(task)
@@ -706,7 +709,9 @@ object SubagentTaskStore {
         finishedAt = finishedAt,
         updatedAt = System.currentTimeMillis(),
         sourceDeviceId = null,
-        sourceTaskId = sourceTaskId
+        sourceTaskId = sourceTaskId,
+        exitReason = exitReason?.name,
+        storageFormat = storageFormat
     )
 
     private fun LocalSubagentTaskEntity.toTask(): SubagentTask {
@@ -739,7 +744,9 @@ object SubagentTaskStore {
             executionGeneration = executionGeneration,
             toolCallStates = runCatching { gson.fromJson<Map<String, String>>(toolCallStatesJson, callStatesType) }
                 .getOrDefault(emptyMap()),
-            sourceTaskId = sourceTaskId
+            sourceTaskId = sourceTaskId,
+            exitReason = agentLoopExitReasonFromStored(exitReason),
+            storageFormat = storageFormat
         )
     }
 }

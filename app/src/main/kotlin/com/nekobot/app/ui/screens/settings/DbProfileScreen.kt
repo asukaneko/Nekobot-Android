@@ -84,6 +84,7 @@ import com.nekobot.app.data.local.ExtractedDbProfileArchive
 import com.nekobot.app.data.local.LoginRecord
 import com.nekobot.app.data.local.LocalDatabaseCredentialBundle
 import com.nekobot.app.data.local.LocalPlotStoryProfileSnapshot
+import com.nekobot.app.data.local.AgentBackupSanitizer
 import com.nekobot.app.data.local.LocalPlotStoryStore
 import com.nekobot.app.data.local.LocalWebDavArchiveCodec
 import com.nekobot.app.data.local.PrefsManager
@@ -457,35 +458,35 @@ class DbProfileViewModel : ViewModel() {
                     }
                     return@launch
                 }
-                // 收集 db + -wal + -shm
-                val entries = mutableListOf<Pair<String, File>>()
-                entries.add(dbFile.name to dbFile)
-                listOf("$dbName-wal", "$dbName-shm").forEach { suffix ->
-                    val f = ctx.getDatabasePath(suffix)
-                    if (f.exists()) entries.add(f.name to f)
-                }
+                // 全量备份只打包清理后的副本：事件摘要、证据索引和未决操作回执留在本机。
+                val sanitizedDb = AgentBackupSanitizer.createSanitizedCopy(dbFile, ctx.cacheDir)
+                val entries = listOf(sanitizedDb.name to sanitizedDb)
                 // 流式打包到 Downloads，避免数据库和多张立绘同时驻留内存
                 val zipFileName = requestedFileName
                     ?.takeIf { it.isNotBlank() }
                     ?: buildExportFileName(displayNameStr, profileName)
-                val saved = if (destinationUri != null) {
-                    writeArchiveToUri(
-                        ctx,
-                        destinationUri,
-                        entries,
-                        portraitSources,
-                        story,
-                        encryptedCredentials
-                    )
-                } else {
-                    writeArchiveToDownloads(
-                        ctx,
-                        zipFileName,
-                        entries,
-                        portraitSources,
-                        story,
-                        encryptedCredentials
-                    )
+                val saved = try {
+                    if (destinationUri != null) {
+                        writeArchiveToUri(
+                            ctx,
+                            destinationUri,
+                            entries,
+                            portraitSources,
+                            story,
+                            encryptedCredentials
+                        )
+                    } else {
+                        writeArchiveToDownloads(
+                            ctx,
+                            zipFileName,
+                            entries,
+                            portraitSources,
+                            story,
+                            encryptedCredentials
+                        )
+                    }
+                } finally {
+                    sanitizedDb.parentFile?.deleteRecursively()
                 }
                 // 恢复 db 连接：激活 db 需要走 switchLocalDb 重建 LocalRepository
                 if (isActive) {

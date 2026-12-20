@@ -1935,6 +1935,14 @@ class LocalWebDavBackupManager(
                 "local_agent_runs" -> if (get("status")?.asString in setOf("running", "active")) {
                     addProperty("status", "interrupted")
                 }
+                "local_agent_root_runs" -> if (get("exit_reason") == null || get("exit_reason").isJsonNull) {
+                    // 运行中的根任务不能把"尚未结束"同步成成功；异机按未确认处理。
+                    addProperty("verdict_status", "unverified")
+                }
+                "local_agent_operation_receipts" -> if (get("state")?.asString.orEmpty() !in setOf("succeeded", "failed", "cancelled")) {
+                    // 未决写操作恢复后只能先核查。
+                    addProperty("state", "needs_review")
+                }
                 "local_subagent_tasks" -> if (get("status")?.asString in setOf("running", "active")) {
                     addProperty("status", "interrupted")
                     add("source_device_id", com.google.gson.JsonNull.INSTANCE)
@@ -3335,12 +3343,13 @@ class LocalWebDavBackupManager(
         val dbFile = appContext.getDatabasePath(dbName)
         require(dbFile.isFile && dbFile.length() > 0L) { "当前本地数据库不存在" }
 
+        val sanitizedDatabase = AgentBackupSanitizer.createSanitizedCopy(dbFile, appContext.cacheDir)
         val output = File.createTempFile("webdav-backup-", ".zip", appContext.cacheDir)
         try {
             ZipOutputStream(
                 BufferedOutputStream(SizeLimitedOutputStream(output.outputStream(), MAX_ARCHIVE_SIZE))
             ).use { zip ->
-                putZipEntry(zip, ENTRY_DATABASE, dbFile)
+                putZipEntry(zip, ENTRY_DATABASE, sanitizedDatabase)
                 if (WebDavBackupSection.CREDENTIALS in sections) {
                     putZipEntry(
                         zip,
@@ -3480,6 +3489,8 @@ class LocalWebDavBackupManager(
         } catch (error: Throwable) {
             output.delete()
             throw error
+        } finally {
+            sanitizedDatabase.parentFile?.deleteRecursively()
         }
     }
 

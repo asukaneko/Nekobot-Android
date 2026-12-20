@@ -174,6 +174,8 @@ internal class LocalPipelineCallbacks(
     private val summarizeCompanionMemory: (suspend (String, Int) -> Boolean)? = null,
     private val companionStatePrompt: (suspend () -> Pair<String, String>)? = null,
     private val onCompanionTurnCompleted: (() -> Unit)? = null,
+    /** 当前主任务恢复代次；旧代次回调不得更新或删除新代次数据。 */
+    private val agentRunGeneration: Int = 1,
     private val backgroundTaskScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) : PipelineCallbacks() {
 
@@ -190,6 +192,108 @@ internal class LocalPipelineCallbacks(
     private val messageVariantDao = db.messageVariantDao()
     private val agentRunDao = db.agentRunDao()
     private val agentToolMessageDao = db.agentToolMessageDao()
+    private val agentHistoryDao = db.agentRunHistoryDao()
+    private val agentEvidenceStore: AgentEvidenceStore? by lazy {
+        val context = com.nekobot.app.ServiceContainer.appContext ?: return@lazy null
+        AgentEvidenceStore(
+            rootDir = java.io.File(context.filesDir, "agent-evidence"),
+            profileId = db.dbName,
+            index = RoomAgentEvidenceIndex(db)
+        )
+    }
+    private val agentEventLog by lazy {
+        AgentEventLog(append = { event -> agentHistoryDao.appendEvent(event) })
+    }
+
+    private fun callbacksRunBudgetLedger(): AgentRunBudgetLedger? = runBudgetLedger
+
+    /** 主任务结束不等于根任务结束：仍有活动后台子任务时继续保留证据。 */
+    private fun expireEvidenceWhenRootIdle(runId: String) {
+        val root = agentHistoryDao.root(runId) ?: return
+        val reason = agentLoopExitReasonFromStored(root.exitReason) ?: return
+        val outcome = resolveAgentLoopOutcome(reason, cancelledResumable = true)
+        if (outcome.resumable || outcome.waitingForUser) return
+        val hasActiveChild = SubagentTaskStore.listForSession(session.id)
+            .any { it.parentRunId == runId && it.isActive }
+        if (!hasActiveChild) agentEvidenceStore?.expireRoot(runId)
+    }
+
+    private fun resolveAgentRunExitReason(ctx: PipelineContext): AgentLoopExitReason {
+        agentLoopExitReasonFromStored(ctx.metadata[AGENT_METADATA_EXIT_REASON] as? String)?.let { return it }
+        return when {
+            ctx.metadata["agent_waiting_confirmation"] == true -> AgentLoopExitReason.WAITING_USER
+            ctx.error != null -> AgentLoopExitReason.ERROR
+            ctx.stoppedPrematurely -> AgentLoopExitReason.CANCELLED
+            else -> AgentLoopExitReason.FINAL_RESPONSE
+        }
+    }
+
+    /** 事件以持久根任务为准：主回复结束后后台子任务仍可继续写同一根任务的事件。 */
+    private fun isCurrentRootGeneration(): Boolean {
+        val runId = agentRunId ?: return false
+        val root = agentHistoryDao.root(runId) ?: return false
+        return root.sessionId == session.id && root.generation == agentRunGeneration
+    }
+
+    /** 当前回调是否仍属于该运行的最新代次；旧代次不能更新进度、事件或结果。 */
+    private fun isCurrentAgentRunGeneration(): Boolean {
+        val runId = agentRunId ?: return false
+        val currentRun = kotlinx.coroutines.runBlocking { agentRunDao.getBySession(session.id) }
+        if (currentRun?.runId != runId) return false
+        val root = agentHistoryDao.root(runId) ?: return true // 旧任务没有根记录，沿用兼容路径
+        return root.generation == agentRunGeneration
+    }
+
+    private fun toolCallName(call: Map<*, *>): String? {
+        val function = call["function"] as? Map<*, *>
+        return ((function?.get("name") ?: call["name"]) as? String)?.takeIf(String::isNotBlank)
+    }
+
+    private fun appendAgentEvent(
+        type: String,
+        taskId: String? = null,
+        operationId: String? = null,
+        summary: String,
+        evidenceRefs: List<String> = emptyList()
+    ): Boolean {
+        val runId = agentRunId ?: return false
+        if (!isCurrentRootGeneration()) return false
+        return agentEventLog.append(
+            rootRunId = runId,
+            sessionId = session.id,
+            taskId = taskId,
+            generation = agentRunGeneration,
+            type = type,
+            operationId = operationId,
+            summary = summary,
+            evidenceRefs = evidenceRefs
+        )
+    }
+
+    /** 工具结果的大正文写入证据文件；截图/原始网页和含图片的结果默认不长期留存。 */
+    private fun storeAgentToolEvidence(message: Map<String, Any>): String? {
+        val runId = agentRunId ?: return null
+        val content = message["content"] as? String ?: return null
+        val toolName = (message["name"] as? String).orEmpty()
+        // 截图、图片识别和原始网页默认不长期留存为证据正文。
+        if (toolName == "android_screenshot" || toolName == "read_image" || toolName.startsWith("browser_")) {
+            return null
+        }
+        if (content.toByteArray(Charsets.UTF_8).size < AGENT_EVIDENCE_MIN_STORE_BYTES) return null
+        if (content.contains("data:image/") || content.contains("\"_image_urls\"")) return null
+        val store = agentEvidenceStore ?: return null
+        runCatching { store.cleanupExpired() }
+        val operationId = (message["tool_call_id"] as? String)?.takeIf(String::isNotBlank) ?: return null
+        val result = store.write(
+            rootRunId = runId,
+            sessionId = session.id,
+            taskId = runId,
+            operationId = operationId,
+            rawContent = content,
+            sourceVersion = "tool-result"
+        )
+        return (result as? AgentEvidenceWriteResult.Stored)?.record?.evidenceId
+    }
     private val pendingGeneratedImages = mutableListOf<Pair<String, List<LocalImageResult>>>()
     /** 各 git 仓库本轮开始时的 HEAD（"" 表示尚无提交）；进度卡变更区域固定以此为基线。 */
     private val gitBaselines = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -715,8 +819,14 @@ internal class LocalPipelineCallbacks(
     /** 读取本轮逐条落库的工具轨迹；非 Agent 会话或没有未完成轮次时返回空。 */
     private fun loadDurableAgentToolHistory(isAgentSession: Boolean): List<Map<String, Any>> {
         if (!isAgentSession) return emptyList()
+        val runId = agentRunId
         val decoded = kotlinx.coroutines.runBlocking {
-            agentToolMessageDao.listBySession(session.id)
+            if (runId != null) {
+                // 主任务恢复后使用新代次；旧代次的轨迹已经通过 marker 恢复进上下文。
+                agentToolMessageDao.listBySessionGeneration(session.id, runId, agentRunGeneration)
+            } else {
+                emptyList()
+            }
         }.mapNotNull { row -> decodeAgentToolMessageRow(row.payload) }
         // 中断可能停在一批工具执行中间：末尾未完成的 tool_calls 块必须丢弃，
         // 否则下一轮请求会出现"tool_calls 没有对应 tool 响应"的非法序列。
@@ -1048,6 +1158,7 @@ internal class LocalPipelineCallbacks(
             sessionDao.touch(session.id, content.take(200), msgCount, now)
 
             agentRunId?.let { runId ->
+                if (!isCurrentAgentRunGeneration()) return@let
                 // 检查点只写进度摘要；工具正文已在 persistAgentToolMessage 中逐条落库。
                 val checkpoint = encodeAgentCheckpointSummary(ctx.toolTrace)
                 val completedTools = completedAgentToolCallCount(ctx.toolTrace)
@@ -1056,9 +1167,10 @@ internal class LocalPipelineCallbacks(
                     ?.stage
                 when {
                     ctx.stoppedPrematurely || ctx.metadata["agent_waiting_confirmation"] == true -> {
-                        agentRunDao.markStatus(
+                        agentRunDao.markStatusForGeneration(
                             sessionId = session.id,
                             runId = runId,
+                            generation = agentRunGeneration,
                             status = AgentRunStatus.PAUSED,
                             stage = persistedStage ?: AgentRunStage.PAUSED,
                             checkpointHistory = checkpoint,
@@ -1069,9 +1181,10 @@ internal class LocalPipelineCallbacks(
                         )
                     }
                     ctx.error != null -> {
-                        agentRunDao.markStatus(
+                        agentRunDao.markStatusForGeneration(
                             sessionId = session.id,
                             runId = runId,
+                            generation = agentRunGeneration,
                             status = AgentRunStatus.FAILED,
                             stage = persistedStage ?: AgentRunStage.FAILED,
                             checkpointHistory = checkpoint,
@@ -1084,9 +1197,22 @@ internal class LocalPipelineCallbacks(
                     else -> {
                         // 本轮正常结束：检查点与逐条落库的工具轨迹都不再需要，
                         // 后续轮次改用这条助手消息上的 tool_call_history。
-                        agentRunDao.deleteRun(session.id, runId)
-                        agentToolMessageDao.deleteBySession(session.id)
+                        agentRunDao.deleteRunForGeneration(session.id, runId, agentRunGeneration)
+                        agentToolMessageDao.deleteBySessionGeneration(session.id, runId, agentRunGeneration)
                     }
+                }
+                val exitReason = resolveAgentRunExitReason(ctx)
+                val root = agentHistoryDao.root(runId)
+                if (root != null) {
+                    callbacksRunBudgetLedger()?.flush()
+                    val finished = RoomAgentRunHistoryWriter(db).finishRoot(
+                        rootRunId = runId,
+                        sessionId = session.id,
+                        generation = agentRunGeneration,
+                        exitReason = exitReason,
+                        now = System.currentTimeMillis()
+                    )
+                    if (finished == 1) expireEvidenceWhenRootIdle(runId)
                 }
             }
         }
@@ -1791,14 +1917,16 @@ internal class LocalPipelineCallbacks(
         lastToolName: String?
     ) {
         val runId = agentRunId ?: return
+        if (!isCurrentAgentRunGeneration()) return
         // 检查点只保存进度摘要：整轮工具正文已由 persistAgentToolMessage 逐条落库，
         // 单行 JSON 保持在极小体积，避免历史很长时读不出 local_agent_runs。
         val summary = encodeAgentCheckpointSummary(toolCallHistory)
         val completedTools = completedAgentToolCallCount(toolCallHistory)
         kotlinx.coroutines.runBlocking {
-            agentRunDao.updateCheckpoint(
+            agentRunDao.updateCheckpointForGeneration(
                 sessionId = session.id,
                 runId = runId,
+                generation = agentRunGeneration,
                 stage = stage,
                 checkpointHistory = summary,
                 completedToolCalls = completedTools,
@@ -1822,20 +1950,57 @@ internal class LocalPipelineCallbacks(
         val runId = agentRunId ?: return
         val role = (message["role"] as? String).orEmpty()
         if (role != "assistant" && role != "tool") return
+        if (!isCurrentAgentRunGeneration()) return
         val payload = encodeAgentToolMessageRow(message)
         // 用量与消息同一行写入：每完成一轮工具调用，Token 用量与实际模型就已落库。
         val usageJson = usage?.takeIf { role == "assistant" }?.let(::encodeModelCallUsage)
+        val evidenceId = if (role == "tool") storeAgentToolEvidence(message) else null
+        val toolCallId = (message["tool_call_id"] as? String)?.takeIf(String::isNotBlank)
+        val toolName = (message["name"] as? String).orEmpty()
+        val eventType = if (role == "tool") AgentEventTypes.TOOL_RESULT else AgentEventTypes.TOOL_CALL
+        val eventSummary = if (role == "tool") {
+            buildString {
+                append("工具结果：")
+                append(toolName.ifBlank { "unknown" })
+                if (evidenceId != null) append("；证据编号：").append(evidenceId)
+                else append("；未保留大正文")
+            }
+        } else {
+            val names = (message["tool_calls"] as? List<*>).orEmpty()
+                .mapNotNull { (it as? Map<*, *>)?.let { call -> toolCallName(call) } }
+                .distinct()
+                .joinToString("、")
+            "调用工具：${names.ifBlank { "unknown" }}"
+        }
         kotlinx.coroutines.runBlocking {
-            agentToolMessageDao.insert(
-                com.nekobot.app.data.local.db.LocalAgentToolMessageEntity(
-                    sessionId = session.id,
-                    runId = runId,
-                    role = role,
-                    payload = payload,
-                    usageJson = usageJson,
-                    createdAt = com.nekobot.app.data.local.LocalRepository.nowIsoStatic()
+            db.withTransaction {
+                // 已被新一轮或新代次取代的回调不能写入轨迹。
+                if (agentRunDao.getBySession(session.id)?.runId != runId) return@withTransaction
+                val root = agentHistoryDao.root(runId)
+                if (root != null && root.generation != agentRunGeneration) return@withTransaction
+                agentToolMessageDao.insert(
+                    com.nekobot.app.data.local.db.LocalAgentToolMessageEntity(
+                        sessionId = session.id,
+                        runId = runId,
+                        role = role,
+                        payload = payload,
+                        usageJson = usageJson,
+                        createdAt = com.nekobot.app.data.local.LocalRepository.nowIsoStatic(),
+                        recoveryGeneration = agentRunGeneration,
+                        storageFormat = AgentHarnessStorageFormat.CURRENT
+                    )
                 )
-            )
+                agentEventLog.append(
+                    rootRunId = runId,
+                    sessionId = session.id,
+                    taskId = runId,
+                    generation = agentRunGeneration,
+                    type = eventType,
+                    operationId = toolCallId,
+                    summary = eventSummary,
+                    evidenceRefs = listOfNotNull(evidenceId)
+                )
+            }
         }
     }
 
@@ -1851,8 +2016,7 @@ internal class LocalPipelineCallbacks(
             .orEmpty()
         val records = fromLoop.ifEmpty {
             val runId = agentRunId ?: return null
-            agentToolMessageDao.listBySession(session.id)
-                .filter { it.runId == runId }
+            agentToolMessageDao.listBySessionGeneration(session.id, runId, agentRunGeneration)
                 .mapNotNull { decodeModelCallUsage(it.usageJson) }
         }
         return encodeMessageModelUsage(aggregateModelUsage(records))
@@ -1863,9 +2027,11 @@ internal class LocalPipelineCallbacks(
         kotlinx.coroutines.runBlocking {
             // 更新与删除必须原子提交；恢复不能看到缺失一半响应的工具块。
             db.withTransaction {
-                // 已被新一轮取代的回调不能删除新运行刚写入的轨迹。
+                // 已被新一轮或新代次取代的回调不能删除新运行刚写入的轨迹。
                 if (agentRunDao.getBySession(session.id)?.runId != runId) return@withTransaction
-                val rows = agentToolMessageDao.listBySession(session.id)
+                val root = agentHistoryDao.root(runId)
+                if (root != null && root.generation != agentRunGeneration) return@withTransaction
+                val rows = agentToolMessageDao.listBySessionGeneration(session.id, runId, agentRunGeneration)
                 val payloads = synchronizeAgentToolMessagePayloads(rows.map { it.payload }, messages)
                 rows.zip(payloads).forEach { (row, payload) ->
                     if (payload == null) {
@@ -1878,12 +2044,22 @@ internal class LocalPipelineCallbacks(
         }
     }
 
+    override fun agentToolEvidenceReference(ctx: PipelineContext, message: Map<String, Any>): String? {
+        val runId = agentRunId ?: return null
+        val operationId = (message["tool_call_id"] as? String)?.takeIf(String::isNotBlank) ?: return null
+        if (!isCurrentAgentRunGeneration()) return null
+        val record = agentHistoryDao.evidenceForOperation(runId, operationId) ?: return null
+        return record.evidenceId.takeIf { record.sessionId == session.id && record.rootRunId == runId }
+    }
+
     override fun markAgentToolRunning(ctx: PipelineContext, toolName: String) {
         val runId = agentRunId ?: return
+        if (!isCurrentAgentRunGeneration()) return
         kotlinx.coroutines.runBlocking {
-            agentRunDao.updateStage(
+            agentRunDao.updateStageForGeneration(
                 sessionId = session.id,
                 runId = runId,
+                generation = agentRunGeneration,
                 stage = AgentRunStage.TOOL,
                 lastToolName = toolName.takeIf(String::isNotBlank),
                 updatedAt = com.nekobot.app.data.local.LocalRepository.nowIsoStatic()
@@ -3129,6 +3305,7 @@ internal class LocalPipelineCallbacks(
         maxToolIterations: Int,
         restoredMessages: List<Map<String, Any>> = emptyList()
     ) {
+        appendAgentEvent(AgentEventTypes.SUBAGENT_STARTED, taskId = taskId, summary = "子代理任务开始")
         // 后台任务可能在父会话生成结束后才完成：用独立槽位保活前台服务，
         // 避免进程在任务运行期间被回收（父会话自己的槽位由 chatWithPipeline 管理，互不干扰）。
         com.nekobot.app.ServiceContainer.appContext?.let { context ->
@@ -3166,6 +3343,12 @@ internal class LocalPipelineCallbacks(
                     toolCalls = task.toolCalls + result.toolCalls,
                     exitReason = result.exitReason
                 )
+                appendAgentEvent(
+                    AgentEventTypes.SUBAGENT_FINISHED,
+                    taskId = taskId,
+                    summary = "子代理任务结束：${result.exitReason.name.lowercase()}"
+                )
+                agentRunId?.let(::expireEvidenceWhenRootIdle)
                 val outcome = resolveAgentLoopOutcome(
                     result.exitReason,
                     cancelledResumable = result.status == SubagentTaskStatus.INTERRUPTED
@@ -3181,6 +3364,8 @@ internal class LocalPipelineCallbacks(
                     error = "已取消",
                     exitReason = AgentLoopExitReason.CANCELLED
                 )
+                appendAgentEvent(AgentEventTypes.SUBAGENT_FINISHED, taskId = taskId, summary = "子代理任务结束：cancelled")
+                agentRunId?.let(::expireEvidenceWhenRootIdle)
             } catch (e: Exception) {
                 SubagentTaskStore.update(
                     id = taskId,
@@ -3188,6 +3373,8 @@ internal class LocalPipelineCallbacks(
                     error = e.message,
                     exitReason = AgentLoopExitReason.ERROR
                 )
+                appendAgentEvent(AgentEventTypes.SUBAGENT_FINISHED, taskId = taskId, summary = "子代理任务结束：error")
+                agentRunId?.let(::expireEvidenceWhenRootIdle)
             } finally {
                 // 释放并发额度，并把完成情况通知给父级（父任务仍在运行→父任务队列；
                 // 否则→会话级通知，空闲会话会被唤醒）。
@@ -3232,6 +3419,7 @@ internal class LocalPipelineCallbacks(
         maxToolIterations: Int,
         restoredMessages: List<Map<String, Any>> = emptyList()
     ): Map<String, Any> {
+        appendAgentEvent(AgentEventTypes.SUBAGENT_STARTED, taskId = taskId, summary = "子代理任务开始")
         return try {
             val result = SubagentRunner.runForeground(
                 delegate = buildSubagentDelegate(
@@ -3260,6 +3448,12 @@ internal class LocalPipelineCallbacks(
                 toolCalls = task.toolCalls + result.toolCalls,
                 exitReason = result.exitReason
             )
+            appendAgentEvent(
+                AgentEventTypes.SUBAGENT_FINISHED,
+                taskId = taskId,
+                summary = "子代理任务结束：${result.exitReason.name.lowercase()}"
+            )
+            agentRunId?.let(::expireEvidenceWhenRootIdle)
             emitSubagentStatusCard(SubagentTaskStore.get(taskId) ?: task)
             val outcome = resolveAgentLoopOutcome(
                 result.exitReason,
@@ -3547,7 +3741,8 @@ internal class LocalPipelineCallbacks(
                 budgetLedger = runBudgetLedger,
                 budgetReservation = { messages ->
                     agentBudgetReservation(messages, estimateToolDefinitionsTokens(toolDefinitions))
-                }
+                },
+                contextInputOverheadTokens = estimateToolDefinitionsTokens(toolDefinitions)
             )
         val agentToolBeforeHook: suspend (Map<String, Any>, Int) -> String? = { toolCall, iteration ->
             executor.triggerEvent(
@@ -3586,6 +3781,7 @@ internal class LocalPipelineCallbacks(
             budgetReservation = { messages ->
                 agentBudgetReservation(messages, estimateToolDefinitionsTokens(toolDefinitions))
             },
+            contextInputOverheadTokens = estimateToolDefinitionsTokens(toolDefinitions),
             agentToolBeforeCall = agentToolBeforeHook,
             agentToolAfterCall = agentToolAfterHook
         )

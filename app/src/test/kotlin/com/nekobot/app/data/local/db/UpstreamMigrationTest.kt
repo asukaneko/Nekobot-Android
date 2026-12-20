@@ -19,7 +19,7 @@ import java.sql.DriverManager
 class UpstreamMigrationTest(private val version: Int) {
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "v{0} to latest")
-        fun versions() = (31..63).map { arrayOf(it) }
+        fun versions() = ((31..63) + 68).map { arrayOf(it) }
     }
 
     @Test fun upgradePreservesDataAndMatchesCurrentSchemaAfterReopen() {
@@ -71,11 +71,60 @@ class UpstreamMigrationTest(private val version: Int) {
                     assertEquals("Manually edited summary", scalar(connection, "SELECT summary FROM local_experience_archives WHERE id='archive'"))
                     assertEquals("1", scalar(connection, "SELECT summary_edited FROM local_experience_archives WHERE id='archive'"))
                 }
-                if (version >= 49) assertEquals("Original task result",
-                    scalar(connection, "SELECT result_text FROM local_subagent_tasks WHERE task_id='task'"))
+                if (version >= 49) {
+                    assertEquals("Original task result",
+                        scalar(connection, "SELECT result_text FROM local_subagent_tasks WHERE task_id='task'"))
+                    // M2：旧任务保留旧存储格式，缺失退出原因，不能升级成"成功"或新格式。
+                    assertEquals("0", scalar(connection, "SELECT storage_format FROM local_subagent_tasks WHERE task_id='task'"))
+                    assertEquals("1", scalar(connection, "SELECT COUNT(*) FROM local_subagent_tasks WHERE task_id='task' AND exit_reason IS NULL"))
+                }
                 // Exercise the newly installed message triggers, not only table existence.
                 connection.createStatement().use { it.executeUpdate("UPDATE local_messages SET content='Updated quote' WHERE id='message'") }
                 assertEquals("Updated quote", scalar(connection, "SELECT content FROM local_messages WHERE id='message'"))
+                // M2 根任务与子表随会话删除级联清理，不依赖临时 local_agent_runs 的删除。
+                connection.createStatement().use { statement ->
+                    statement.executeUpdate(
+                        "INSERT INTO local_sessions (id,name,favorite,pinned,archived,created_at,updated_at," +
+                            "message_count,plot_mode,plot_realtime_sync,auto_state_interval,is_public) VALUES " +
+                            "('agent-session','Agent',0,0,0,'2026-01-02','2026-01-02',0,0,0,0,0)"
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO local_agent_root_runs (root_run_id,session_id,generation,goal_revision,last_sequence," +
+                            "exit_reason,verdict_status,storage_format,created_at,updated_at) VALUES " +
+                            "('root-agent','agent-session',1,0,0,NULL,'not_evaluated',1,1,1)"
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO local_agent_events (root_run_id,sequence,session_id,task_id,generation,type," +
+                            "operation_id,summary,evidence_refs_json,created_at) VALUES " +
+                            "('root-agent',1,'agent-session','root-agent',1,'run_started',NULL,'合成事件','[]',1)"
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO local_agent_evidence (evidence_id,profile_id,root_run_id,session_id,task_id," +
+                            "operation_id,source_version,mime_type,size_bytes,expires_at,available,storage_key," +
+                            "summary,created_at,updated_at) VALUES ('evidence-agent','demo.db','root-agent'," +
+                            "'agent-session','root-agent','call-1','1','text/plain',1,NULL,1,'root-agent/evidence.bin'," +
+                            "'合成摘要',1,1)"
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO local_agent_budget_records (root_run_id,request_id,model_name,estimated_tokens," +
+                            "estimated_cost_usd,actual_tokens,actual_cost_usd,actual_model,dispatched,settled,cancelled," +
+                            "actual_known,applied_tokens,applied_cost_usd,elapsed_ms,pricing_status,created_at,updated_at) " +
+                            "VALUES ('root-agent','budget-1','合成模型',1,0,1,0,'合成模型',1,1,0,1,1,0,1,'complete',1,1)"
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO local_agent_operation_receipts (operation_id,root_run_id,session_id,task_id," +
+                            "generation,target,risk_level,state,result_ref,created_at,updated_at) VALUES " +
+                            "('operation-1','root-agent','agent-session','root-agent',1,'合成目标','low','unknown',NULL,1,1)"
+                    )
+                    statement.executeUpdate("DELETE FROM local_sessions WHERE id='agent-session'")
+                }
+                for (table in listOf(
+                    "local_agent_root_runs", "local_agent_events", "local_agent_evidence",
+                    "local_agent_budget_records", "local_agent_operation_receipts"
+                )) {
+                    assertEquals("会话删除后 $table 必须级联清理", "0",
+                        scalar(connection, "SELECT COUNT(*) FROM $table"))
+                }
                 assertEquals("ok", scalar(connection, "PRAGMA integrity_check"))
                 connection.createStatement().use { it.executeQuery("PRAGMA foreign_key_check").use { rows -> assertFalse(rows.next()) } }
             }

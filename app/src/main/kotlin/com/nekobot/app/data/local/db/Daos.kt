@@ -687,6 +687,74 @@ interface AgentRunDao {
 
     @Query("DELETE FROM local_agent_runs WHERE session_id = :sessionId AND run_id = :runId")
     suspend fun deleteRun(sessionId: String, runId: String)
+
+    // ---- 恢复代次约束：旧代次迟到回调不能更新或删除新代次记录 ----
+
+    @Query(
+        "UPDATE local_agent_runs SET stage = :stage, last_tool_name = :lastToolName, " +
+            "updated_at = :updatedAt WHERE session_id = :sessionId AND run_id = :runId " +
+            "AND recovery_generation = :generation"
+    )
+    suspend fun updateStageForGeneration(
+        sessionId: String,
+        runId: String,
+        generation: Int,
+        stage: String,
+        lastToolName: String?,
+        updatedAt: String
+    )
+
+    @Query(
+        "UPDATE local_agent_runs SET status = 'running', stage = :stage, " +
+            "checkpoint_history = :checkpointHistory, completed_tool_calls = :completedToolCalls, " +
+            "last_tool_name = :lastToolName, last_error = NULL, updated_at = :updatedAt " +
+            "WHERE session_id = :sessionId AND run_id = :runId AND recovery_generation = :generation"
+    )
+    suspend fun updateCheckpointForGeneration(
+        sessionId: String,
+        runId: String,
+        generation: Int,
+        stage: String,
+        checkpointHistory: String?,
+        completedToolCalls: Int,
+        lastToolName: String?,
+        updatedAt: String
+    )
+
+    @Query(
+        "UPDATE local_agent_runs SET status = :status, stage = :stage, " +
+            "checkpoint_history = COALESCE(:checkpointHistory, checkpoint_history), " +
+            "completed_tool_calls = CASE WHEN :completedToolCalls >= 0 THEN :completedToolCalls ELSE completed_tool_calls END, " +
+            "last_error = :lastError, assistant_message_id = :assistantMessageId, updated_at = :updatedAt " +
+            "WHERE session_id = :sessionId AND run_id = :runId AND recovery_generation = :generation"
+    )
+    suspend fun markStatusForGeneration(
+        sessionId: String,
+        runId: String,
+        generation: Int,
+        status: String,
+        stage: String,
+        checkpointHistory: String?,
+        completedToolCalls: Int,
+        lastError: String?,
+        assistantMessageId: String?,
+        updatedAt: String
+    )
+
+    @Query(
+        "UPDATE local_agent_runs SET assistant_message_id = :messageId, updated_at = :updatedAt " +
+            "WHERE session_id = :sessionId AND run_id = :runId AND recovery_generation = :generation"
+    )
+    suspend fun updateAssistantMessageIdForGeneration(
+        sessionId: String,
+        runId: String,
+        generation: Int,
+        messageId: String,
+        updatedAt: String
+    )
+
+    @Query("DELETE FROM local_agent_runs WHERE session_id = :sessionId AND run_id = :runId AND recovery_generation = :generation")
+    suspend fun deleteRunForGeneration(sessionId: String, runId: String, generation: Int)
 }
 
 /**
@@ -707,9 +775,23 @@ interface AgentToolMessageDao {
     @Query("DELETE FROM local_agent_tool_messages WHERE session_id = :sessionId AND id = :id")
     suspend fun deleteById(sessionId: String, id: Long)
 
-    /** 按写入顺序返回整轮工具消息，用于中断恢复。 */
-    @Query("SELECT * FROM local_agent_tool_messages WHERE session_id = :sessionId ORDER BY id ASC")
-    suspend fun listBySession(sessionId: String): List<LocalAgentToolMessageEntity>
+    /** 按写入顺序返回整轮工具消息，用于中断恢复；同一 run 的所有恢复代次都保留。 */
+    @Query("SELECT * FROM local_agent_tool_messages WHERE session_id = :sessionId AND run_id = :runId ORDER BY id ASC")
+    suspend fun listByRun(sessionId: String, runId: String): List<LocalAgentToolMessageEntity>
+
+    /** 当前恢复代次的有效轨迹，旧代次回调不能读写或删除新代次数据。 */
+    @Query("SELECT * FROM local_agent_tool_messages WHERE session_id = :sessionId AND run_id = :runId AND recovery_generation = :generation ORDER BY id ASC")
+    suspend fun listBySessionGeneration(
+        sessionId: String,
+        runId: String,
+        generation: Int
+    ): List<LocalAgentToolMessageEntity>
+
+    @Query("SELECT COUNT(*) FROM local_agent_tool_messages WHERE session_id = :sessionId AND run_id = :runId AND recovery_generation = :generation")
+    suspend fun countBySessionGeneration(sessionId: String, runId: String, generation: Int): Int
+
+    @Query("SELECT COUNT(*) FROM local_agent_tool_messages WHERE session_id = :sessionId AND run_id = :runId")
+    suspend fun countByRun(sessionId: String, runId: String): Int
 
     @Query("SELECT COUNT(*) FROM local_agent_tool_messages WHERE session_id = :sessionId")
     suspend fun countBySession(sessionId: String): Int
@@ -717,9 +799,18 @@ interface AgentToolMessageDao {
     @Query("DELETE FROM local_agent_tool_messages WHERE session_id = :sessionId")
     suspend fun deleteBySession(sessionId: String)
 
+    @Query("DELETE FROM local_agent_tool_messages WHERE session_id = :sessionId AND run_id = :runId")
+    suspend fun deleteByRun(sessionId: String, runId: String)
+
+    @Query("DELETE FROM local_agent_tool_messages WHERE session_id = :sessionId AND run_id = :runId AND recovery_generation = :generation")
+    suspend fun deleteBySessionGeneration(sessionId: String, runId: String, generation: Int)
+
     /** 丢弃末尾未完成的工具块（中断发生在一批工具执行中间时）。 */
     @Query("DELETE FROM local_agent_tool_messages WHERE session_id = :sessionId AND id >= :fromId")
     suspend fun deleteFromId(sessionId: String, fromId: Long)
+
+    @Query("DELETE FROM local_agent_tool_messages WHERE session_id = :sessionId AND run_id = :runId AND id >= :fromId")
+    suspend fun deleteFromIdForRun(sessionId: String, runId: String, fromId: Long)
 }
 
 @Dao

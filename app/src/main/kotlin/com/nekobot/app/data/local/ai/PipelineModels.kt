@@ -310,6 +310,12 @@ open class PipelineCallbacks {
     open fun synchronizeAgentToolContext(ctx: PipelineContext, messages: List<Map<String, Any>>) {}
 
     /**
+     * 按工具调用编号查询已保存的证据引用，供上下文裁剪后按编号取证。
+     * 只读索引，不会重跑原工具（尤其是写操作）。
+     */
+    open fun agentToolEvidenceReference(ctx: PipelineContext, message: Map<String, Any>): String? = null
+
+    /**
      * 取出（并清空）当前待注入的用户消息，在工具循环每轮模型调用前调用。
      *
      * 用于 Agent 会话“排队消息立即发送”：返回的消息文本会以 user 角色

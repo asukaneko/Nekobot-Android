@@ -6,6 +6,30 @@ package com.nekobot.app.data.local.ai
  * 输入按消息估算，输出按当前模型允许的最大输出预留；调用完成后用实际模型和
  * 实际用量结算，多退少补。`maxOutputTokens` 为 0 表示调用方不预留输出（旧测试兼容）。
  */
+/** 预算流水的持久化形态；状态由 settled/cancelled/actualKnown 共同表达。 */
+internal data class AgentBudgetPersistedRecord(
+    val requestId: String,
+    val modelName: String?,
+    val estimatedTokens: Long,
+    val estimatedCostUsd: Double?,
+    val actualTokens: Long?,
+    val actualCostUsd: Double?,
+    val actualModel: String?,
+    val dispatched: Boolean,
+    val settled: Boolean,
+    val cancelled: Boolean,
+    val actualKnown: Boolean,
+    val appliedTokens: Long,
+    val appliedCostUsd: Double,
+    val elapsedMs: Long,
+    val pricingIncomplete: Boolean
+)
+
+/** 根任务预算流水写入器；M2 起由 Room 适配器实现，离线测试可注入内存实现。 */
+internal interface AgentBudgetJournal {
+    fun upsert(rootRunId: String, record: AgentBudgetPersistedRecord)
+}
+
 data class AgentBudgetReservationRequest(
     val estimatedInputTokens: Long,
     val maxOutputTokens: Long = 0L,
@@ -78,6 +102,119 @@ class AgentRunBudgetLedger(
     private var fallbackCostEstimator: (Long, Long) -> Double = budget.costEstimator
     private var modelCostEstimator: ((String?, Long, Long) -> Double?)? = budget.modelCostEstimator
     private val requests = LinkedHashMap<String, AgentBudgetReservation>()
+    private var rootRunId: String? = null
+    private var journal: AgentBudgetJournal? = null
+
+    /** 由调度层在开始/恢复根任务时绑定持久化流水。 */
+    internal fun bindPersistence(rootRunId: String, journal: AgentBudgetJournal) {
+        synchronized(lock) {
+            this.rootRunId = rootRunId
+            this.journal = journal
+        }
+    }
+
+    /** 把关键边界的最新耗时写入流水；任务暂停、收尾时调用。 */
+    internal fun flush() {
+        synchronized(lock) {
+            syncElapsedLocked()
+            requests.values.lastOrNull()?.let(::persistLocked)
+        }
+    }
+
+    private fun persistLocked(reservation: AgentBudgetReservation) {
+        val root = rootRunId ?: return
+        val target = journal ?: return
+        target.upsert(
+            root,
+            AgentBudgetPersistedRecord(
+                requestId = reservation.requestId,
+                modelName = reservation.modelName,
+                estimatedTokens = reservation.estimatedTokens,
+                estimatedCostUsd = reservation.estimatedCostUsd,
+                actualTokens = reservation.actualTokens,
+                actualCostUsd = reservation.actualCostUsd,
+                actualModel = reservation.actualModel,
+                dispatched = reservation.dispatched,
+                settled = reservation.settled,
+                cancelled = reservation.cancelled,
+                actualKnown = reservation.actualKnown,
+                appliedTokens = reservation.appliedTokens,
+                appliedCostUsd = reservation.appliedCostUsd,
+                elapsedMs = elapsedAccumulatedMs,
+                pricingIncomplete = costEstimateIncomplete
+            )
+        )
+    }
+
+    /**
+     * 重启恢复：已结算记录按实际/估算占用计入，已发送但未知的请求保留估算，
+     * 未发送的预留释放。迟到真实记录仍可按同一请求编号替换。
+     */
+    internal fun restore(records: List<AgentBudgetPersistedRecord>) {
+        synchronized(lock) {
+            usedTokens = 0L
+            usedCostUsd = 0.0
+            reservedTokens = 0L
+            reservedCostUsd = 0.0
+            costEstimateIncomplete = false
+            requests.clear()
+            nextRequestNumber = 1L
+            elapsedAccumulatedMs = 0L
+            activeWorkers = 0
+            activeSinceMs = null
+            records.forEach { stored ->
+                val restoredRequest = AgentBudgetReservation(
+                    requestId = stored.requestId,
+                    estimatedTokens = stored.estimatedTokens,
+                    estimatedCostUsd = stored.estimatedCostUsd,
+                    modelName = stored.modelName,
+                    dispatched = stored.dispatched,
+                    settled = stored.settled,
+                    cancelled = stored.cancelled,
+                    actualKnown = stored.actualKnown,
+                    appliedTokens = stored.appliedTokens,
+                    appliedCostUsd = stored.appliedCostUsd,
+                    actualTokens = stored.actualTokens,
+                    actualCostUsd = stored.actualCostUsd,
+                    actualModel = stored.actualModel
+                )
+                when {
+                    stored.cancelled -> Unit
+                    stored.settled -> {
+                        usedTokens += stored.appliedTokens
+                        usedCostUsd += stored.appliedCostUsd
+                    }
+                    stored.dispatched -> {
+                        // 进程退出时已发送但没有真实用量的请求，保留估算占用，不能释放。
+                        usedTokens += stored.estimatedTokens
+                        usedCostUsd += stored.estimatedCostUsd ?: 0.0
+                        requests[stored.requestId] = restoredRequest.copy(
+                            settled = true,
+                            actualKnown = false,
+                            appliedTokens = stored.estimatedTokens,
+                            appliedCostUsd = stored.estimatedCostUsd ?: 0.0
+                        )
+                    }
+                    else -> {
+                        // 预留后未发送：释放。
+                        requests[stored.requestId] = restoredRequest.copy(cancelled = true, settled = true)
+                    }
+                }
+                if (stored.settled && !stored.cancelled) {
+                    requests[stored.requestId] = restoredRequest.copy(
+                        settled = true,
+                        actualKnown = stored.actualKnown,
+                        appliedTokens = stored.appliedTokens,
+                        appliedCostUsd = stored.appliedCostUsd
+                    )
+                }
+                if (stored.pricingIncomplete) costEstimateIncomplete = true
+                elapsedAccumulatedMs = maxOf(elapsedAccumulatedMs, stored.elapsedMs)
+                val number = stored.requestId.substringAfterLast('-').toLongOrNull()
+                if (number != null && number >= nextRequestNumber) nextRequestNumber = number + 1
+            }
+        }
+    }
 
     /** 由调度层在运行开始前接入实际模型计价；null 结果表示缺少价格。 */
     fun configureCostEstimators(
@@ -190,6 +327,7 @@ class AgentRunBudgetLedger(
             requests[id] = reservation
             reservedTokens += estimatedTokens
             reservedCostUsd += estimatedCost ?: 0.0
+            persistLocked(reservation)
             return AgentBudgetDecision.Allowed(reservation)
         }
     }
@@ -213,7 +351,9 @@ class AgentRunBudgetLedger(
     fun markDispatched(requestId: String): Boolean = synchronized(lock) {
         val current = requests[requestId] ?: return false
         if (current.settled || current.cancelled) return false
-        requests[requestId] = current.copy(dispatched = true)
+        val next = current.copy(dispatched = true)
+        requests[requestId] = next
+        persistLocked(next)
         true
     }
 
@@ -246,7 +386,7 @@ class AgentRunBudgetLedger(
                 } else if (budget.maxCostUsd > 0.0) {
                     costEstimateIncomplete = true
                 }
-                requests[requestId] = current.copy(
+                val next = current.copy(
                     actualKnown = true,
                     appliedTokens = actualTokens,
                     appliedCostUsd = actualCost ?: appliedCost,
@@ -254,6 +394,8 @@ class AgentRunBudgetLedger(
                     actualCostUsd = actualCost,
                     actualModel = resolvedModel
                 )
+                requests[requestId] = next
+                persistLocked(next)
                 return true
             }
             reservedTokens = (reservedTokens - current.estimatedTokens).coerceAtLeast(0L)
@@ -264,7 +406,7 @@ class AgentRunBudgetLedger(
             } else if (budget.maxCostUsd > 0.0) {
                 costEstimateIncomplete = true
             }
-            requests[requestId] = current.copy(
+            val next = current.copy(
                 dispatched = true,
                 settled = true,
                 actualKnown = true,
@@ -274,6 +416,8 @@ class AgentRunBudgetLedger(
                 actualCostUsd = actualCost,
                 actualModel = resolvedModel
             )
+            requests[requestId] = next
+            persistLocked(next)
             return true
         }
     }
@@ -298,12 +442,14 @@ class AgentRunBudgetLedger(
             if (budget.maxCostUsd > 0.0 && current.estimatedCostUsd == null) {
                 costEstimateIncomplete = true
             }
-            requests[requestId] = current.copy(
+            val next = current.copy(
                 settled = true,
                 actualKnown = false,
                 appliedTokens = current.estimatedTokens,
                 appliedCostUsd = current.estimatedCostUsd ?: 0.0
             )
+            requests[requestId] = next
+            persistLocked(next)
             return true
         }
     }
@@ -315,12 +461,14 @@ class AgentRunBudgetLedger(
             if (current.settled || current.cancelled || current.dispatched) return false
             reservedTokens = (reservedTokens - current.estimatedTokens).coerceAtLeast(0L)
             reservedCostUsd = (reservedCostUsd - (current.estimatedCostUsd ?: 0.0)).coerceAtLeast(0.0)
-            requests[requestId] = current.copy(
+            val next = current.copy(
                 cancelled = true,
                 settled = true,
                 appliedTokens = 0L,
                 appliedCostUsd = 0.0
             )
+            requests[requestId] = next
+            persistLocked(next)
             return true
         }
     }
@@ -403,20 +551,42 @@ internal object AgentRunBudgetRegistry {
     }
 
     @Synchronized
-    fun start(runId: String, budget: AgentRunBudget): AgentRunBudgetLedger {
+    fun start(
+        runId: String,
+        budget: AgentRunBudget,
+        journal: AgentBudgetJournal? = null
+    ): AgentRunBudgetLedger {
         val ledger = AgentRunBudgetLedger(budget)
-        if (runId.isNotBlank()) ledgers[runId] = ledger
+        if (runId.isNotBlank()) {
+            if (journal != null) ledger.bindPersistence(runId, journal)
+            ledgers[runId] = ledger
+        }
         return ledger
     }
 
     @Synchronized
-    fun resume(runId: String, budget: AgentRunBudget): AgentRunBudgetLedger {
-        ledgers[runId]?.let { return it }
-        val ledger = AgentRunBudgetLedger(
-            budget = budget,
-            budgetUnknown = !budget.isUnlimited
-        )
-        if (runId.isNotBlank()) ledgers[runId] = ledger
+    fun resume(
+        runId: String,
+        budget: AgentRunBudget,
+        restored: List<AgentBudgetPersistedRecord>? = null,
+        journal: AgentBudgetJournal? = null
+    ): AgentRunBudgetLedger {
+        ledgers[runId]?.let {
+            if (journal != null && runId.isNotBlank()) it.bindPersistence(runId, journal)
+            return it
+        }
+        val ledger = if (!restored.isNullOrEmpty()) {
+            AgentRunBudgetLedger(budget).also { it.restore(restored) }
+        } else {
+            AgentRunBudgetLedger(
+                budget = budget,
+                budgetUnknown = !budget.isUnlimited
+            )
+        }
+        if (runId.isNotBlank()) {
+            if (journal != null) ledger.bindPersistence(runId, journal)
+            ledgers[runId] = ledger
+        }
         return ledger
     }
 

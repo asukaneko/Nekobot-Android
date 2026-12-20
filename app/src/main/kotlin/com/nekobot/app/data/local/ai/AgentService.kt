@@ -471,7 +471,9 @@ data class ToolLoopSession(
         )
     },
     /** 预算计时使用的时钟；离线场景注入虚拟时钟，生产默认读取系统时间。 */
-    val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** 工具结果被上下文裁剪时，按工具调用编号查回已保存的证据引用。 */
+    val evidenceReference: ((Map<String, Any>) -> String?)? = null
 )
 
 /** 准备好的聊天上下文 */
@@ -672,7 +674,8 @@ internal fun manageInLoopContextBudget(
     budgetTokens: Int,
     outputReserveRatio: Double = 0.2,
     preserveConversation: Boolean = false,
-    inputOverheadTokens: Int = 0
+    inputOverheadTokens: Int = 0,
+    evidenceRef: ((Map<String, Any>) -> String?)? = null
 ): String? {
     if (budgetTokens <= 0) return null
     val usable = ((budgetTokens * (1.0 - outputReserveRatio.coerceIn(0.0, 0.6))).toInt() -
@@ -691,8 +694,14 @@ internal fun manageInLoopContextBudget(
         if (!(message["role"] as? String).equals("tool", ignoreCase = true)) continue
         val content = message["content"] ?: continue
         if (content is String && content.length <= IN_LOOP_TOOL_RESULT_MIN_KEEP) continue
-        message["content"] = "[历史工具结果已因上下文预算裁剪，原始估算 ${estimateLocalContentTokens(content)} token。" +
-            "如果仍然需要这些信息，请重新调用对应工具获取。]"
+        val reference = evidenceRef?.invoke(message)?.takeIf(String::isNotBlank)
+        message["content"] = if (reference != null) {
+            "[历史工具结果已因上下文预算裁剪，原始估算 ${estimateLocalContentTokens(content)} token；" +
+                "证据编号：$reference。可按编号按范围取证，不要为找回历史输出而重跑写操作。]"
+        } else {
+            "[历史工具结果已因上下文预算裁剪，原始估算 ${estimateLocalContentTokens(content)} token。" +
+                "证据正文已移出上下文，未保留可引用证据。]"
+        }
         elided++
     }
 
@@ -709,8 +718,13 @@ internal fun manageInLoopContextBudget(
                 is List<*> -> content.mapNotNull { (it as? Map<*, *>)?.get("text") as? String }.joinToString("\n")
                 else -> ""
             }
+            val reference = evidenceRef?.invoke(message)?.takeIf(String::isNotBlank)
             message["content"] = text.take(IN_LOOP_TOOL_RESULT_MIN_KEEP) +
-                "\n[工具结果超出上下文预算，图片和剩余正文已移出；需要细节时请重新调用该工具。]"
+                if (reference != null) {
+                    "\n[工具结果超出上下文预算，图片和剩余正文已移出；证据编号：$reference，可按编号按范围取证，不要重跑写操作。]"
+                } else {
+                    "\n[工具结果超出上下文预算，图片和剩余正文已移出；未保留可引用证据。]"
+                }
             elided++
         }
     }
@@ -1235,7 +1249,9 @@ suspend fun runToolCallLoop(
         )
     },
     /** 时钟注入：单测用固定时钟验证超时判定。 */
-    nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** 裁剪旧工具结果时返回证据编号；只读引用，不重跑写操作。 */
+    evidenceReference: ((Map<String, Any>) -> String?)? = null
 ): ToolLoopResult {
     val ledger = budgetLedger ?: AgentRunBudgetLedger(budget, nowMs = nowMs)
     val toolMessages = initialMessages.map { it.toMutableMap() }.toMutableList()
@@ -1378,7 +1394,8 @@ suspend fun runToolCallLoop(
             budgetTokens = contextBudgetTokens(),
             outputReserveRatio = contextOutputReserveRatio,
             preserveConversation = preserveConversation,
-            inputOverheadTokens = inputOverheadTokens
+            inputOverheadTokens = inputOverheadTokens,
+            evidenceRef = evidenceReference
         )
         if (contextTrimNotice != null) {
             hooks?.onContextTrimmed?.invoke(toolMessages.map { it.toMap() })
@@ -1751,7 +1768,8 @@ suspend fun runToolLoopSession(session: ToolLoopSession): ToolExecutionResult {
         budget = session.budget,
         budgetLedger = session.budgetLedger,
         budgetReservation = session.budgetReservation,
-        nowMs = session.nowMs
+        nowMs = session.nowMs,
+        evidenceReference = session.evidenceReference
     )
     return ToolExecutionResult(loopResult = loopResult, preparedMessages = preparedMessages)
 }

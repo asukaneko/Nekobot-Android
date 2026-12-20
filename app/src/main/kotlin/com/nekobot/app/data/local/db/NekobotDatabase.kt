@@ -21,6 +21,11 @@ import com.nekobot.app.data.local.LocalLogger
         LocalMessageImageEntity::class,
         LocalAgentRunEntity::class,
         LocalAgentToolMessageEntity::class,
+        LocalAgentRootRunEntity::class,
+        LocalAgentEventEntity::class,
+        LocalAgentEvidenceEntity::class,
+        LocalAgentBudgetRecordEntity::class,
+        LocalAgentOperationReceiptEntity::class,
         LocalSubagentTaskEntity::class,
         LocalSubagentMessageEntity::class,
         LocalSubagentToolCallEntity::class,
@@ -72,7 +77,7 @@ import com.nekobot.app.data.local.LocalLogger
         PortableImportCommitEntity::class,
         LocalWorkspaceSetEntity::class
     ],
-    version = 68,
+    version = 69,
     exportSchema = true
 )
 abstract class NekobotDatabase : RoomDatabase() {
@@ -86,6 +91,7 @@ abstract class NekobotDatabase : RoomDatabase() {
     abstract fun messageVariantDao(): MessageVariantDao
     abstract fun messageImageDao(): MessageImageDao
     abstract fun agentRunDao(): AgentRunDao
+    abstract fun agentRunHistoryDao(): AgentRunHistoryDao
     abstract fun agentToolMessageDao(): AgentToolMessageDao
     abstract fun localSubagentTaskDao(): LocalSubagentTaskDao
     abstract fun characterDao(): CharacterDao
@@ -1382,6 +1388,85 @@ abstract class NekobotDatabase : RoomDatabase() {
         }
 
         /**
+         * 69：Agent Harness M2，根任务、事件、证据索引、预算流水与操作回执。
+         *
+         * 旧任务保持 storage_format=0 并使用原有恢复路径；新任务写入 1。
+         * 工具轨迹增加恢复代次，旧代次回调不能更新或删除新代次的数据。
+         */
+        val MIGRATION_68_69 = object : Migration(68, 69) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_agent_runs ADD COLUMN recovery_generation INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE local_agent_runs ADD COLUMN storage_format INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_agent_tool_messages ADD COLUMN recovery_generation INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE local_agent_tool_messages ADD COLUMN storage_format INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_subagent_tasks ADD COLUMN exit_reason TEXT")
+                db.execSQL("ALTER TABLE local_subagent_tasks ADD COLUMN storage_format INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `local_agent_root_runs` (" +
+                        "`root_run_id` TEXT NOT NULL, `session_id` TEXT NOT NULL, `generation` INTEGER NOT NULL, " +
+                        "`goal_revision` INTEGER NOT NULL, `last_sequence` INTEGER NOT NULL, `exit_reason` TEXT, " +
+                        "`verdict_status` TEXT NOT NULL, `storage_format` INTEGER NOT NULL DEFAULT 1, " +
+                        "`created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`root_run_id`), " +
+                        "FOREIGN KEY(`session_id`) REFERENCES `local_sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_root_runs_session_id` ON `local_agent_root_runs` (`session_id`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `local_agent_events` (" +
+                        "`root_run_id` TEXT NOT NULL, `sequence` INTEGER NOT NULL, `session_id` TEXT NOT NULL, " +
+                        "`task_id` TEXT, `generation` INTEGER NOT NULL, `type` TEXT NOT NULL, `operation_id` TEXT, " +
+                        "`summary` TEXT NOT NULL, `evidence_refs_json` TEXT NOT NULL, `created_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`root_run_id`, `sequence`), " +
+                        "FOREIGN KEY(`root_run_id`) REFERENCES `local_agent_root_runs`(`root_run_id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_events_session_id` ON `local_agent_events` (`session_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_events_root_run_id_task_id_created_at` ON `local_agent_events` (`root_run_id`, `task_id`, `created_at`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `local_agent_evidence` (" +
+                        "`evidence_id` TEXT NOT NULL, `profile_id` TEXT NOT NULL, `root_run_id` TEXT NOT NULL, " +
+                        "`session_id` TEXT NOT NULL, `task_id` TEXT NOT NULL, `operation_id` TEXT, " +
+                        "`source_version` TEXT NOT NULL, `mime_type` TEXT NOT NULL, `size_bytes` INTEGER NOT NULL, " +
+                        "`expires_at` INTEGER, `available` INTEGER NOT NULL, `storage_key` TEXT NOT NULL, " +
+                        "`summary` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`evidence_id`), " +
+                        "FOREIGN KEY(`root_run_id`) REFERENCES `local_agent_root_runs`(`root_run_id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_evidence_session_id` ON `local_agent_evidence` (`session_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_evidence_root_run_id_task_id` ON `local_agent_evidence` (`root_run_id`, `task_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_evidence_root_run_id_operation_id` ON `local_agent_evidence` (`root_run_id`, `operation_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_evidence_expires_at` ON `local_agent_evidence` (`expires_at`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `local_agent_budget_records` (" +
+                        "`root_run_id` TEXT NOT NULL, `request_id` TEXT NOT NULL, `model_name` TEXT, " +
+                        "`estimated_tokens` INTEGER NOT NULL, `estimated_cost_usd` REAL, `actual_tokens` INTEGER, " +
+                        "`actual_cost_usd` REAL, `actual_model` TEXT, `dispatched` INTEGER NOT NULL, `settled` INTEGER NOT NULL, " +
+                        "`cancelled` INTEGER NOT NULL, `actual_known` INTEGER NOT NULL, `applied_tokens` INTEGER NOT NULL, " +
+                        "`applied_cost_usd` REAL NOT NULL, `elapsed_ms` INTEGER NOT NULL, `pricing_status` TEXT NOT NULL, " +
+                        "`created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`root_run_id`, `request_id`), " +
+                        "FOREIGN KEY(`root_run_id`) REFERENCES `local_agent_root_runs`(`root_run_id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_budget_records_root_run_id` ON `local_agent_budget_records` (`root_run_id`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `local_agent_operation_receipts` (" +
+                        "`operation_id` TEXT NOT NULL, `root_run_id` TEXT NOT NULL, `session_id` TEXT NOT NULL, " +
+                        "`task_id` TEXT, `generation` INTEGER NOT NULL, `target` TEXT NOT NULL, `risk_level` TEXT NOT NULL, " +
+                        "`state` TEXT NOT NULL, `result_ref` TEXT, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`operation_id`), " +
+                        "FOREIGN KEY(`root_run_id`) REFERENCES `local_agent_root_runs`(`root_run_id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_operation_receipts_session_id` ON `local_agent_operation_receipts` (`session_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_operation_receipts_root_run_id_task_id_state` ON `local_agent_operation_receipts` (`root_run_id`, `task_id`, `state`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_operation_receipts_root_run_id_generation` ON `local_agent_operation_receipts` (`root_run_id`, `generation`)")
+            }
+        }
+
+        /**
          * Direct upgrades to memory v2 must not run the historical 60→61 pruning.
          * Keep that released migration for its original destination, but preserve all
          * records here and classify history only after the v2 columns have been added.
@@ -1407,7 +1492,7 @@ abstract class NekobotDatabase : RoomDatabase() {
             MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40, MIGRATION_40_41,
             MIGRATION_41_42, MIGRATION_42_43, MIGRATION_43_44, MIGRATION_44_45,
             MIGRATION_45_46, MIGRATION_46_47, MIGRATION_47_48, MIGRATION_48_49,
-            MIGRATION_49_50, MIGRATION_50_51, MIGRATION_51_52, MIGRATION_52_53, MIGRATION_53_54, MIGRATION_54_55, MIGRATION_55_56, MIGRATION_56_57, MIGRATION_57_58, MIGRATION_58_59, MIGRATION_59_60, MIGRATION_60_61, MIGRATION_61_62, MIGRATION_62_63, MIGRATION_63_64, MIGRATION_64_65, MIGRATION_65_66, MIGRATION_66_67, MIGRATION_67_68, MIGRATION_60_64
+            MIGRATION_49_50, MIGRATION_50_51, MIGRATION_51_52, MIGRATION_52_53, MIGRATION_53_54, MIGRATION_54_55, MIGRATION_55_56, MIGRATION_56_57, MIGRATION_57_58, MIGRATION_58_59, MIGRATION_59_60, MIGRATION_60_61, MIGRATION_61_62, MIGRATION_62_63, MIGRATION_63_64, MIGRATION_64_65, MIGRATION_65_66, MIGRATION_66_67, MIGRATION_67_68, MIGRATION_68_69, MIGRATION_60_64
         )
 
         fun get(context: Context): NekobotDatabase =

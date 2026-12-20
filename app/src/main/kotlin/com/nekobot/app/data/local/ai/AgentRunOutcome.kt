@@ -164,6 +164,12 @@ private fun haltedOutcome(reason: AgentLoopExitReason, resumable: Boolean) = Age
     notifySuccess = false
 )
 
+/** 从持久化字段还原退出原因；无法识别时返回 null（调用方应视为未知，而不是成功）。 */
+internal fun agentLoopExitReasonFromStored(raw: String?): AgentLoopExitReason? =
+    raw?.trim()?.takeIf(String::isNotBlank)?.let { value ->
+        AgentLoopExitReason.entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+    }
+
 /** 降级回退（首次请求 400 后改为无工具单次调用）唯一标记函数。 */
 internal const val AGENT_METADATA_EXIT_REASON = "agent_exit_reason"
 internal const val AGENT_METADATA_DEGRADED = "agent_degraded"

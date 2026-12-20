@@ -307,7 +307,11 @@ data class LocalAgentRunEntity(
     @ColumnInfo(name = "last_error") val lastError: String?,
     @ColumnInfo(name = "assistant_message_id") val assistantMessageId: String?,
     @ColumnInfo(name = "created_at") val createdAt: String,
-    @ColumnInfo(name = "updated_at") val updatedAt: String
+    @ColumnInfo(name = "updated_at") val updatedAt: String,
+    /** 主任务恢复代次；每次恢复递增，旧代次回调不得更新新代次。 */
+    @ColumnInfo(name = "recovery_generation", defaultValue = "1") val recoveryGeneration: Int = 1,
+    /** 存储格式标记：旧任务为 0，M2 创建的新任务为 1。 */
+    @ColumnInfo(name = "storage_format", defaultValue = "0") val storageFormat: Int = 0
 )
 
 /**
@@ -353,7 +357,11 @@ data class LocalAgentToolMessageEntity(
      * tool 行与旧版本写入的行该字段为 null。
      */
     @ColumnInfo(name = "usage_json") val usageJson: String? = null,
-    @ColumnInfo(name = "created_at") val createdAt: String
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    /** 产生该行的主任务恢复代次。 */
+    @ColumnInfo(name = "recovery_generation", defaultValue = "1") val recoveryGeneration: Int = 1,
+    /** 存储格式标记：旧行为 0，M2 新写入为 1。 */
+    @ColumnInfo(name = "storage_format", defaultValue = "0") val storageFormat: Int = 0
 )
 
 /**
@@ -405,7 +413,11 @@ data class LocalSubagentTaskEntity(
     @ColumnInfo(name = "finished_at") val finishedAt: Long?,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(name = "source_device_id") val sourceDeviceId: String?,
-    @ColumnInfo(name = "source_task_id") val sourceTaskId: String? = null
+    @ColumnInfo(name = "source_task_id") val sourceTaskId: String? = null,
+    /** 统一退出原因；M2 起随任务持久化，旧记录为空表示未知。 */
+    @ColumnInfo(name = "exit_reason") val exitReason: String? = null,
+    /** 存储格式标记：旧任务为 0，M2 创建的新任务为 1。 */
+    @ColumnInfo(name = "storage_format", defaultValue = "0") val storageFormat: Int = 0
 )
 
 /** 子代理按序保存的协议消息；每条消息独立成行，避免长任务撑大任务状态行。 */

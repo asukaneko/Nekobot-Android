@@ -1,0 +1,143 @@
+package com.nekobot.app.data.local.db
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.nekobot.app.data.local.ai.AgentRunStage
+import com.nekobot.app.data.local.ai.AgentRunStatus
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** M2：新库直建、根任务事件代次隔离、旧代次不删除新记录、会话级联。 */
+@RunWith(AndroidJUnit4::class)
+class AgentRunHistoryDaoTest {
+    private lateinit var db: NekobotDatabase
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val now = 1_760_000_000_000L
+
+    @Before
+    fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(context, NekobotDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    private fun event(root: String, generation: Int, type: String = "tool_result") = LocalAgentEventEntity(
+        rootRunId = root,
+        sequence = 0,
+        sessionId = "session-demo",
+        taskId = root,
+        generation = generation,
+        type = type,
+        operationId = "call-demo",
+        summary = "合成摘要",
+        createdAt = now
+    )
+
+    @Test
+    fun eventsRejectOldGenerationAndCascadeWithSession() = runBlocking {
+        val sessions = db.sessionDao()
+        val history = db.agentRunHistoryDao()
+        sessions.upsert(LocalSessionEntity(
+            id = "session-demo",
+            name = "合成会话",
+            createdAt = "2026-01-02",
+            updatedAt = "2026-01-02"
+        ))
+        history.insertRootIfAbsent(LocalAgentRootRunEntity(
+            rootRunId = "run-demo", sessionId = "session-demo", generation = 1,
+            createdAt = now, updatedAt = now
+        ))
+        assertTrue(history.appendEvent(event("run-demo", 1)))
+        assertEquals(1, history.advanceGeneration("run-demo", 2, now + 1))
+        assertFalse("旧代次不得追加事件", history.appendEvent(event("run-demo", 1, "old")))
+        assertTrue(history.appendEvent(event("run-demo", 2)))
+        assertEquals(listOf(1L, 2L), history.events("run-demo").map { it.sequence })
+        assertEquals(1, history.finishRun("run-demo", 2, "FINAL_RESPONSE", "not_evaluated", now + 2))
+        assertEquals(0, history.finishRun("run-demo", 1, "ERROR", "not_evaluated", now + 3))
+        assertEquals("FINAL_RESPONSE", history.root("run-demo")!!.exitReason)
+
+        sessions.deleteById("session-demo")
+        assertNull(history.root("run-demo"))
+        assertTrue(history.events("run-demo").isEmpty())
+    }
+
+    @Test
+    fun oldGenerationCannotDeleteNewRunRecordOrTrajectory() = runBlocking {
+        val sessions = db.sessionDao()
+        val runs = db.agentRunDao()
+        val tools = db.agentToolMessageDao()
+        sessions.upsert(LocalSessionEntity(
+            id = "session-demo", name = "合成会话", createdAt = "2026-01-02", updatedAt = "2026-01-02"
+        ))
+        val base = LocalAgentRunEntity(
+            sessionId = "session-demo", runId = "run-demo", userMessageId = "message-demo",
+            prompt = "合成任务", attachmentsJson = null, status = AgentRunStatus.RUNNING,
+            stage = AgentRunStage.TOOL, checkpointHistory = null, completedToolCalls = 0,
+            lastToolName = null, lastError = null, assistantMessageId = null,
+            createdAt = "2026-01-02", updatedAt = "2026-01-02", recoveryGeneration = 1, storageFormat = 1
+        )
+        runs.upsert(base)
+        runs.upsert(base.copy(recoveryGeneration = 2))
+        runs.deleteRunForGeneration("session-demo", "run-demo", 1)
+        assertNotNull("旧代次不得删除新代次运行记录", runs.getBySession("session-demo"))
+        tools.insert(LocalAgentToolMessageEntity(
+            sessionId = "session-demo", runId = "run-demo", role = "tool", payload = "{}",
+            createdAt = "2026-01-02", recoveryGeneration = 2, storageFormat = 1
+        ))
+        tools.deleteBySessionGeneration("session-demo", "run-demo", 1)
+        assertEquals(1, tools.listBySessionGeneration("session-demo", "run-demo", 2).size)
+        runs.deleteRunForGeneration("session-demo", "run-demo", 2)
+        assertNull(runs.getBySession("session-demo"))
+    }
+
+    @Test
+    fun newDatabaseBuildsAndEvidenceBudgetRowsCascade() = runBlocking {
+        val sessions = db.sessionDao()
+        val history = db.agentRunHistoryDao()
+        sessions.upsert(LocalSessionEntity(
+            id = "session-demo", name = "合成会话", createdAt = "2026-01-02", updatedAt = "2026-01-02"
+        ))
+        history.insertRootIfAbsent(LocalAgentRootRunEntity(
+            rootRunId = "run-demo", sessionId = "session-demo", createdAt = now, updatedAt = now
+        ))
+        history.upsertEvidence(LocalAgentEvidenceEntity(
+            evidenceId = "evidence-demo", profileId = "demo.db", rootRunId = "run-demo",
+            sessionId = "session-demo", taskId = "run-demo", operationId = "call-demo",
+            sourceVersion = "tool-result", mimeType = "text/plain", sizeBytes = 3,
+            expiresAt = null, available = true, storageKey = "run-demo/evidence-demo.bin",
+            summary = "合成摘要", createdAt = now, updatedAt = now
+        ))
+        history.upsertBudgetRecord(LocalAgentBudgetRecordEntity(
+            rootRunId = "run-demo", requestId = "budget-1", modelName = "合成模型",
+            estimatedTokens = 10, estimatedCostUsd = 0.0, createdAt = now, updatedAt = now
+        ))
+        history.upsertOperationReceipt(LocalAgentOperationReceiptEntity(
+            operationId = "operation-demo", rootRunId = "run-demo", sessionId = "session-demo",
+            taskId = "run-demo", generation = 1, target = "合成目标", riskLevel = "low",
+            state = "unknown", createdAt = now, updatedAt = now
+        ))
+        assertEquals(1, history.evidenceForOperation("run-demo", "call-demo")?.let { 1 } ?: 0)
+        assertEquals(1, history.budgetRecords("run-demo").size)
+        assertEquals(1, history.unresolvedOperationReceipts("run-demo").size)
+
+        sessions.deleteById("session-demo")
+        assertNull(history.evidence("evidence-demo"))
+        assertTrue(history.budgetRecords("run-demo").isEmpty())
+        assertNull(history.operationReceipt("operation-demo"))
+    }
+}

@@ -169,7 +169,8 @@ internal object SubagentRunner {
             hooks = hooks,
             contextBudgetTokens = { contextBudgetTokens },
             budgetLedger = delegate.budgetLedger,
-            budgetReservation = delegate.budgetReservation
+            budgetReservation = delegate.budgetReservation,
+            inputOverheadTokens = delegate.contextInputOverheadTokens
         )
         return try {
             val execution = runToolLoopSession(session)
@@ -331,6 +332,8 @@ internal class SubagentDelegateScope(
             estimatedInputTokens = estimateLocalMessagesTokens(messages).toLong()
         )
     },
+    /** 与主任务一致，上下文预算需预留子代理工具定义的 token。 */
+    internal val contextInputOverheadTokens: Int = 0,
     /** 返回非空字符串表示拦截本次子代理工具调用。 */
     internal val agentToolBeforeCall: (suspend (Map<String, Any>, Int) -> String?)? = null,
     internal val agentToolAfterCall: (suspend (Map<String, Any>, Map<String, Any>, Int) -> Unit)? = null
