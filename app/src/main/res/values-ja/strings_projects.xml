@@ -6,7 +6,7 @@
     <string name="project_import">プロジェクトを読み込む</string>
     <string name="project_export">プロジェクトを書き出す</string>
     <string name="project_export_hint">設定、記憶、タスク、会話、関連キャラクター、ファイル、履歴を含みます。</string>
-    <string name="project_empty">プロジェクトを作成して Agent 間でファイルと記憶を共有できます。</string>
+    <string name="project_empty">複数の Agent チャットでファイルや記憶を共有できます。</string>
     <string name="project_members">会話</string>
     <string name="project_add_member">既存の会話を追加</string>
     <string name="project_join_hint">作業ファイルを統合します。同名のファイルは両方残ります。</string>
@@ -41,4 +41,9 @@
     <string name="project_changed">プロジェクトが更新されました。再編集してください。</string>
     <string name="project_busy">先にプロジェクトの実行を停止してください</string>
     <string name="project_restore_error">復元できません。サイズとパスを確認してください</string>
+    <string name="project_name">プロジェクト名</string>
+    <string name="project_edit">プロジェクトを編集</string>
+    <string name="project_delete">プロジェクトを削除</string>
+    <string name="project_empty_title">プロジェクトはまだありません</string>
+    <string name="project_no_tasks">タスクはまだありません</string>
 </resources>

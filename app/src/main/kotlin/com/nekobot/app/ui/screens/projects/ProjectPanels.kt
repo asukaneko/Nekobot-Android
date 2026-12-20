@@ -45,7 +45,14 @@ internal fun ProjectTasks(project: WorkspaceProject, vm: ProjectViewModel) {
     var deleting by remember { mutableStateOf<ProjectTask?>(null) }
     val tasks = project.tasks
     val done = tasks.count { it.status == ProjectTaskStatus.DONE }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+    if (tasks.isEmpty()) {
+        ActionEmptyState(
+            icon = Icons.Default.Checklist,
+            title = stringResource(R.string.project_no_tasks),
+            action = stringResource(R.string.project_new_task),
+            onClick = { editing = "" }
+        )
+    } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -55,7 +62,7 @@ internal fun ProjectTasks(project: WorkspaceProject, vm: ProjectViewModel) {
                     Text(stringResource(R.string.project_new_task))
                 }
             }
-            LinearProgressIndicator(progress = { done.toFloat() / tasks.size.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(progress = { done.toFloat() / tasks.size }, modifier = Modifier.fillMaxWidth())
         }
         items(tasks.sortedBy { it.status == ProjectTaskStatus.DONE }, key = { it.id }) { task ->
             val completed = task.status == ProjectTaskStatus.DONE
@@ -163,7 +170,7 @@ internal fun ProjectSettings(data: ProjectOverview, vm: ProjectViewModel, onBack
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
-                SettingRow(Icons.Default.Edit, stringResource(R.string.workspace_set_edit_title),
+                SettingRow(Icons.Default.Edit, stringResource(R.string.project_edit),
                     set.description ?: set.name) { editing = Setting.INFO }
                 HorizontalDivider()
                 SettingRow(Icons.Default.Psychology, stringResource(R.string.project_memory),
@@ -184,16 +191,17 @@ internal fun ProjectSettings(data: ProjectOverview, vm: ProjectViewModel, onBack
         }
         item {
             TextButton(onClick = { editing = Setting.DELETE }) {
-                Text(stringResource(R.string.workspace_set_delete), color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.project_delete), color = MaterialTheme.colorScheme.error)
             }
         }
     }
     when (editing) {
         Setting.INFO -> WorkspaceSetEditorDialog(
-            title = stringResource(R.string.workspace_set_edit_title), confirmText = stringResource(R.string.common_save),
+            title = stringResource(R.string.project_edit), confirmText = stringResource(R.string.common_save),
+            nameLabel = stringResource(R.string.project_name), nameHint = null,
             initialName = set.name, initialDescription = set.description.orEmpty(), onDismiss = close,
             onConfirm = { name, description -> vm.rename(set.id, name, description, close) })
-        Setting.DELETE -> NekoDialog(title = stringResource(R.string.workspace_set_delete), destructive = true,
+        Setting.DELETE -> NekoDialog(title = stringResource(R.string.project_delete), destructive = true,
             message = stringResource(R.string.workspace_set_delete_confirm), onDismiss = close,
             confirmText = stringResource(R.string.common_delete), onConfirm = { vm.delete(set.id, onBack) })
         Setting.MEMORY -> {

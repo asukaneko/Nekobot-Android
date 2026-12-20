@@ -6,7 +6,7 @@
     <string name="project_import">프로젝트 가져오기</string>
     <string name="project_export">프로젝트 내보내기</string>
     <string name="project_export_hint">설정, 메모리, 작업, 대화, 연결된 캐릭터, 파일 및 버전을 포함합니다.</string>
-    <string name="project_empty">프로젝트를 만들어 Agent 대화 간에 파일과 메모리를 공유하세요.</string>
+    <string name="project_empty">여러 Agent 대화에서 파일과 메모리를 공유하세요.</string>
     <string name="project_members">대화</string>
     <string name="project_add_member">기존 대화 추가</string>
     <string name="project_join_hint">작업 공간을 병합하며 이름이 같은 파일은 모두 유지합니다.</string>
@@ -41,4 +41,9 @@
     <string name="project_changed">프로젝트가 변경되었습니다. 다시 편집하세요.</string>
     <string name="project_busy">프로젝트 실행을 먼저 중지하세요</string>
     <string name="project_restore_error">복원할 수 없습니다. 파일 크기와 경로를 확인하세요</string>
+    <string name="project_name">프로젝트 이름</string>
+    <string name="project_edit">프로젝트 편집</string>
+    <string name="project_delete">프로젝트 삭제</string>
+    <string name="project_empty_title">아직 프로젝트가 없어요</string>
+    <string name="project_no_tasks">아직 작업이 없어요</string>
 </resources>

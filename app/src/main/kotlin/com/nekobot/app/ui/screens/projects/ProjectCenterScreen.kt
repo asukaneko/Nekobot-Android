@@ -61,28 +61,40 @@ internal fun ProjectCenterScreen(onBack: () -> Unit, onNavigate: (String) -> Uni
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
+            if (controller.sets.isNotEmpty()) ExtendedFloatingActionButton(
                 onClick = { creating = true },
                 icon = { Icon(Icons.Default.Add, null) },
                 text = { Text(stringResource(R.string.project_new)) }
             )
         }
     ) { padding ->
-        LazyColumn(
+        if (controller.sets.isEmpty()) {
+            if (!controller.loading) ActionEmptyState(
+                icon = Icons.Default.FolderOpen,
+                title = stringResource(R.string.project_empty_title),
+                hint = stringResource(R.string.project_empty),
+                action = stringResource(R.string.project_new),
+                onClick = { creating = true },
+                modifier = Modifier.padding(padding)
+            )
+        } else LazyColumn(
             Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 100.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (controller.sets.isNotEmpty()) item {
+            item {
                 OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
                     placeholder = { Text(stringResource(R.string.common_search)) },
-                    leadingIcon = { Icon(Icons.Default.Search, null) })
+                    leadingIcon = { Icon(Icons.Default.Search, null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, stringResource(R.string.common_clear))
+                        }
+                    })
             }
             if (results.isEmpty() && !controller.loading) item {
-                Text(stringResource(if (controller.sets.isEmpty()) R.string.project_empty else R.string.common_empty_data),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 20.dp))
-                TextButton(onClick = { onNavigate(Routes.DATA_PORTABILITY) }) { Text(stringResource(R.string.project_import)) }
+                EmptyState(title = stringResource(R.string.chat_no_match))
             }
             items(results, key = { it.id }) { set ->
                 GlassCard(Modifier.fillMaxWidth().clickable { onNavigate(Routes.project(set.id)) }) {
@@ -109,6 +121,7 @@ internal fun ProjectCenterScreen(onBack: () -> Unit, onNavigate: (String) -> Uni
     }
     if (creating) WorkspaceSetEditorDialog(
         title = stringResource(R.string.project_new), confirmText = stringResource(R.string.common_create),
+        nameLabel = stringResource(R.string.project_name), nameHint = null,
         onDismiss = { creating = false },
         onConfirm = { name, description ->
             controller.create(name, description) { created ->
@@ -171,7 +184,8 @@ internal fun ProjectScreen(id: String, onBack: () -> Unit, onNavigate: (String) 
                     Tab(selected = tab == index, enabled = !loading, onClick = {
                         tab = index
                         if (index == 2) vm.files(id)
-                    }, text = { Text(stringResource(label), maxLines = 1) })
+                    }, unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = { Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis) })
                 }
             }
             val active = data.members.any { it.id in running }
@@ -234,7 +248,6 @@ private fun ProjectMembers(data: ProjectOverview, vm: ProjectViewModel, active: 
                 }
             }
         }
-        if (data.members.isEmpty()) item { ProjectHint(stringResource(R.string.project_no_members)) }
         if (active) item { ProjectHint(stringResource(R.string.project_busy)) }
         items(data.members.sortedByDescending { it.id in running }, key = { it.id }) { session ->
             val activity = activities[session.id]

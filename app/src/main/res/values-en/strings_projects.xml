@@ -6,7 +6,7 @@
     <string name="project_import">Import project</string>
     <string name="project_export">Export project</string>
     <string name="project_export_hint">Includes settings, memory, tasks, chats, linked characters, files and versions.</string>
-    <string name="project_empty">Create a project to share files and memory across Agent chats.</string>
+    <string name="project_empty">Share files and memory across Agent chats.</string>
     <string name="project_members">Chats</string>
     <string name="project_add_member">Add existing chat</string>
     <string name="project_join_hint">Workspace files will be merged. Both copies of matching names are kept.</string>
@@ -41,4 +41,9 @@
     <string name="project_changed">Project changed. Edit again.</string>
     <string name="project_busy">Stop active project runs first</string>
     <string name="project_restore_error">Cannot restore. Check file size and path.</string>
+    <string name="project_name">Project name</string>
+    <string name="project_edit">Edit project</string>
+    <string name="project_delete">Delete project</string>
+    <string name="project_empty_title">No projects yet</string>
+    <string name="project_no_tasks">No tasks yet</string>
 </resources>

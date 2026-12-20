@@ -6,7 +6,7 @@
     <string name="project_import">导入项目</string>
     <string name="project_export">导出项目</string>
     <string name="project_export_hint">包含项目设置、记忆、任务、会话、关联角色、文件及版本。</string>
-    <string name="project_empty">创建项目，让多个 Agent 会话共享文件和记忆。</string>
+    <string name="project_empty">让多个 Agent 会话共享文件和记忆</string>
     <string name="project_members">会话</string>
     <string name="project_add_member">加入已有会话</string>
     <string name="project_join_hint">将合并该会话的工作区文件，同名文件会分别保留。</string>
@@ -41,4 +41,9 @@
     <string name="project_changed">项目已更新，请重新编辑</string>
     <string name="project_busy">请先结束项目中的生成任务</string>
     <string name="project_restore_error">无法恢复，请检查文件大小或路径</string>
+    <string name="project_name">项目名称</string>
+    <string name="project_edit">编辑项目</string>
+    <string name="project_delete">删除项目</string>
+    <string name="project_empty_title">还没有项目</string>
+    <string name="project_no_tasks">暂无任务</string>
 </resources>
