@@ -33,8 +33,8 @@
     <string name="character_name_required">Character name cannot be empty</string>
     <string name="character_name_label">Character name *</string>
     <string name="character_description_field">Description</string>
-    <string name="character_avatar_icon_label">Avatar icon (fas fa-cat etc.) or image</string>
-    <string name="character_portrait_path_label">Portrait path or image</string>
+    <string name="character_avatar_icon_label">Avatar path or icon</string>
+    <string name="character_portrait_path_label">Portrait path</string>
     <string name="character_basic_info_label">Basic info (height/age/occupation etc.)</string>
     <string name="character_personality">Personality</string>
     <string name="character_first_message_label">First message</string>
@@ -99,4 +99,6 @@
     <string name="character_translate_success">Translation complete. Tap save to keep it.</string>
     <string name="characters_no_linked_sessions">No linked conversations</string>
     <string name="characters_session_modes_unavailable">Conversation types are currently unavailable</string>
+    <string name="character_image_sources">Image paths and icons</string>
+    <string name="character_dialog_settings">Dialogue and rules</string>
 </resources>

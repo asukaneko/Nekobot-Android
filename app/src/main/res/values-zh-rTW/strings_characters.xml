@@ -33,15 +33,15 @@
     <string name="character_name_required">角色名不能為空</string>
     <string name="character_name_label">角色名 *</string>
     <string name="character_description_field">描述</string>
-    <string name="character_avatar_icon_label">頭像圖標（fas fa-cat 等）或圖片</string>
-    <string name="character_portrait_path_label">立繪路徑（portrait）或圖片</string>
-    <string name="character_basic_info_label">基礎資訊（basicInfo，身高/年齡/職業等）</string>
+    <string name="character_avatar_icon_label">頭像路徑或圖示</string>
+    <string name="character_portrait_path_label">立繪路徑</string>
+    <string name="character_basic_info_label">基本資料（身高、年齡、職業等）</string>
     <string name="character_personality">人格設定</string>
-    <string name="character_first_message_label">首條訊息（firstMessage）</string>
+    <string name="character_first_message_label">第一則訊息</string>
     <string name="character_scenario">場景</string>
-    <string name="character_dialog_examples_label">對話示例（exampleDialogues）</string>
-    <string name="character_response_format_label">回覆格式（responseFormat）</string>
-    <string name="character_rules_label">規則（rules，每行一條）</string>
+    <string name="character_dialog_examples_label">對話範例</string>
+    <string name="character_response_format_label">回覆格式</string>
+    <string name="character_rules_label">規則（每行一條）</string>
     <string name="character_system_prompt_label">系統提示詞（後端自動生成，唯讀）</string>
     <string name="character_tags_label">標籤（逗號分隔）</string>
     <string name="character_initial_state">初始關係狀態</string>
@@ -99,4 +99,6 @@
     <string name="character_translate_success">翻譯完成，請點擊儲存</string>
     <string name="characters_no_linked_sessions">未關聯對話</string>
     <string name="characters_session_modes_unavailable">對話類型暫不可用</string>
+    <string name="character_image_sources">圖片路徑與圖示</string>
+    <string name="character_dialog_settings">對話與規則</string>
 </resources>

@@ -12,6 +12,14 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import com.nekobot.app.ui.components.CharacterAvatarPhoto
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -25,7 +33,13 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material3.*
 import com.nekobot.app.ui.components.BorderlessOutlinedTextField as OutlinedTextField
 import androidx.compose.runtime.*
@@ -566,11 +580,18 @@ fun CharacterDetailScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 角色名（必填）
-                if (!isNew && isLocalMode) {
-                    OutlinedButton(onClick = { modelQueueOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(textResources.getString(R.string.single_role_chat_models))
-                    }
+                CharacterArtwork(
+                    avatar = avatar,
+                    name = name,
+                    portrait = generatedPortrait ?: portrait,
+                    onAvatar = { avatarLauncher.launch(arrayOf("image/*")) },
+                    onPortrait = { portraitLauncher.launch(arrayOf("image/*")) },
+                    onGenerate = vm::generatePortraitAI,
+                    onPreview = { fullscreenPortrait = it }
+                )
+                if (generatedPortrait != null) {
+                    Text(stringResource(R.string.character_portrait_save_manually),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 }
                 LabeledField(label = stringResource(R.string.character_name_label), value = name, onValueChange = { vm.name.value = it }, singleLine = true)
                 // 描述
@@ -578,109 +599,91 @@ fun CharacterDetailScreen(
                     label = stringResource(R.string.character_description_field), value = description, onValueChange = { vm.description.value = it },
                     singleLine = false
                 )
-                // 头像图标（font-awesome 类名，如 fas fa-cat）或上传图片
-                LabeledFieldWithUpload(
-                    label = stringResource(R.string.character_avatar_icon_label),
-                    value = avatar,
-                    onValueChange = { vm.avatar.value = it },
-                    onUploadClick = {
-                        avatarLauncher.launch(arrayOf("image/*"))
+                EditorSection(Icons.Filled.Image, stringResource(R.string.character_image_sources)) {
+                    LabeledField(stringResource(R.string.character_avatar_icon_label), avatar, { vm.avatar.value = it }, true)
+                    LabeledField(stringResource(R.string.character_portrait_path_label), portrait, vm::updatePortrait, true)
+                }
+                if (!isNew && isLocalMode) {
+                    OutlinedButton(onClick = { modelQueueOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(textResources.getString(R.string.single_role_chat_models))
                     }
-                )
-                // 立绘路径/URL 或上传图片
-                LabeledFieldWithUpload(
-                    label = stringResource(R.string.character_portrait_path_label),
-                    value = portrait,
-                    onValueChange = vm::updatePortrait,
-                    onUploadClick = {
-                        portraitLauncher.launch(arrayOf("image/*"))
-                    },
-                    onAiGenerateClick = { vm.generatePortraitAI() }
-                )
-                // AI 立绘只作未保存预览，返回编辑页不会改变原立绘。
-                PortraitPreview(
-                    portrait = generatedPortrait ?: portrait,
-                    hasUnsavedGeneratedPortrait = generatedPortrait != null,
-                    onClick = { fullscreenPortrait = it }
-                )
-                // 基础信息（多行）
-                LabeledField(
-                    label = stringResource(R.string.character_basic_info_label),
-                    value = basicInfo,
-                    onValueChange = { vm.basicInfo.value = it },
-                    singleLine = false
-                )
-                // 人格设定
-                LabeledField(
-                    label = stringResource(R.string.character_personality), value = personality, onValueChange = { vm.personality.value = it },
-                    singleLine = false
-                )
-                // 首条消息
-                LabeledField(
-                    label = stringResource(R.string.character_first_message_label),
-                    value = firstMessage, onValueChange = { vm.firstMessage.value = it },
-                    singleLine = false
-                )
-                // 场景
-                LabeledField(
-                    label = stringResource(R.string.character_scenario), value = scenario, onValueChange = { vm.scenario.value = it },
-                    singleLine = false
-                )
-                // 单会话示例独立保存，普通角色保留原有自由文本。
-                if (companionRole == true) {
-                    if (examplesVisible) com.nekobot.app.ui.screens.chat.CompanionExamplesEditor(name, examplePairs, examplesState) { vm.examplePairs.value = it }
-                } else LabeledField(
-                    label = stringResource(R.string.character_dialog_examples_label),
-                    value = dialogExamples, onValueChange = { vm.dialogExamples.value = it },
-                    singleLine = false
-                )
-                // 回复格式
-                LabeledField(
-                    label = stringResource(R.string.character_response_format_label),
-                    value = responseFormat, onValueChange = { vm.responseFormat.value = it },
-                    singleLine = false
-                )
-                // 规则（每行一条）
-                LabeledField(
-                    label = stringResource(R.string.character_rules_label), value = rulesText, onValueChange = { vm.rulesText.value = it },
-                    singleLine = false
-                )
-                // 系统提示词（只读展示，后端自动生成）
-                if (systemPrompt.isNotBlank()) {
+                }
+                EditorSection(Icons.Filled.PersonOutline, stringResource(R.string.single_role_character_profile), initiallyOpen = true) {
+                    // 基础信息（多行）
                     LabeledField(
-                        label = stringResource(R.string.character_system_prompt_label),
-                        value = systemPrompt,
-                        onValueChange = { vm.systemPrompt.value = it },
+                        label = stringResource(R.string.character_basic_info_label),
+                        value = basicInfo,
+                        onValueChange = { vm.basicInfo.value = it },
                         singleLine = false
                     )
+                    // 人格设定
+                    LabeledField(
+                        label = stringResource(R.string.character_personality), value = personality, onValueChange = { vm.personality.value = it },
+                        singleLine = false
+                    )
+                    // 标签（逗号分隔）
+                    LabeledField(
+                        label = stringResource(R.string.character_tags_label), value = tagsText, onValueChange = { vm.tagsText.value = it },
+                        singleLine = true
+                    )
                 }
-                // 标签（逗号分隔）
-                LabeledField(
-                    label = stringResource(R.string.character_tags_label), value = tagsText, onValueChange = { vm.tagsText.value = it },
-                    singleLine = true
-                )
-                // 六维初始关系状态
+                EditorSection(Icons.Filled.ChatBubbleOutline, stringResource(R.string.character_dialog_settings)) {
+                    // 首条消息
+                    LabeledField(
+                        label = stringResource(R.string.character_first_message_label),
+                        value = firstMessage, onValueChange = { vm.firstMessage.value = it },
+                        singleLine = false
+                    )
+                    // 场景
+                    LabeledField(
+                        label = stringResource(R.string.character_scenario), value = scenario, onValueChange = { vm.scenario.value = it },
+                        singleLine = false
+                    )
+                    // 单会话示例独立保存，普通角色保留原有自由文本。
+                    if (companionRole == true) {
+                        if (examplesVisible) com.nekobot.app.ui.screens.chat.CompanionExamplesEditor(name, examplePairs, examplesState) { vm.examplePairs.value = it }
+                    } else LabeledField(
+                        label = stringResource(R.string.character_dialog_examples_label),
+                        value = dialogExamples, onValueChange = { vm.dialogExamples.value = it },
+                        singleLine = false
+                    )
+                    // 回复格式
+                    LabeledField(
+                        label = stringResource(R.string.character_response_format_label),
+                        value = responseFormat, onValueChange = { vm.responseFormat.value = it },
+                        singleLine = false
+                    )
+                    // 规则（每行一条）
+                    LabeledField(
+                        label = stringResource(R.string.character_rules_label), value = rulesText, onValueChange = { vm.rulesText.value = it },
+                        singleLine = false
+                    )
+                    // 系统提示词（只读展示，后端自动生成）
+                    if (systemPrompt.isNotBlank()) {
+                        LabeledField(
+                            label = stringResource(R.string.character_system_prompt_label),
+                            value = systemPrompt,
+                            onValueChange = { vm.systemPrompt.value = it },
+                            singleLine = false
+                        )
+                    }
+                }
                 if (companionRole == false) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = stringResource(R.string.character_initial_state),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold
-                )
-                DimSlider(label = stringResource(R.string.character_dim_affection), value = affection, onValueChange = { vm.affection.value = it })
-                DimSlider(label = stringResource(R.string.character_dim_trust), value = trust, onValueChange = { vm.trust.value = it })
-                DimSlider(label = stringResource(R.string.character_dim_familiarity), value = familiarity, onValueChange = { vm.familiarity.value = it })
-                DimSlider(label = stringResource(R.string.character_dim_dependency), value = dependency, onValueChange = { vm.dependency.value = it })
-                DimSlider(label = stringResource(R.string.character_dim_security), value = security, onValueChange = { vm.security.value = it })
-                DimSlider(label = stringResource(R.string.character_dim_jealousy), value = jealousy, onValueChange = { vm.jealousy.value = it })
-                // 初始心情
-                LabeledField(
-                    label = stringResource(R.string.character_initial_mood_label),
-                    value = mood,
-                    onValueChange = { vm.mood.value = it },
-                    singleLine = true
-                )
+                    EditorSection(Icons.Filled.FavoriteBorder, stringResource(R.string.character_initial_state)) {
+                        DimSlider(label = stringResource(R.string.character_dim_affection), value = affection, onValueChange = { vm.affection.value = it })
+                        DimSlider(label = stringResource(R.string.character_dim_trust), value = trust, onValueChange = { vm.trust.value = it })
+                        DimSlider(label = stringResource(R.string.character_dim_familiarity), value = familiarity, onValueChange = { vm.familiarity.value = it })
+                        DimSlider(label = stringResource(R.string.character_dim_dependency), value = dependency, onValueChange = { vm.dependency.value = it })
+                        DimSlider(label = stringResource(R.string.character_dim_security), value = security, onValueChange = { vm.security.value = it })
+                        DimSlider(label = stringResource(R.string.character_dim_jealousy), value = jealousy, onValueChange = { vm.jealousy.value = it })
+                        // 初始心情
+                        LabeledField(
+                            label = stringResource(R.string.character_initial_mood_label),
+                            value = mood,
+                            onValueChange = { vm.mood.value = it },
+                            singleLine = true
+                        )
+                    }
                 }
                 Spacer(Modifier.height(24.dp))
             }
@@ -820,67 +823,6 @@ private fun LabeledField(
     }
 }
 
-/** 带上传按钮的标签输入框：单行文本 + 右侧上传图标按钮（可选 AI 生成按钮） */
-@Composable
-private fun LabeledFieldWithUpload(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    onUploadClick: () -> Unit,
-    onAiGenerateClick: (() -> Unit)? = null
-) {
-    Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                minLines = 1,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                    cursorColor = MaterialTheme.colorScheme.primary,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
-                ),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
-            )
-            Spacer(Modifier.width(8.dp))
-            IconButton(onClick = onUploadClick) {
-                Icon(
-                    Icons.Filled.Upload,
-                    contentDescription = stringResource(R.string.character_upload_image),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            if (onAiGenerateClick != null) {
-                Spacer(Modifier.width(4.dp))
-                IconButton(onClick = onAiGenerateClick) {
-                    Icon(
-                        Icons.Filled.AutoAwesome,
-                        contentDescription = stringResource(R.string.character_ai_generate_portrait),
-                        tint = MaterialTheme.colorScheme.tertiary
-                    )
-                }
-            }
-        }
-    }
-}
-
 /**
  * 把 Uri 图片保存到本地（本地模式）或上传到服务器（远程模式）。
  * - 本地模式：保存到 filesDir/portraits，返回 file:// URI 字符串
@@ -963,47 +905,99 @@ private fun resolveImageUrl(path: String): String {
     return base + "/" + path.trimStart('/')
 }
 
-/**
- * 立绘预览卡片：非空时展示缩略图，点击进入全屏查看。
- */
 @Composable
-private fun PortraitPreview(
-    portrait: String,
-    hasUnsavedGeneratedPortrait: Boolean,
-    onClick: (String) -> Unit
+private fun EditorSection(
+    icon: ImageVector,
+    title: String,
+    initiallyOpen: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    if (portrait.isBlank()) return
-    val url = remember(portrait) { resolveImageUrl(portrait) }
-    Column {
-        Text(
-            text = stringResource(R.string.character_portrait_preview),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (hasUnsavedGeneratedPortrait) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = stringResource(R.string.character_portrait_save_manually),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.tertiary
-            )
+    var open by rememberSaveable { mutableStateOf(initiallyOpen) }
+    val state = stringResource(if (open) R.string.common_collapse else R.string.common_expand)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surface)) {
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = state) { open = !open }
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
         }
-        Spacer(Modifier.height(6.dp))
+        if (open) Column(
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun CharacterArtwork(
+    avatar: String,
+    name: String,
+    portrait: String,
+    onAvatar: () -> Unit,
+    onPortrait: () -> Unit,
+    onGenerate: () -> Unit,
+    onPreview: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val url = remember(portrait) { portrait.takeIf { it.isNotBlank() }?.let(::resolveImageUrl) }
+    val avatarLabel = stringResource(R.string.character_avatar)
+    val portraitLabel = stringResource(R.string.character_portrait)
+    Box(Modifier.fillMaxWidth()) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickable { onClick(url) },
+            Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(22.dp))
+                .background(Brush.linearGradient(listOf(colors.primaryContainer, colors.secondaryContainer)))
+                .clickable(role = Role.Button) { if (url == null) onPortrait() else onPreview(url) },
             contentAlignment = Alignment.Center
         ) {
-            AsyncImage(
-                model = url,
-                contentDescription = stringResource(R.string.character_portrait_preview_cd),
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (url != null) {
+                AsyncImage(
+                    model = url,
+                    contentDescription = stringResource(R.string.character_portrait_preview_cd),
+                    contentScale = ContentScale.Crop,
+                    alignment = BiasAlignment(0f, -0.65f),
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Filled.AddAPhoto, null, Modifier.size(30.dp), tint = colors.onPrimaryContainer)
+                    Spacer(Modifier.height(6.dp))
+                    Text(portraitLabel, style = MaterialTheme.typography.labelLarge, color = colors.onPrimaryContainer)
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 132.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(Modifier.size(80.dp).clip(CircleShape).background(colors.surface)
+                .border(3.dp, colors.background, CircleShape)
+                .clickable(role = Role.Button, onClickLabel = avatarLabel, onClick = onAvatar),
+                contentAlignment = Alignment.Center) {
+                if (name.isBlank() && avatar.isBlank()) {
+                    Icon(Icons.Filled.PersonOutline, avatarLabel, Modifier.size(36.dp), tint = colors.primary)
+                } else {
+                    CharacterAvatarPhoto(avatar, null, name.ifBlank { avatarLabel }, Modifier.fillMaxSize())
+                }
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(colors.primary).padding(3.dp),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.AddAPhoto, null, Modifier.size(14.dp), tint = colors.onPrimary)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (url != null) {
+                IconButton(onClick = onPortrait, modifier = Modifier.background(colors.surface, CircleShape)) {
+                    Icon(Icons.Filled.AddAPhoto, portraitLabel, tint = colors.primary)
+                }
+            }
+            IconButton(onClick = onGenerate, modifier = Modifier.background(colors.surface, CircleShape)) {
+                Icon(Icons.Filled.AutoAwesome, stringResource(R.string.character_ai_generate_portrait), tint = colors.primary)
+            }
         }
     }
 }

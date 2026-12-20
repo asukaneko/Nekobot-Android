@@ -33,8 +33,8 @@
     <string name="character_name_required">캐릭터 이름은 비워둘 수 없어요</string>
     <string name="character_name_label">캐릭터 이름 *</string>
     <string name="character_description_field">설명</string>
-    <string name="character_avatar_icon_label">아바타 아이콘(fas fa-cat 등) 또는 이미지</string>
-    <string name="character_portrait_path_label">초상화 경로 또는 이미지</string>
+    <string name="character_avatar_icon_label">아바타 경로 또는 아이콘</string>
+    <string name="character_portrait_path_label">초상화 경로</string>
     <string name="character_basic_info_label">기본 정보(키/나이/직업 등)</string>
     <string name="character_personality">성격</string>
     <string name="character_first_message_label">첫 메시지</string>
@@ -90,4 +90,6 @@
     <string name="character_export_failed_msg">내보내기 실패. 저장소 권한을 확인하고 다시 시도해 주세요.</string>
     <string name="characters_no_linked_sessions">연결된 대화가 없어요</string>
     <string name="characters_session_modes_unavailable">대화 유형을 현재 사용할 수 없어요</string>
+    <string name="character_image_sources">이미지 경로 및 아이콘</string>
+    <string name="character_dialog_settings">대화 및 규칙</string>
 </resources>

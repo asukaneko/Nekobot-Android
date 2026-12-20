@@ -35,15 +35,15 @@
     <string name="character_name_required">角色名不能为空</string>
     <string name="character_name_label">角色名 *</string>
     <string name="character_description_field">描述</string>
-    <string name="character_avatar_icon_label">头像图标（fas fa-cat 等）或图片</string>
-    <string name="character_portrait_path_label">立绘路径（portrait）或图片</string>
-    <string name="character_basic_info_label">基础信息（basicInfo，身高/年龄/职业等）</string>
+    <string name="character_avatar_icon_label">头像路径或图标</string>
+    <string name="character_portrait_path_label">立绘路径</string>
+    <string name="character_basic_info_label">基础信息（身高、年龄、职业等）</string>
     <string name="character_personality">人格设定</string>
-    <string name="character_first_message_label">首条消息（firstMessage）</string>
+    <string name="character_first_message_label">首条消息</string>
     <string name="character_scenario">场景</string>
-    <string name="character_dialog_examples_label">对话示例（exampleDialogues）</string>
-    <string name="character_response_format_label">回复格式（responseFormat）</string>
-    <string name="character_rules_label">规则（rules，每行一条）</string>
+    <string name="character_dialog_examples_label">对话示例</string>
+    <string name="character_response_format_label">回复格式</string>
+    <string name="character_rules_label">规则（每行一条）</string>
     <string name="character_system_prompt_label">系统提示词（后端自动生成，只读）</string>
     <string name="character_tags_label">标签（逗号分隔）</string>
     <string name="character_initial_state">初始关系状态</string>
@@ -99,4 +99,6 @@
     <string name="character_translate_language_ko">한국어</string>
     <string name="character_translate_start">开始翻译</string>
     <string name="character_translate_success">翻译完成，请点击保存</string>
+    <string name="character_image_sources">图片路径与图标</string>
+    <string name="character_dialog_settings">对话与规则</string>
 </resources>

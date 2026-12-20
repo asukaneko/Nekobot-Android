@@ -33,8 +33,8 @@
     <string name="character_name_required">キャラクター名は必須です</string>
     <string name="character_name_label">キャラクター名 *</string>
     <string name="character_description_field">説明</string>
-    <string name="character_avatar_icon_label">アバターアイコン (fas fa-cat 等) または画像</string>
-    <string name="character_portrait_path_label">立絵パスまたは画像</string>
+    <string name="character_avatar_icon_label">アバターのパスまたはアイコン</string>
+    <string name="character_portrait_path_label">立ち絵のパス</string>
     <string name="character_basic_info_label">基本情報 (身長/年齢/職業など)</string>
     <string name="character_personality">性格</string>
     <string name="character_first_message_label">最初のメッセージ</string>
@@ -90,4 +90,6 @@
     <string name="character_export_failed_msg">エクスポートに失敗しました。ストレージ権限を確認のうえ再試行してください。</string>
     <string name="characters_no_linked_sessions">関連付けられた会話はありません</string>
     <string name="characters_session_modes_unavailable">会話の種類は現在利用できません</string>
+    <string name="character_image_sources">画像パスとアイコン</string>
+    <string name="character_dialog_settings">会話とルール</string>
 </resources>
