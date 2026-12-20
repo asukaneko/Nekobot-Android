@@ -364,6 +364,30 @@ class AgentLoopExitReasonTest {
         )
         val unknownNotice = buildSubagentCompletionNotice(SubagentTaskStore.get(unknownTask.id)!!, addressedToParentTask = false)
         assertFalse("旧状态无法还原原因时不能推断成功", unknownNotice.contains("结果摘要"))
+
+        val reviewTask = SubagentTaskStore.register(
+            sessionId = sessionId,
+            parentRunId = "run",
+            description = "合成待核查任务",
+            prompt = "合成任务",
+            depth = 1,
+            parentTaskId = null
+        )
+        SubagentTaskStore.recordCoordinationFailure(
+            id = reviewTask.id,
+            expectedGeneration = reviewTask.executionGeneration,
+            status = SubagentTaskStatus.INTERRUPTED,
+            error = "合成未决操作",
+            issues = listOf("dependency|demo-task|fail"),
+            needsReview = true,
+            exitReason = AgentLoopExitReason.CANCELLED
+        )
+        val reviewNotice = buildSubagentCompletionNotice(
+            SubagentTaskStore.get(reviewTask.id)!!,
+            addressedToParentTask = false
+        )
+        assertTrue(reviewNotice.contains("需要核查"))
+        assertFalse("待核查任务不能提供直接恢复入口", reviewNotice.contains("subagent_resume"))
         SubagentTaskStore.clearSession(sessionId)
     }
 }

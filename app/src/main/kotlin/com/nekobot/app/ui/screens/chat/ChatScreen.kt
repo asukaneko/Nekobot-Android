@@ -4030,6 +4030,76 @@ private fun IconActionButton(
     }
 }
 
+/** 主界面仅显示简短状态；详细条件和证据放在卡片展开区。 */
+private fun subagentStatusLabelRes(card: com.nekobot.app.data.model.ThinkingCard): Int? {
+    val status = card.subagentStatus ?: return null
+    if (card.subagentNeedsReview) return R.string.chat_subagent_status_needs_review
+    if (card.subagentPartial) return R.string.chat_subagent_status_partial
+    return when (status) {
+        "waiting" -> R.string.chat_subagent_status_waiting
+        "running" ->
+            if (card.subagentWaitingOn.isNotEmpty()) R.string.chat_subagent_status_waiting
+            else R.string.chat_subagent_status_running
+        "outputting" -> R.string.chat_subagent_status_outputting
+        "interrupted" -> R.string.chat_subagent_status_interrupted
+        "succeeded" ->
+            if (card.subagentVerdict == com.nekobot.app.data.local.ai.TaskVerdictStatuses.PASSED) {
+                R.string.chat_subagent_status_verified
+            } else {
+                R.string.chat_subagent_status_completed
+            }
+        "failed" -> R.string.chat_subagent_status_failed
+        "killed" -> R.string.chat_subagent_status_killed
+        else -> null
+    }
+}
+
+@Composable
+private fun SubagentDetailSection(titleRes: Int, lines: List<String>) {
+    if (lines.isEmpty()) return
+    Spacer(Modifier.height(8.dp))
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+        thickness = 0.5.dp
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = stringResource(titleRes),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.height(3.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        lines.forEach { line ->
+            Text(
+                text = "• $line",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun subagentConditionText(encoded: String): String {
+    val parts = encoded.split("|", limit = 3)
+    val kind = parts.getOrElse(0) { "" }
+    val detail = parts.getOrElse(1) { encoded }
+    val labelRes = when (kind) {
+        "file_readable" -> R.string.chat_subagent_condition_file_readable
+        "file_absent" -> R.string.chat_subagent_condition_file_absent
+        "file_json" -> R.string.chat_subagent_condition_file_json
+        "json_records" -> R.string.chat_subagent_condition_json_records
+        "file_contains" -> R.string.chat_subagent_condition_file_contains
+        "file_size" -> R.string.chat_subagent_condition_file_size
+        "file_content_digest" -> R.string.chat_subagent_condition_file_content_digest
+        "dependency" -> R.string.chat_subagent_condition_dependency
+        "resource_changed" -> R.string.chat_subagent_condition_resource_changed
+        else -> R.string.chat_subagent_condition_check
+    }
+    return "${stringResource(labelRes)}: $detail"
+}
+
 /**
  * Agent 模式进度卡片：磨砂玻璃风格，展示 AI 处理过程的步骤与状态。
  *
@@ -4062,8 +4132,9 @@ private fun ProgressCard(
 ) {
     val progress = card.progress?.coerceIn(0, 100)
     val hasError = when (card.subagentStatus) {
-        "running", "outputting", "succeeded" -> false
-        "interrupted", "failed", "killed" -> true
+        "running", "outputting", "waiting", "succeeded" -> false
+        "interrupted" -> card.subagentNeedsReview
+        "failed", "killed" -> true
         else -> card.steps.any { it.status.equals("error", ignoreCase = true) }
     }
     val statusColor = if (hasError) {
@@ -4074,7 +4145,21 @@ private fun ProgressCard(
     val canExpand = card.steps.isNotEmpty() ||
         !card.subagentPrompt.isNullOrBlank() ||
         !card.subagentResult.isNullOrBlank() ||
+        card.subagentUnmetConditions.isNotEmpty() ||
+        card.subagentEvidenceRefs.isNotEmpty() ||
+        card.subagentChangedResources.isNotEmpty() ||
         card.subagentStatus != null
+    val statusLabelRes = subagentStatusLabelRes(card)
+    val headerText = if (statusLabelRes != null) {
+        val status = stringResource(statusLabelRes)
+        val description = card.subagentDescription?.trim().orEmpty().ifBlank {
+            // 兼容升级前保存的旧卡片：保留原描述的可见性。
+            card.content.substringAfter(": ", "").substringAfter("：").trim()
+        }
+        if (description.isBlank()) status else "$status · $description"
+    } else {
+        card.content.stripEmoji().ifBlank { stringResource(R.string.chat_ai_processing) }
+    }
 
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
@@ -4127,7 +4212,7 @@ private fun ProgressCard(
             }
             Spacer(Modifier.width(10.dp))
             Text(
-                text = card.content.stripEmoji().ifBlank { stringResource(R.string.chat_ai_processing) },
+                text = headerText,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -4186,9 +4271,11 @@ private fun ProgressCard(
 
         val subagentActions = buildList<Pair<Int, (String) -> Unit>> {
             when {
-                card.subagentStatus == "interrupted" ->
+                card.subagentStatus == "interrupted" && !card.subagentNeedsReview ->
                     onResumeSubagent?.let { add(R.string.chat_subagent_resume_action to it) }
-                (card.subagentStatus == "running" || card.subagentStatus == "outputting") &&
+                (card.subagentStatus == "running" ||
+                    card.subagentStatus == "outputting" ||
+                    card.subagentStatus == "waiting") &&
                     card.subagentBackground -> {
                     onPauseSubagent?.let { add(R.string.chat_subagent_pause_action to it) }
                     onKillSubagent?.let { add(R.string.chat_subagent_kill_action to it) }
@@ -4199,6 +4286,26 @@ private fun ProgressCard(
         }
 
         if (expanded) {
+            if (card.subagentUnmetConditions.isNotEmpty()) {
+                SubagentDetailSection(
+                    titleRes = R.string.chat_subagent_unmet_label,
+                    lines = card.subagentUnmetConditions.take(8).map { encoded ->
+                        subagentConditionText(encoded)
+                    }
+                )
+            }
+            if (card.subagentEvidenceRefs.isNotEmpty()) {
+                SubagentDetailSection(
+                    titleRes = R.string.chat_subagent_evidence_label,
+                    lines = card.subagentEvidenceRefs.takeLast(5)
+                )
+            }
+            if (card.subagentChangedResources.isNotEmpty()) {
+                SubagentDetailSection(
+                    titleRes = R.string.chat_subagent_changed_label,
+                    lines = card.subagentChangedResources.take(8)
+                )
+            }
             card.subagentPrompt?.takeIf { it.isNotBlank() }?.let { prompt ->
                 SubagentTextDisclosure(
                     cardId = card.id,

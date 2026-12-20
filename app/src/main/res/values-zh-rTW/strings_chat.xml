@@ -886,4 +886,27 @@
     <string name="chat_model_priority_name">P%1$d · %2$s</string>
     <string name="chat_model_update_failed">無法更新對話模型，請重試</string>
     <string name="chat_setting_reasoning_hint">選擇思考強度。</string>
+    <string name="chat_subagent_status_running">執行中</string>
+    <string name="chat_subagent_status_outputting">正在輸出結果</string>
+    <string name="chat_subagent_status_waiting">等待中</string>
+    <string name="chat_subagent_status_interrupted">待確認</string>
+    <string name="chat_subagent_status_partial">部分完成</string>
+    <string name="chat_subagent_status_verified">已驗證</string>
+    <string name="chat_subagent_status_completed">已完成</string>
+    <string name="chat_subagent_status_failed">執行失敗</string>
+    <string name="chat_subagent_status_killed">已終止</string>
+    <string name="chat_subagent_status_needs_review">待核查</string>
+    <string name="chat_subagent_unmet_label">未滿足條件</string>
+    <string name="chat_subagent_evidence_label">最近證據</string>
+    <string name="chat_subagent_changed_label">變更資源</string>
+    <string name="chat_subagent_condition_file_readable">檔案可讀</string>
+    <string name="chat_subagent_condition_file_absent">檔案不存在</string>
+    <string name="chat_subagent_condition_file_json">JSON 可解析</string>
+    <string name="chat_subagent_condition_json_records">記錄數符合</string>
+    <string name="chat_subagent_condition_file_contains">包含預期內容</string>
+    <string name="chat_subagent_condition_file_size">檔案大小符合</string>
+    <string name="chat_subagent_condition_file_content_digest">內容摘要符合</string>
+    <string name="chat_subagent_condition_check">條件檢查</string>
+    <string name="chat_subagent_condition_dependency">前置任務</string>
+    <string name="chat_subagent_condition_resource_changed">資源已變更</string>
 </resources>

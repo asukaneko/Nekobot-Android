@@ -585,6 +585,9 @@ interface LocalSubagentTaskDao {
     @Query("DELETE FROM local_subagent_messages WHERE task_id = :taskId")
     fun deleteMessages(taskId: String)
 
+    @Query("DELETE FROM local_subagent_tool_calls WHERE task_id = :taskId")
+    fun deleteToolCalls(taskId: String)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertNoticeIfAbsent(notice: LocalAgentNoticeEntity): Long
 

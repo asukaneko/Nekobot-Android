@@ -27,6 +27,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import com.nekobot.app.R
@@ -197,6 +198,9 @@ internal class LocalPipelineCallbacks(
     }
 
     private val gson = Gson()
+    private val subagentVerificationEnvironment by lazy {
+        WorkspaceTaskVerificationEnvironment(workspaceRoot, sharedWorkspaceRoot)
+    }
     private val sessionDao = db.sessionDao()
     private val messageDao = db.messageDao()
     private val messageVariantDao = db.messageVariantDao()
@@ -3081,10 +3085,61 @@ internal class LocalPipelineCallbacks(
                 if (prompt.isBlank()) return mapOf("success" to false, "error" to "prompt 不能为空")
                 val runInBackground = args["run_in_background"] as? Boolean
                     ?: com.nekobot.app.ServiceContainer.prefs.subagentDefaultBackground
+                val sourceTaskId = (toolContext[SUBAGENT_RETRY_SOURCE_TASK_CONTEXT_KEY] as? String)
+                    ?.takeIf(String::isNotBlank)
+                val parsedDelegation = when (val parsed = SubagentDelegationParser.parse(args)) {
+                    is SubagentDelegationParseResult.Invalid ->
+                        return mapOf("success" to false, "error" to parsed.error)
+                    is SubagentDelegationParseResult.Valid -> parsed.metadata
+                }
+                // 手动重试沿用原任务的权限边界、验收条件与资源范围；版本快照重新读取，
+                // 因而不会把旧任务声明的写范围或只读约束静默丢掉。
+                val retrySource = sourceTaskId
+                    ?.let(SubagentTaskStore::get)
+                    ?.takeIf { it.sessionId == session.id }
+                val requestedDelegation = if (retrySource != null) {
+                    SubagentDelegationMetadata(
+                        dependsOn = retrySource.dependsOn,
+                        writeTargets = retrySource.writeTargets,
+                        expectedArtifacts = retrySource.expectedArtifacts,
+                        readOnly = retrySource.readOnly,
+                        contract = TaskContract.fromJson(retrySource.contractJson)
+                    )
+                } else {
+                    parsedDelegation
+                }
+                val delegation = when (val constrained = AgentTaskCoordination.constrainChildDelegation(
+                    ownerTaskId?.takeIf(String::isNotBlank)?.let(SubagentTaskStore::get),
+                    requestedDelegation
+                )) {
+                    is SubagentDelegationParseResult.Invalid ->
+                        return mapOf("success" to false, "error" to constrained.error)
+                    is SubagentDelegationParseResult.Valid -> constrained.metadata
+                }
+                val sessionTasks = SubagentTaskStore.listForSession(session.id)
+                val missingDependencies = AgentTaskDependencyPolicy.missingOrForeign(
+                    delegation.dependsOn,
+                    sessionTasks
+                )
+                if (missingDependencies.isNotEmpty()) {
+                    return mapOf(
+                        "success" to false,
+                        "error" to "前置子任务不存在或不属于当前会话: ${missingDependencies.joinToString(",")}"
+                    )
+                }
+                val dependencyCycle = AgentTaskDependencyPolicy.cyclePath(
+                    candidateTaskId = null,
+                    dependencies = delegation.dependsOn,
+                    tasks = sessionTasks
+                )
+                if (dependencyCycle != null) {
+                    return mapOf(
+                        "success" to false,
+                        "error" to "子任务依赖存在循环: ${dependencyCycle.joinToString(" -> ")}"
+                    )
+                }
 
                 val parentToolCallId = (toolContext[AGENT_TOOL_CALL_ID_CONTEXT_KEY] as? String)
-                    ?.takeIf(String::isNotBlank)
-                val sourceTaskId = (toolContext[SUBAGENT_RETRY_SOURCE_TASK_CONTEXT_KEY] as? String)
                     ?.takeIf(String::isNotBlank)
                 val requestKey = subagentRequestKey(
                     parentTaskId = ownerTaskId,
@@ -3140,7 +3195,12 @@ internal class LocalPipelineCallbacks(
                     parentMessageId = parentMessageId,
                     parentToolCallId = parentToolCallId,
                     requestKey = requestKey,
-                    sourceTaskId = sourceTaskId
+                    sourceTaskId = sourceTaskId,
+                    metadata = delegation,
+                    resourceVersions = AgentTaskCoordination.captureVersions(
+                        delegation.writeTargets,
+                        subagentVerificationEnvironment
+                    )
                 )
 
                 if (runInBackground) {
@@ -3149,6 +3209,7 @@ internal class LocalPipelineCallbacks(
                         "success" to true,
                         "background" to true,
                         "task_id" to task.id,
+                        "status" to task.effectiveStatus,
                         "instruction" to "子代理已在后台运行。可用 subagent_list 查看状态、subagent_get 查询结果（任务 id=${task.id}）；" +
                             "任务结束时父会话会收到系统通知，无需反复轮询，也不要用 sleep 等方式长时间空等；" +
                             "若查询到 status=outputting，表示工具调用已结束、正在输出最终结果，稍等片刻再查一次即可。"
@@ -3172,8 +3233,7 @@ internal class LocalPipelineCallbacks(
                 buildMap<String, Any> {
                     put("task_id", t.id)
                     put("description", t.description)
-                    // status 统一为小写（与 subagent_get 一致，便于模型按 outputting 判断）
-                    put("status", t.status.name.lowercase())
+                    putAll(subagentStructuredMap(t))
                     put("depth", t.depth)
                     t.parentTaskId?.let { put("parent_task_id", it) }
                     t.sourceTaskId?.let { put("source_task_id", it) }
@@ -3192,7 +3252,9 @@ internal class LocalPipelineCallbacks(
                         if (outcome.resumable || t.status == SubagentTaskStatus.INTERRUPTED) {
                             put(
                                 "recovery",
-                                if (outcome.waitingForUser) {
+                                if (t.needsReview) {
+                                    "任务存在待核查项，先查看子任务结构化结果与未决操作；核查实际状态前不会自动重放写操作。"
+                                } else if (outcome.waitingForUser) {
                                     "子代理正在等待用户确认/输入；完成确认后可调用 subagent_resume(task_id) 继续。"
                                 } else {
                                     "原任务指令和已保存的模型上下文可恢复。若仍符合用户目标，请调用 subagent_resume(task_id)；结果未知的工具会先要求核查，不会自动重放。"
@@ -3217,16 +3279,27 @@ internal class LocalPipelineCallbacks(
         val hasUnknownToolCalls = toolCalls.any { it["status"] == "unknown" }
         if (t.isActive) {
             val outputting = t.status == SubagentTaskStatus.OUTPUTTING
+            val waiting = t.waitingOn.isNotEmpty()
+            val waitingForDependencies = t.dependsOn.any { it in t.waitingOn }
             return mapOf(
                 "success" to true,
                 "task_id" to id,
-                "status" to t.status.name.lowercase(),
+                "status" to t.effectiveStatus,
                 "activity" to subagentActivityText(t),
                 "elapsed_seconds" to ((System.currentTimeMillis() - (t.startedAt ?: t.createdAt)) / 1000)
                     .coerceAtLeast(0),
                 "tools_used" to t.steps.count { it.type == "tool" || it.type == "tool_done" },
                 "tool_calls" to toolCalls,
-                "instruction" to if (outputting) {
+                "depends_on" to t.dependsOn,
+                "waiting_on" to t.waitingOn,
+                "read_only" to t.readOnly,
+                "instruction" to if (waiting) {
+                    if (waitingForDependencies) {
+                        "子代理正在等待前置任务完成；前置结果未通过验收前不会开始。稍后可再次用 subagent_get 查询。"
+                    } else {
+                        "子代理正在等待同资源任务释放写入范围；获得资源锁后会重新检查版本再开始。"
+                    }
+                } else if (outputting) {
                     "子代理工具调用已结束，正在输出最终结果，通常数十秒内完成。" +
                         "请不要执行 sleep 等长时间等待，也不要连续轮询；" +
                         "稍等片刻后再调用一次 subagent_get 即可拿到 result，或直接结束本轮等待系统通知。"
@@ -3238,17 +3311,26 @@ internal class LocalPipelineCallbacks(
             )
         }
         if (t.status == SubagentTaskStatus.INTERRUPTED) {
+            val needsReview = t.needsReview || hasUnknownToolCalls
             return mapOf(
                 "success" to false,
                 "task_id" to id,
                 "status" to "interrupted",
+                "verdict_status" to t.verdictStatus,
+                "needs_review" to needsReview,
+                "partial" to t.partial,
+                "depends_on" to t.dependsOn,
+                "unmet_conditions" to subagentUnmetConditionMaps(t),
+                "evidence_refs" to t.evidenceRefs,
+                "changed_resources" to t.changedResources,
+                "remaining_issues" to t.remainingIssues,
                 "exit_reason" to t.agentExitReasonText(),
                 "model" to t.modelUsed,
                 "tool_calls" to t.toolCalls,
                 "tool_call_records" to toolCalls,
-                "review_required" to hasUnknownToolCalls,
+                "review_required" to needsReview,
                 "todos" to t.todos.map { mapOf("content" to it.content, "status" to it.status) },
-                "recovery_reason" to if (hasUnknownToolCalls) {
+                "recovery_reason" to if (needsReview) {
                     "任务已中断，存在执行结果未知的工具。先查看 tool_call_records 中 status=unknown 的调用，并用只读工具核查外部状态；确认已完成或未执行后再决定恢复，不要直接重放。"
                 } else {
                     "任务已中断，已保存的工具结果可复用。可调用 subagent_resume 从检查点继续。"
@@ -3256,16 +3338,29 @@ internal class LocalPipelineCallbacks(
                 "error" to (t.error ?: "任务已中断")
             )
         }
-        val outcome = t.resolveAgentOutcome()
+        val completed = t.status == SubagentTaskStatus.SUCCEEDED &&
+            !t.needsReview &&
+            t.verdictStatus in setOf(
+                TaskVerdictStatuses.NOT_EVALUATED,
+                TaskVerdictStatuses.PASSED
+            )
         return mapOf(
-            "success" to outcome.completed,
+            "success" to completed,
             "task_id" to id,
-            "status" to t.status.name.lowercase(),
+            "status" to t.effectiveStatus,
             "exit_reason" to t.agentExitReasonText(),
             "model" to t.modelUsed,
             "tool_calls" to t.toolCalls,
             "tool_call_records" to toolCalls,
-            if (outcome.completed) {
+            "verdict_status" to t.verdictStatus,
+            "needs_review" to t.needsReview,
+            "partial" to t.partial,
+            "depends_on" to t.dependsOn,
+            "unmet_conditions" to subagentUnmetConditionMaps(t),
+            "evidence_refs" to t.evidenceRefs,
+            "changed_resources" to t.changedResources,
+            "remaining_issues" to t.remainingIssues,
+            if (completed) {
                 "result" to t.result.take(AgentToolLimits.toolOutputChars())
             } else "error" to (t.error ?: "子代理执行失败")
         )
@@ -3470,7 +3565,7 @@ internal class LocalPipelineCallbacks(
             subagentBackground = interrupted.runInBackground,
             subagentPrompt = interrupted.prompt,
             subagentResult = interrupted.result.takeIf { it.isNotBlank() }
-        )
+        ).withSubagentTask(interrupted)
         emitSubagentCardEvent(RealtimeEvent.ThinkingCardUpdate(card, session.id))
         runCatching { onSubagentThinkingCard?.invoke(card) }
         return mapOf(
@@ -3496,71 +3591,120 @@ internal class LocalPipelineCallbacks(
             runCatching { com.nekobot.app.service.AgentForegroundService.acquireBackgroundTask(context, session.id) }
         }
         var cancelledByController = false
+        var suppressCompletion = false
         val job = backgroundTaskScope.launch {
+            var permit: AgentTaskResourceLocks.Permit? = null
             try {
                 // 背景执行不沿用父线程的生成控制器停止信号；使用独立的停止守卫。
                 val controller = LocalGenerationController()
-                val result = SubagentRunner.runForeground(
-                    delegate = buildSubagentDelegate(
-                        maxToolIterations = maxToolIterations,
-                        subagentShouldStop = controller::isStopped,
-                        ownerTaskId = taskId,
+                val gate = awaitSubagentExecutionGate(taskId, task.executionGeneration)
+                if (gate is AgentTaskExecutionGate.Blocked) {
+                    SubagentTaskStore.recordCoordinationFailure(
+                        id = taskId,
+                        expectedGeneration = task.executionGeneration,
+                        status = SubagentTaskStatus.FAILED,
+                        error = gate.error,
+                        issues = gate.issues,
+                        needsReview = gate.needsReview,
+                        exitReason = AgentLoopExitReason.ERROR
+                    )
+                    appendAgentEvent(
+                        AgentEventTypes.SUBAGENT_FINISHED,
+                        taskId = taskId,
+                        summary = "子代理任务未启动：${gate.error}"
+                    )
+                    return@launch
+                }
+                if (gate !is AgentTaskExecutionGate.Ready) {
+                    suppressCompletion = true
+                    return@launch
+                }
+                permit = gate.permit
+                var currentTask = SubagentTaskStore.get(taskId) ?: task
+                var runGeneration = currentTask.executionGeneration
+                var attemptRestored = restoredMessages
+                while (true) {
+                    currentTask = SubagentTaskStore.get(taskId) ?: currentTask
+                    runGeneration = currentTask.executionGeneration
+                    val result = SubagentRunner.runForeground(
+                        delegate = buildSubagentDelegate(
+                            maxToolIterations = maxToolIterations,
+                            subagentShouldStop = controller::isStopped,
+                            ownerTaskId = taskId,
+                            prompt = prompt,
+                            respectParentStop = false
+                        ),
+                        taskId = taskId,
+                        description = currentTask.description,
                         prompt = prompt,
-                        respectParentStop = false
-                    ),
-                    taskId = taskId,
-                    description = task.description,
-                    prompt = prompt,
-                    language = subagentLanguage(),
-                    maxToolIterations = maxToolIterations,
-                    shouldStop = controller::isStopped,
-                    onProgress = buildSubagentProgressEmitter(taskId, task.description),
-                    contextBudgetTokens = activeModel.maxContextLength ?: 0,
-                    restoredMessages = restoredMessages,
-                    initialSteps = task.steps
-                )
-                SubagentTaskStore.update(
-                    id = taskId,
-                    status = result.status,
-                    result = result.content,
-                    error = result.error,
-                    modelUsed = result.modelName,
-                    toolCalls = task.toolCalls + result.toolCalls,
-                    exitReason = result.exitReason
-                )
-                appendAgentEvent(
-                    AgentEventTypes.SUBAGENT_FINISHED,
-                    taskId = taskId,
-                    summary = "子代理任务结束：${result.exitReason.name.lowercase()}"
-                )
-                agentRunId?.let(::expireEvidenceWhenRootIdle)
-                val outcome = resolveAgentLoopOutcome(
-                    result.exitReason,
-                    cancelledResumable = result.status == SubagentTaskStatus.INTERRUPTED
-                )
-                if (outcome.completed) {
-                    SubagentTaskNoticeBus.acknowledgeConsumed(taskId)
+                        language = subagentLanguage(),
+                        maxToolIterations = maxToolIterations,
+                        shouldStop = controller::isStopped,
+                        onProgress = buildSubagentProgressEmitter(taskId, currentTask.description),
+                        contextBudgetTokens = activeModel.maxContextLength ?: 0,
+                        restoredMessages = attemptRestored,
+                        initialSteps = currentTask.steps
+                    )
+                    val stored = SubagentTaskStore.recordRunResult(
+                        id = taskId,
+                        expectedGeneration = runGeneration,
+                        result = result,
+                        toolCallsTotal = currentTask.toolCalls + result.toolCalls
+                    )
+                    val unresolved = subagentOperationController(taskId, runGeneration)
+                        ?.unresolvedForTask()
+                        ?.map { it.operationId }
+                        .orEmpty()
+                    if (stored != null &&
+                        AgentTaskCoordination.canAutoRetry(stored, result, unresolved)
+                    ) {
+                        val retried = SubagentTaskStore.beginAutoRetry(taskId, runGeneration)
+                        if (retried != null) {
+                            currentTask = retried
+                            attemptRestored = emptyList()
+                            continue
+                        }
+                    }
+                    appendAgentEvent(
+                        AgentEventTypes.SUBAGENT_FINISHED,
+                        taskId = taskId,
+                        summary = "子代理任务结束：${result.exitReason.name.lowercase()}"
+                    )
+                    agentRunId?.let(::expireEvidenceWhenRootIdle)
+                    val outcome = resolveAgentLoopOutcome(
+                        result.exitReason,
+                        cancelledResumable = result.status == SubagentTaskStatus.INTERRUPTED
+                    )
+                    if (outcome.completed) {
+                        SubagentTaskNoticeBus.acknowledgeConsumed(taskId)
+                    }
+                    break
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 cancelledByController = true
+                val latestGeneration = SubagentTaskStore.get(taskId)?.executionGeneration
                 SubagentTaskStore.update(
                     id = taskId,
                     status = SubagentTaskStatus.KILLED,
                     error = "已取消",
-                    exitReason = AgentLoopExitReason.CANCELLED
+                    exitReason = AgentLoopExitReason.CANCELLED,
+                    expectedGeneration = latestGeneration
                 )
                 appendAgentEvent(AgentEventTypes.SUBAGENT_FINISHED, taskId = taskId, summary = "子代理任务结束：cancelled")
                 agentRunId?.let(::expireEvidenceWhenRootIdle)
             } catch (e: Exception) {
+                val latestGeneration = SubagentTaskStore.get(taskId)?.executionGeneration
                 SubagentTaskStore.update(
                     id = taskId,
                     status = SubagentTaskStatus.FAILED,
                     error = e.message,
-                    exitReason = AgentLoopExitReason.ERROR
+                    exitReason = AgentLoopExitReason.ERROR,
+                    expectedGeneration = latestGeneration
                 )
                 appendAgentEvent(AgentEventTypes.SUBAGENT_FINISHED, taskId = taskId, summary = "子代理任务结束：error")
                 agentRunId?.let(::expireEvidenceWhenRootIdle)
             } finally {
+                permit?.release()
                 // 释放并发额度，并把完成情况通知给父级（父任务仍在运行→父任务队列；
                 // 否则→会话级通知，空闲会话会被唤醒）。
                 SubagentConcurrency.release()
@@ -3571,11 +3715,13 @@ internal class LocalPipelineCallbacks(
                 }
                 runCatching {
                     val latest = SubagentTaskStore.get(task.id) ?: task
-                    emitSubagentStatusCard(latest)
-                    // 显式暂停保持静默；轮次/预算收尾等 INTERRUPTED 仍需通知父级可恢复。
-                    if (!(cancelledByController && latest.status == SubagentTaskStatus.INTERRUPTED)) {
-                        forwardUndeliveredSubagentTaskNotices(latest)
-                        routeSubagentCompletionNotice(session.id, latest)
+                    if (!suppressCompletion) {
+                        emitSubagentStatusCard(latest)
+                        // 显式暂停保持静默；轮次/预算收尾等 INTERRUPTED 仍需通知父级可恢复。
+                        if (!(cancelledByController && latest.status == SubagentTaskStatus.INTERRUPTED)) {
+                            forwardUndeliveredSubagentTaskNotices(latest)
+                            routeSubagentCompletionNotice(session.id, latest)
+                        }
                     }
                 }
             }
@@ -3596,6 +3742,137 @@ internal class LocalPipelineCallbacks(
         routeSubagentCompletionNotice(session.id, latest)
     }
 
+    /**
+     * 等待前置任务成功并按资源范围取得锁；只读任务不取锁。
+     *
+     * 版本快照在创建任务时记录，拿到写锁后再次检查；若其他任务已修改目标，
+     * 当前任务不进入模型调用，直接转为待核查，避免覆盖新内容。
+     */
+    private suspend fun awaitSubagentExecutionGate(
+        taskId: String,
+        generation: Int
+    ): AgentTaskExecutionGate {
+        while (true) {
+            val current = SubagentTaskStore.get(taskId)
+                ?: return AgentTaskExecutionGate.Cancelled
+            if (current.executionGeneration != generation) return AgentTaskExecutionGate.Cancelled
+            if (current.status != SubagentTaskStatus.RUNNING) return AgentTaskExecutionGate.Cancelled
+            val dependencies = AgentTaskDependencyPolicy.inspect(
+                current,
+                SubagentTaskStore.listForSession(current.sessionId)
+            )
+            val blocked = dependencies.failed + dependencies.missing
+            if (blocked.isNotEmpty()) {
+                // 保留在卡片与结构化结果里，父任务不能把单个成功的兄弟任务当成整体完成。
+                return AgentTaskExecutionGate.Blocked(
+                    error = "dependency_not_satisfied:${blocked.joinToString(",")}",
+                    issues = blocked.map {
+                        encodeSubagentIssue(AgentTaskIssueKinds.DEPENDENCY, it)
+                    },
+                    needsReview = false
+                )
+            }
+            if (dependencies.waiting.isNotEmpty()) {
+                SubagentTaskStore.setWaitingOn(taskId, dependencies.waiting, generation)
+                delay(120)
+                continue
+            }
+            val lockKeys = AgentTaskCoordination.lockKeysFor(current)
+            // 父任务运行期间持有自己的资源锁；子任务按祖先关系重入同一资源，
+            // 既避免父子互相等待，也会在父任务先结束后继续保留自己的锁。
+            val ancestorOwners = linkedSetOf<String>()
+            var ancestorId = current.parentTaskId
+            while (ancestorId != null && ancestorOwners.size < 32 && ancestorOwners.add(ancestorId)) {
+                ancestorId = SubagentTaskStore.get(ancestorId)?.parentTaskId
+            }
+            if (lockKeys.isNotEmpty()) {
+                SubagentTaskStore.setWaitingOn(
+                    taskId,
+                    lockKeys.map { "resource:$it" },
+                    generation
+                )
+            }
+            val permit = AgentTaskResourceLockRegistry.forSession(session.id)
+                .acquire(taskId, lockKeys, ancestorOwners)
+            val latest = SubagentTaskStore.get(taskId)
+            if (latest == null ||
+                latest.executionGeneration != generation ||
+                latest.status != SubagentTaskStatus.RUNNING
+            ) {
+                permit.release()
+                return AgentTaskExecutionGate.Cancelled
+            }
+            SubagentTaskStore.setWaitingOn(taskId, emptyList(), generation)
+            val conflicts = AgentTaskCoordination.versionConflicts(
+                current.resourceVersions,
+                subagentVerificationEnvironment
+            )
+            if (conflicts.isNotEmpty()) {
+                permit.release()
+                return AgentTaskExecutionGate.Blocked(
+                    error = "resource_changed:${conflicts.joinToString(",")}",
+                    issues = conflicts.map {
+                        encodeSubagentIssue(AgentTaskIssueKinds.RESOURCE_CHANGED, it)
+                    },
+                    needsReview = true
+                )
+            }
+            return AgentTaskExecutionGate.Ready(permit)
+        }
+    }
+
+    private fun subagentStructuredMap(task: SubagentTask): Map<String, Any> = buildMap {
+        put("task_id", task.id)
+        put("status", task.effectiveStatus)
+        task.dependsOn.takeIf { it.isNotEmpty() }?.let { put("depends_on", it) }
+        task.waitingOn.takeIf { it.isNotEmpty() }?.let { put("waiting_on", it) }
+        task.writeTargets.takeIf { it.isNotEmpty() }?.let { put("write_targets", it) }
+        put("read_only", task.readOnly)
+        put("verdict_status", task.verdictStatus)
+        put("needs_review", task.needsReview)
+        put("partial", task.partial)
+        put("unmet_conditions", subagentUnmetConditionMaps(task))
+        put("evidence_refs", task.evidenceRefs)
+        put("changed_resources", task.changedResources)
+        put("remaining_issues", task.remainingIssues)
+    }
+
+    private fun subagentUnmetConditionMaps(task: SubagentTask): List<Map<String, String>> =
+        task.unmetConditions.mapNotNull { raw ->
+            parseSubagentIssue(raw)?.let { issue ->
+                mapOf(
+                    "kind" to issue.kind,
+                    "detail" to issue.detail,
+                    "status" to issue.status
+                )
+            }
+        }
+
+    private fun coordinationFailureMap(task: SubagentTask?): Map<String, Any> = buildMap {
+        put("success", false)
+        task?.let { putAll(subagentStructuredMap(it)) }
+        put("error", task?.error ?: "任务前置条件未满足")
+        put("instruction", "任务未开始模型调用；请先核查前置任务或资源变化，再决定是否重新委派。")
+    }
+
+    private fun ThinkingCard.withSubagentTask(task: SubagentTask?): ThinkingCard {
+        if (task == null) return this
+        return copy(
+            subagentStatus = task.effectiveStatus,
+            subagentBackground = task.runInBackground,
+            subagentPrompt = task.prompt,
+            subagentResult = task.result.takeIf { it.isNotBlank() },
+            subagentDescription = task.description,
+            subagentWaitingOn = task.waitingOn,
+            subagentVerdict = task.verdictStatus.takeIf { it != TaskVerdictStatuses.NOT_EVALUATED },
+            subagentUnmetConditions = task.unmetConditions,
+            subagentEvidenceRefs = task.evidenceRefs,
+            subagentChangedResources = task.changedResources,
+            subagentNeedsReview = task.needsReview,
+            subagentPartial = task.partial
+        )
+    }
+
     /** 前台运行：同步执行并返回结果，供父模型在本次工具调用内拿到结论。 */
     private suspend fun runSubagentForeground(
         taskId: String,
@@ -3605,34 +3882,78 @@ internal class LocalPipelineCallbacks(
         restoredMessages: List<Map<String, Any>> = emptyList()
     ): Map<String, Any> {
         appendAgentEvent(AgentEventTypes.SUBAGENT_STARTED, taskId = taskId, summary = "子代理任务开始")
-        return try {
-            val result = SubagentRunner.runForeground(
-                delegate = buildSubagentDelegate(
-                    maxToolIterations = maxToolIterations,
-                    subagentShouldStop = { generationController.isStopped },
-                    ownerTaskId = taskId,
-                    prompt = prompt
-                ),
-                taskId = taskId,
-                description = task.description,
-                prompt = prompt,
-                language = subagentLanguage(),
-                maxToolIterations = maxToolIterations,
-                shouldStop = { generationController.isStopped },
-                onProgress = buildSubagentProgressEmitter(taskId, task.description),
-                contextBudgetTokens = activeModel.maxContextLength ?: 0,
-                restoredMessages = restoredMessages,
-                initialSteps = task.steps,
-                stoppedStatus = SubagentTaskStatus.INTERRUPTED
-            )
-            SubagentTaskStore.update(
+        val gate = awaitSubagentExecutionGate(taskId, task.executionGeneration)
+        if (gate is AgentTaskExecutionGate.Blocked) {
+            val failed = SubagentTaskStore.recordCoordinationFailure(
                 id = taskId,
-                status = result.status,
-                result = result.content,
-                error = result.error,
-                modelUsed = result.modelName,
-                toolCalls = task.toolCalls + result.toolCalls,
-                exitReason = result.exitReason
+                expectedGeneration = task.executionGeneration,
+                status = SubagentTaskStatus.FAILED,
+                error = gate.error,
+                issues = gate.issues,
+                needsReview = gate.needsReview,
+                exitReason = AgentLoopExitReason.ERROR
+            )
+            emitSubagentStatusCard(failed ?: task)
+            return coordinationFailureMap(failed)
+        }
+        if (gate !is AgentTaskExecutionGate.Ready) {
+            return mapOf("success" to false, "task_id" to taskId, "status" to "cancelled")
+        }
+        val permit = gate.permit
+        try {
+            var currentTask = SubagentTaskStore.get(taskId) ?: task
+            var runGeneration = currentTask.executionGeneration
+            var attemptRestored = restoredMessages
+            var finalResult: SubagentRunResult? = null
+            while (true) {
+                currentTask = SubagentTaskStore.get(taskId) ?: currentTask
+                runGeneration = currentTask.executionGeneration
+                val result = SubagentRunner.runForeground(
+                    delegate = buildSubagentDelegate(
+                        maxToolIterations = maxToolIterations,
+                        subagentShouldStop = { generationController.isStopped },
+                        ownerTaskId = taskId,
+                        prompt = prompt
+                    ),
+                    taskId = taskId,
+                    description = currentTask.description,
+                    prompt = prompt,
+                    language = subagentLanguage(),
+                    maxToolIterations = maxToolIterations,
+                    shouldStop = { generationController.isStopped },
+                    onProgress = buildSubagentProgressEmitter(taskId, currentTask.description),
+                    contextBudgetTokens = activeModel.maxContextLength ?: 0,
+                    restoredMessages = attemptRestored,
+                    initialSteps = currentTask.steps,
+                    stoppedStatus = SubagentTaskStatus.INTERRUPTED
+                )
+                val stored = SubagentTaskStore.recordRunResult(
+                    id = taskId,
+                    expectedGeneration = runGeneration,
+                    result = result,
+                    toolCallsTotal = currentTask.toolCalls + result.toolCalls
+                )
+                val unresolved = subagentOperationController(taskId, runGeneration)
+                    ?.unresolvedForTask()
+                    ?.map { it.operationId }
+                    .orEmpty()
+                if (stored != null &&
+                    AgentTaskCoordination.canAutoRetry(stored, result, unresolved)
+                ) {
+                    val retried = SubagentTaskStore.beginAutoRetry(taskId, runGeneration)
+                    if (retried != null) {
+                        currentTask = retried
+                        attemptRestored = emptyList()
+                        continue
+                    }
+                }
+                finalResult = result
+                break
+            }
+            val result = finalResult ?: return mapOf(
+                "success" to false,
+                "task_id" to taskId,
+                "error" to "子代理未产生结果"
             )
             appendAgentEvent(
                 AgentEventTypes.SUBAGENT_FINISHED,
@@ -3640,35 +3961,50 @@ internal class LocalPipelineCallbacks(
                 summary = "子代理任务结束：${result.exitReason.name.lowercase()}"
             )
             agentRunId?.let(::expireEvidenceWhenRootIdle)
-            emitSubagentStatusCard(SubagentTaskStore.get(taskId) ?: task)
-            val outcome = resolveAgentLoopOutcome(
-                result.exitReason,
-                cancelledResumable = result.status == SubagentTaskStatus.INTERRUPTED
-            )
-            if (outcome.completed) {
+            val latest = SubagentTaskStore.get(taskId) ?: currentTask
+            emitSubagentStatusCard(latest)
+            val outcome = latest.resolveAgentOutcome()
+            val completed = latest.status == SubagentTaskStatus.SUCCEEDED &&
+                !latest.needsReview &&
+                latest.verdictStatus in setOf(
+                    TaskVerdictStatuses.NOT_EVALUATED,
+                    TaskVerdictStatuses.PASSED
+                )
+            if (completed) {
                 SubagentTaskNoticeBus.acknowledgeConsumed(taskId)
             }
             // 前台子代理同样可能委派过后台子任务：进入终态后把未消费的子任务通知向上转发。
             runCatching {
-                forwardUndeliveredSubagentTaskNotices(SubagentTaskStore.get(taskId) ?: task)
+                forwardUndeliveredSubagentTaskNotices(latest)
             }
-            mapOf(
-                "success" to outcome.completed,
-                "task_id" to taskId,
-                "status" to result.status.name.lowercase(),
-                "exit_reason" to result.exitReason.name.lowercase(),
-                "model" to result.modelName,
-                "tool_calls" to result.toolCalls,
-                "result" to result.content.take(AgentToolLimits.toolOutputChars()),
-                "instruction" to when {
-                    outcome.completed -> "子代理执行完成。请基于 result 向用户汇报结论。"
-                    outcome.resumable ->
-                        "子代理已暂停（${result.exitReason.name.lowercase()}），原上下文与进度已保存；如果当前目标仍需要完成，请调用 subagent_resume(task_id) 继续。"
-                    else -> "子代理未成功完成（${result.exitReason.name.lowercase()}）。请结合已保存的进度判断下一步。"
+            return buildMap {
+                put("success", completed)
+                putAll(subagentStructuredMap(latest))
+                put("exit_reason", latest.agentExitReasonText())
+                put("model", latest.modelUsed)
+                put("tool_calls", latest.toolCalls)
+                if (completed) {
+                    put("result", latest.result.take(AgentToolLimits.toolOutputChars()))
+                } else {
+                    put("error", latest.error ?: "子代理未成功完成")
+                    if (latest.result.isNotBlank()) {
+                        put("partial_result", latest.result.take(AgentToolLimits.toolOutputChars()))
+                    }
                 }
-            )
+                put(
+                    "instruction",
+                    when {
+                        completed -> "子代理执行完成并通过验收。请基于 result 向用户汇报结论。"
+                        latest.needsReview ->
+                            "结果仍需核查；先查看未满足条件与未决操作，不要直接重复写入或宣告完成。"
+                        outcome.resumable ->
+                            "子代理已暂停（${latest.agentExitReasonText()}），原上下文与进度已保存；如果当前目标仍需要完成，请调用 subagent_resume(task_id=$taskId) 继续。"
+                        else -> "子代理未成功完成（${latest.agentExitReasonText()}）。请结合已保存的进度判断下一步。"
+                    }
+                )
+            }
         } finally {
-            Unit
+            permit.release()
         }
     }
 
@@ -3697,7 +4033,7 @@ internal class LocalPipelineCallbacks(
                 subagentBackground = task?.runInBackground == true,
                 subagentPrompt = task?.prompt,
                 subagentResult = task?.result?.takeIf { it.isNotBlank() }
-            )
+            ).withSubagentTask(task)
             emitSubagentCardEvent(RealtimeEvent.ThinkingCardUpdate(card, session.id))
             runCatching { onSubagentThinkingCard?.invoke(card) }
         }
@@ -3734,7 +4070,7 @@ internal class LocalPipelineCallbacks(
             subagentBackground = task.runInBackground,
             subagentPrompt = task.prompt,
             subagentResult = task.result.takeIf { it.isNotBlank() }
-        )
+        ).withSubagentTask(task)
         emitSubagentCardEvent(RealtimeEvent.ThinkingCardUpdate(card, session.id))
         runCatching { onSubagentThinkingCard?.invoke(card) }
     }
@@ -3760,7 +4096,7 @@ internal class LocalPipelineCallbacks(
             subagentBackground = task.runInBackground,
             subagentPrompt = task.prompt,
             subagentResult = task.result.takeIf { it.isNotBlank() }
-        )
+        ).withSubagentTask(task)
         emitSubagentCardEvent(RealtimeEvent.ThinkingCardUpdate(card, session.id))
         runCatching { onSubagentThinkingCard?.invoke(card) }
     }
@@ -3805,8 +4141,14 @@ internal class LocalPipelineCallbacks(
         val scopedDefinitions = if (session.usesFusedCompanionMemory()) FusedCompanionTools.definitions(rawToolDefinitions) else rawToolDefinitions
         val toolDefinitions = sessionToolFilter?.invoke(scopedDefinitions) ?: scopedDefinitions
         val parentToolAccess = runToolPermissions
+        val ownerTask = ownerTaskId?.takeIf(String::isNotBlank)?.let(SubagentTaskStore::get)
+        val readOnlyTask = ownerTask?.readOnly == true
         val initialScope = parentToolAccess?.currentScope()
             ?: AgentToolPermissionScope.fromToolDefinitions(toolDefinitions)
+        val delegatedPermissionScope: () -> AgentToolPermissionScope = {
+            val scope = parentToolAccess?.currentScope() ?: initialScope
+            if (readOnlyTask) scope.without(setOf(AgentToolPermission.WRITE)) else scope
+        }
         val candidateProvider: () -> List<Map<String, Any>> = {
             val live = liveToolDefinitionsProvider?.invoke() ?: scopedDefinitions
             val scoped = if (session.usesFusedCompanionMemory()) FusedCompanionTools.definitions(live) else live
@@ -3815,7 +4157,7 @@ internal class LocalPipelineCallbacks(
         val toolExposure = AgentToolExposure(
             initialDefinitions = toolDefinitions,
             candidateProvider = candidateProvider,
-            permissionScopeProvider = { parentToolAccess?.currentScope() ?: initialScope },
+            permissionScopeProvider = delegatedPermissionScope,
             availability = { toolName ->
                 isSessionToolEnabled?.invoke(toolName) != false &&
                     toolAvailability?.invoke(toolName) != false &&
@@ -3828,10 +4170,30 @@ internal class LocalPipelineCallbacks(
             initialQuery = prompt
         )
         val childToolAccess = AgentToolAccessController(
-            initialScope = parentToolAccess?.currentScope() ?: initialScope,
+            initialScope = delegatedPermissionScope(),
             availability = { toolName -> toolExposure.isCurrentlyAvailable(toolName) },
             parent = parentToolAccess
         )
+        // 子代理的写操作回执与验收都绑定自身执行代次；旧代次回调不会覆盖新代次。
+        val operationController = ownerTaskId
+            ?.takeIf(String::isNotBlank)
+            ?.let(::subagentOperationController)
+        val taskAcceptance = if (ownerTask?.contractJson != null) {
+            AgentTaskAcceptanceController(
+                scope = AgentTaskScope(
+                    sessionId = session.id,
+                    rootRunId = ownerTask.parentRunId,
+                    taskId = ownerTask.id,
+                    generation = ownerTask.executionGeneration
+                ),
+                environment = subagentVerificationEnvironment,
+                store = SubagentTaskAcceptanceStore(ownerTask.id),
+                operationController = operationController,
+                maxRepairAttempts = 2
+            )
+        } else {
+            null
+        }
         // 子代理开始输出最终结论文本（流式正文到达）时，把任务状态从 running 切到 outputting：
         // 让父 Agent 轮询时知道"工具调用已结束、只差最终文本"，不要再用长 sleep 空等。
         val outputtingCallbacks = ownerTaskId
@@ -3926,12 +4288,24 @@ internal class LocalPipelineCallbacks(
             }
         }
         val toolExecutor: suspend (Map<String, Any>, String, Int, List<Map<String, Any>>) -> Map<String, Any> =
-            { toolCall, thinking, iteration, messages ->
+            toolExecutor@{ toolCall, thinking, iteration, messages ->
                 val name = (toolCall["name"] as? String) ?: ""
                 @Suppress("UNCHECKED_CAST")
                 var callArgs = (toolCall["arguments"] as? Map<String, Any>) ?: emptyMap()
                 if (callArgs.isEmpty() && toolCall["arguments"] is String) {
                     callArgs = parseSubagentJsonArgs(toolCall["arguments"] as String)
+                }
+                val denied = AgentTaskCoordination.writeDeniedReason(
+                    ownerTaskId?.let(SubagentTaskStore::get),
+                    name,
+                    callArgs
+                )
+                if (denied != null) {
+                    return@toolExecutor mapOf(
+                        "success" to false,
+                        "error" to denied,
+                        "_operation_state" to AgentOperationStates.CANCELLED
+                    )
                 }
                 // 把自己的任务 id 通过工具上下文传下去：
                 // 子代理内部若再委派 subagent，深度按任务树累加（不再依赖实例计数器）。
@@ -3951,10 +4325,6 @@ internal class LocalPipelineCallbacks(
                 }
                 executeTool(name, callArgs, context)
             }
-        // 子代理的写操作回执绑定自身执行代次；旧代次回调不会覆盖新代次。
-        val operationController = ownerTaskId
-            ?.takeIf { it.isNotBlank() }
-            ?.let(::subagentOperationController)
         // 子代理工具调用同样走 agent.tool.* Hook（payload.subagent = true 便于条件区分）
         val executor = hookExecutor
             ?: return SubagentDelegateScope(
@@ -3968,7 +4338,9 @@ internal class LocalPipelineCallbacks(
                 contextInputOverheadTokensProvider = { messages ->
                     toolExposure.visibleDefinitionTokens(messages)
                 },
-                operationController = operationController
+                operationController = operationController,
+                taskAcceptance = taskAcceptance,
+                progressMonitor = if (taskAcceptance != null) ProgressMonitor() else null
             )
         val agentToolBeforeHook: suspend (Map<String, Any>, Int) -> String? = { toolCall, iteration ->
             executor.triggerEvent(
@@ -4013,7 +4385,9 @@ internal class LocalPipelineCallbacks(
             },
             agentToolBeforeCall = agentToolBeforeHook,
             agentToolAfterCall = agentToolAfterHook,
-            operationController = operationController
+            operationController = operationController,
+            taskAcceptance = taskAcceptance,
+            progressMonitor = if (taskAcceptance != null) ProgressMonitor() else null
         )
     }
 

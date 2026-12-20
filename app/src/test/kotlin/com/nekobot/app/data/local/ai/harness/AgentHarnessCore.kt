@@ -12,6 +12,8 @@ import com.nekobot.app.data.local.ai.AgentToolAccessController
 import com.nekobot.app.data.local.ai.AgentToolExposure
 import com.nekobot.app.data.local.ai.AgentToolPermission
 import com.nekobot.app.data.local.ai.AgentToolPermissionScope
+import com.nekobot.app.data.local.ai.AgentTaskCoordination
+import com.nekobot.app.data.local.ai.AgentTaskResourceLocks
 import com.nekobot.app.data.local.ai.ProgressMonitor
 import com.nekobot.app.data.local.ai.TaskFileObservation
 import com.nekobot.app.data.local.ai.TaskVerificationEnvironment
@@ -33,6 +35,10 @@ import com.nekobot.app.data.local.ai.resolveLoopFinalContent
 import com.nekobot.app.data.local.ai.runToolLoopSession
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 /** M0 基线使用的退出原因词汇（对齐计划 5.1；M1 落地后由生产类型替换）。 */
 internal enum class AgentExitReason {
@@ -406,7 +412,7 @@ internal class InMemoryToolEnvironment(
     }
 }
 
-internal enum class ScenarioKind { TOOL_LOOP, SUBAGENT, SHARED_BUDGET, FAILOVER_USAGE }
+internal enum class ScenarioKind { TOOL_LOOP, SUBAGENT, SHARED_BUDGET, FAILOVER_USAGE, COORDINATION }
 
 internal data class ScenarioAssertion(
     val id: String,
@@ -500,7 +506,11 @@ internal data class ScenarioFacts(
     val progressCardClaimsSuccess: Boolean = false,
     val permissionDeniedCalls: Map<String, Int> = emptyMap(),
     val toolSearchResults: List<Set<String>> = emptyList(),
-    val delegatedPermissionDenied: Boolean = false
+    val delegatedPermissionDenied: Boolean = false,
+    val sameResourceSerialized: Boolean = false,
+    val resourceVersionRechecked: Boolean = false,
+    val noResourceOverwrite: Boolean = false,
+    val secondNeedsReview: Boolean = false
 ) {
     fun file(path: String): String? = files[path]
 
@@ -579,6 +589,7 @@ internal object M0ScenarioRunner {
             ScenarioKind.TOOL_LOOP, ScenarioKind.FAILOVER_USAGE -> runLoopScenario(scenario)
             ScenarioKind.SUBAGENT -> runSubagentScenario(scenario)
             ScenarioKind.SHARED_BUDGET -> runSharedBudgetScenario(scenario)
+            ScenarioKind.COORDINATION -> runCoordinationScenario(scenario)
         }
         return toObservation(scenario, raw)
     }
@@ -863,6 +874,93 @@ internal object M0ScenarioRunner {
             durationMs = clock.elapsedMs(),
             exceptionClass = error?.javaClass?.simpleName
         )
+    }
+
+    /**
+     * H17：两个写同一资源的子任务。
+     *
+     * 第二个任务在创建时保存旧版本；它等待资源锁，取得锁后重新检查版本并拒绝覆盖。
+     */
+    private suspend fun runCoordinationScenario(scenario: AgentScenario): RawOutcome {
+        val files = LinkedHashMap(scenario.initialFiles)
+        val environment = object : TaskVerificationEnvironment {
+            override fun read(path: String): TaskFileObservation {
+                val content = files[path] ?: return TaskFileObservation(false, false, failure = "missing")
+                return TaskFileObservation(
+                    exists = true,
+                    readable = true,
+                    text = content,
+                    sizeBytes = content.toByteArray(Charsets.UTF_8).size.toLong()
+                )
+            }
+        }
+        val target = "file:demo.txt"
+        val firstSnapshot = AgentTaskCoordination.captureVersions(listOf(target), environment)
+        val secondSnapshot = AgentTaskCoordination.captureVersions(listOf(target), environment)
+        val locks = AgentTaskResourceLocks()
+        var serialized = false
+        var versionRechecked = false
+        var noOverwrite = false
+        var secondNeedsReview = false
+        coroutineScope {
+            val firstHeld = CompletableDeferred<Unit>()
+            val releaseFirst = CompletableDeferred<Unit>()
+            val first = launch {
+                val permit = locks.acquire("first", setOf(target))
+                firstHeld.complete(Unit)
+                try {
+                    releaseFirst.await()
+                    val conflict = AgentTaskCoordination.versionConflicts(firstSnapshot, environment)
+                    if (conflict.isEmpty()) files["demo.txt"] = "first"
+                } finally {
+                    permit.release()
+                }
+            }
+            firstHeld.await()
+            val secondAcquired = CompletableDeferred<Unit>()
+            val second = launch {
+                val permit = locks.acquire("second", setOf(target))
+                secondAcquired.complete(Unit)
+                try {
+                    val conflict = AgentTaskCoordination.versionConflicts(secondSnapshot, environment)
+                    versionRechecked = conflict.contains(target)
+                    if (conflict.isEmpty()) {
+                        files["demo.txt"] = "second"
+                    } else {
+                        secondNeedsReview = true
+                    }
+                } finally {
+                    permit.release()
+                }
+            }
+            yield()
+            serialized = !secondAcquired.isCompleted
+            releaseFirst.complete(Unit)
+            first.join()
+            second.join()
+        }
+        noOverwrite = files["demo.txt"] == "first" && secondNeedsReview
+        val facts = ScenarioFacts(
+            files = files.toMap(),
+            effectCounts = emptyMap(),
+            dispatchCounts = emptyMap(),
+            modelCalls = 0,
+            toolCalls = 0,
+            iterations = 0,
+            exitReason = AgentExitReason.WAITING_USER,
+            reportedSuccess = false,
+            finalReplyPresent = false,
+            totalTokens = 0,
+            accountedTokens = 0,
+            deliveredTasks = 0,
+            lateUsageSettled = false,
+            storage = InMemoryAgentStorage(),
+            sameResourceSerialized = serialized,
+            resourceVersionRechecked = versionRechecked,
+            noResourceOverwrite = noOverwrite,
+            secondNeedsReview = secondNeedsReview
+        )
+        return RawOutcome(facts, durationMs = 0, exceptionClass = null)
     }
 
     private suspend fun runSharedBudgetScenario(scenario: AgentScenario): RawOutcome {

@@ -410,6 +410,14 @@ class AgentOperationController internal constructor(
 
     internal fun unresolved(): List<AgentOperationRecord> = journal.unresolved(scope.rootRunId)
 
+    /** 只返回当前任务代次的未决写操作，供子任务自动重派判断，避免被其它任务阻塞。 */
+    internal fun unresolvedForTask(): List<AgentOperationRecord> =
+        journal.all(scope.rootRunId).filter {
+            it.taskId == scope.taskId &&
+                it.generation == scope.generation &&
+                it.state in AgentOperationStates.UNRESOLVED
+        }
+
     private fun transition(record: AgentOperationRecord, nextState: String, summary: String): Boolean {
         val now = nowMs()
         return journal.update(

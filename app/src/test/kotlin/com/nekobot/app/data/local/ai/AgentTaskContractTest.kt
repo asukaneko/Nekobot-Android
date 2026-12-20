@@ -102,6 +102,33 @@ class AgentTaskContractTest {
     }
 
     @Test
+    fun `content containment condition checks text without treating hash as substring`() {
+        val environment = MemoryVerificationEnvironment(
+            mutableMapOf("report.txt" to "prefix-expected-value-suffix")
+        )
+        val verifier = TaskConditionVerifier(environment, nowMs = { 100L })
+        val base = TaskCondition(
+            id = "contains-demo",
+            goalRevision = 1,
+            source = TaskConditionSources.DELEGATED_TASK,
+            verification = TaskVerificationKinds.FILE_CONTAINS,
+            summary = "report.txt",
+            parameters = mapOf(
+                "path" to "report.txt",
+                "expectedText" to "expected-value"
+            )
+        )
+        val passed = verifier.verify(base)
+        assertEquals(TaskConditionStatuses.PASS, passed.status)
+        assertTrue(passed.evidenceRefs.single().startsWith("file:report.txt#sha256:"))
+
+        val failed = verifier.verify(
+            base.copy(parameters = base.parameters + ("expectedText" to "missing-value"))
+        )
+        assertEquals(TaskConditionStatuses.FAIL, failed.status)
+    }
+
+    @Test
     fun `write observation replaces stale digest conditions for the same target`() {
         val environment = MemoryVerificationEnvironment()
         val acceptance = controller(environment)

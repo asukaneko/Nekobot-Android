@@ -881,4 +881,27 @@
     <string name="chat_model_priority_name">P%1$d · %2$s</string>
     <string name="chat_model_update_failed">会話モデルを更新できません。再試行してください。</string>
     <string name="chat_setting_reasoning_hint">思考強度を選択します。</string>
+    <string name="chat_subagent_status_running">実行中</string>
+    <string name="chat_subagent_status_outputting">結果を出力中</string>
+    <string name="chat_subagent_status_waiting">待機中</string>
+    <string name="chat_subagent_status_interrupted">確認待ち</string>
+    <string name="chat_subagent_status_partial">一部完了</string>
+    <string name="chat_subagent_status_verified">検証済み</string>
+    <string name="chat_subagent_status_completed">完了</string>
+    <string name="chat_subagent_status_failed">実行失敗</string>
+    <string name="chat_subagent_status_killed">終了済み</string>
+    <string name="chat_subagent_status_needs_review">要確認</string>
+    <string name="chat_subagent_unmet_label">未達条件</string>
+    <string name="chat_subagent_evidence_label">最近の証拠</string>
+    <string name="chat_subagent_changed_label">変更リソース</string>
+    <string name="chat_subagent_condition_file_readable">ファイル読み取り可能</string>
+    <string name="chat_subagent_condition_file_absent">ファイルなし</string>
+    <string name="chat_subagent_condition_file_json">JSON 解析可能</string>
+    <string name="chat_subagent_condition_json_records">レコード数一致</string>
+    <string name="chat_subagent_condition_file_contains">期待する内容を含む</string>
+    <string name="chat_subagent_condition_file_size">サイズ一致</string>
+    <string name="chat_subagent_condition_file_content_digest">内容ハッシュ一致</string>
+    <string name="chat_subagent_condition_check">条件チェック</string>
+    <string name="chat_subagent_condition_dependency">前提タスク</string>
+    <string name="chat_subagent_condition_resource_changed">リソース変更</string>
 </resources>

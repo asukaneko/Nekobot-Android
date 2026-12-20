@@ -880,4 +880,27 @@
     <string name="chat_model_priority_name">P%1$d · %2$s</string>
     <string name="chat_model_update_failed">Could not update the chat model. Try again.</string>
     <string name="chat_setting_reasoning_hint">Choose the reasoning effort.</string>
+    <string name="chat_subagent_status_running">Running</string>
+    <string name="chat_subagent_status_outputting">Outputting result</string>
+    <string name="chat_subagent_status_waiting">Waiting</string>
+    <string name="chat_subagent_status_interrupted">Needs input</string>
+    <string name="chat_subagent_status_partial">Partly done</string>
+    <string name="chat_subagent_status_verified">Verified</string>
+    <string name="chat_subagent_status_completed">Completed</string>
+    <string name="chat_subagent_status_failed">Failed</string>
+    <string name="chat_subagent_status_killed">Terminated</string>
+    <string name="chat_subagent_status_needs_review">Needs review</string>
+    <string name="chat_subagent_unmet_label">Unmet conditions</string>
+    <string name="chat_subagent_evidence_label">Recent evidence</string>
+    <string name="chat_subagent_changed_label">Changed resources</string>
+    <string name="chat_subagent_condition_file_readable">File readable</string>
+    <string name="chat_subagent_condition_file_absent">File absent</string>
+    <string name="chat_subagent_condition_file_json">JSON readable</string>
+    <string name="chat_subagent_condition_json_records">Records valid</string>
+    <string name="chat_subagent_condition_file_contains">Expected text present</string>
+    <string name="chat_subagent_condition_file_size">Size matches</string>
+    <string name="chat_subagent_condition_file_content_digest">Digest matches</string>
+    <string name="chat_subagent_condition_check">Condition check</string>
+    <string name="chat_subagent_condition_dependency">Dependency</string>
+    <string name="chat_subagent_condition_resource_changed">Resource changed</string>
 </resources>

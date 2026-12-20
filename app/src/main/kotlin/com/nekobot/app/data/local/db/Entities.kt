@@ -6,6 +6,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.nekobot.app.data.local.ai.TaskVerdictStatuses
 
 /**
  * 本地会话。对应远程 [com.nekobot.app.data.model.Session]，仅保留本地模式所需字段。
@@ -417,7 +418,24 @@ data class LocalSubagentTaskEntity(
     /** 统一退出原因；M2 起随任务持久化，旧记录为空表示未知。 */
     @ColumnInfo(name = "exit_reason") val exitReason: String? = null,
     /** 存储格式标记：旧任务为 0，M2 创建的新任务为 1。 */
-    @ColumnInfo(name = "storage_format", defaultValue = "0") val storageFormat: Int = 0
+    @ColumnInfo(name = "storage_format", defaultValue = "0") val storageFormat: Int = 0,
+    /** M6：任务依赖、写入范围、验收契约与结构化结果。旧记录使用保守默认值。 */
+    @ColumnInfo(name = "depends_on_json", defaultValue = "'[]'") val dependsOnJson: String = "[]",
+    @ColumnInfo(name = "write_targets_json", defaultValue = "'[]'") val writeTargetsJson: String = "[]",
+    @ColumnInfo(name = "expected_artifacts_json", defaultValue = "'[]'") val expectedArtifactsJson: String = "[]",
+    @ColumnInfo(name = "read_only") val readOnly: Boolean = false,
+    @ColumnInfo(name = "resource_versions_json", defaultValue = "'{}'") val resourceVersionsJson: String = "{}",
+    @ColumnInfo(name = "contract_json") val contractJson: String? = null,
+    @ColumnInfo(name = "repair_attempts", defaultValue = "0") val repairAttempts: Int = 0,
+    @ColumnInfo(name = "auto_retry_count", defaultValue = "0") val autoRetryCount: Int = 0,
+    @ColumnInfo(name = "waiting_on_json", defaultValue = "'[]'") val waitingOnJson: String = "[]",
+    @ColumnInfo(name = "verdict_status") val verdictStatus: String = TaskVerdictStatuses.NOT_EVALUATED,
+    @ColumnInfo(name = "unmet_conditions_json", defaultValue = "'[]'") val unmetConditionsJson: String = "[]",
+    @ColumnInfo(name = "evidence_refs_json", defaultValue = "'[]'") val evidenceRefsJson: String = "[]",
+    @ColumnInfo(name = "changed_resources_json", defaultValue = "'[]'") val changedResourcesJson: String = "[]",
+    @ColumnInfo(name = "remaining_issues_json", defaultValue = "'[]'") val remainingIssuesJson: String = "[]",
+    @ColumnInfo(name = "needs_review") val needsReview: Boolean = false,
+    @ColumnInfo(name = "partial") val partial: Boolean = false
 )
 
 /** 子代理按序保存的协议消息；每条消息独立成行，避免长任务撑大任务状态行。 */

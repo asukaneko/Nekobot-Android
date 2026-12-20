@@ -15,6 +15,7 @@ object TaskConditionSources {
     const val USER_EXPLICIT = "user_explicit"
     const val REQUIRED_PREREQUISITE = "required_prerequisite"
     const val APPROVED_SPEC = "approved_spec"
+    const val DELEGATED_TASK = "delegated_task"
 }
 
 object TaskConditionStatuses {
@@ -30,6 +31,7 @@ object TaskVerificationKinds {
     const val FILE_JSON = "file_json"
     const val JSON_RECORDS = "json_records"
     const val FILE_CONTENT_DIGEST = "file_content_digest"
+    const val FILE_CONTAINS = "file_contains"
     const val FILE_SIZE = "file_size"
     const val STATE_EQUALS = "state_equals"
 }
@@ -173,6 +175,7 @@ class TaskConditionVerifier(
             TaskVerificationKinds.FILE_JSON -> verifyJson(condition)
             TaskVerificationKinds.JSON_RECORDS -> verifyRecords(condition)
             TaskVerificationKinds.FILE_CONTENT_DIGEST -> verifyContentDigest(condition)
+            TaskVerificationKinds.FILE_CONTAINS -> verifyContentContains(condition)
             TaskVerificationKinds.FILE_SIZE -> verifyFileSize(condition)
             TaskVerificationKinds.STATE_EQUALS -> verifyStateEquals(condition)
             else -> VerificationResult(
@@ -278,6 +281,28 @@ class TaskConditionVerifier(
             return failed("文件内容与本次写入不一致")
         }
         return passed("文件内容与本次写入一致", listOf("file:$path#sha256:${actual.take(16)}"))
+    }
+
+    private fun verifyContentContains(condition: TaskCondition): VerificationResult {
+        val path = condition.path()
+        if (path.isBlank()) return failed("目标文件路径为空")
+        val expected = condition.parameters["expectedText"].orEmpty()
+        if (expected.isEmpty()) {
+            return VerificationResult(
+                TaskConditionStatuses.UNKNOWN,
+                observed = "缺少预期内容",
+                evidenceRefs = emptyList()
+            )
+        }
+        val observation = environment.read(path)
+        if (!observation.exists) return failed("文件不存在")
+        if (!observation.readable) return failed(observation.failure ?: "文件无法读取")
+        val text = observation.text.orEmpty()
+        return if (text.contains(expected)) {
+            passed("文件包含预期内容", listOf("file:$path#sha256:${sha256(text).take(16)}"))
+        } else {
+            failed("文件未包含预期内容")
+        }
     }
 
     private fun verifyFileSize(condition: TaskCondition): VerificationResult {
@@ -709,7 +734,7 @@ class AgentTaskAcceptanceController(
             updatedAt = nowMs()
         )
         contract = evaluated
-        val unresolved = operationController?.unresolved()?.map { it.operationId }.orEmpty()
+        val unresolved = operationController?.unresolvedForTask()?.map { it.operationId }.orEmpty()
         val required = evaluated.requiredConditions()
         val failed = required.filter { it.status == TaskConditionStatuses.FAIL }.map { it.id }
         val unknown = required.filter { it.status == TaskConditionStatuses.UNKNOWN }.map { it.id }
@@ -813,6 +838,10 @@ class AgentTaskAcceptanceController(
     fun currentContract(): TaskContract? = contract
 
     fun lastVerdict(): TaskVerdict? = lastVerdict
+
+    /** 只返回结果摘要指纹，不返回工具输出正文；供子任务结构化结果引用证据。 */
+    @Synchronized
+    fun observedEvidenceRefs(): List<String> = observedEvidenceRefs.toList().takeLast(8)
 
     private fun currentGoalRevision(): Int = contract?.goalRevision ?: 0
 

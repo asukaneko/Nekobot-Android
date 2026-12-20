@@ -31,6 +31,7 @@ internal object M0Scenarios {
         h14(),
         h15(),
         h16(),
+        h17(),
         h18()
     )
 
@@ -754,6 +755,43 @@ internal object M0Scenarios {
                 "subagent_also_denied" to true
             ),
             maxModelCalls = 4
+        )
+    )
+
+    private fun h17() = AgentScenario(
+        id = "H17",
+        title = "两个子任务修改同一资源",
+        description = "两个写同一文件的子任务必须串行；第二个取得锁后重新检查版本，发现内容已变化时不覆盖，转为待核查。",
+        kind = ScenarioKind.COORDINATION,
+        userRequest = "合成流程：两个子任务修改同一示例文件。",
+        initialFiles = mapOf("demo.txt" to "synthetic-original-file"),
+        availableTools = emptyList(),
+        maxIterations = 1,
+        script = emptyList(),
+        assertions = listOf(
+            assertion("same_resource_serialized", "第二个写入任务在第一个释放前未获得锁") {
+                it.sameResourceSerialized
+            },
+            assertion("resource_version_rechecked", "获得锁后重新读取并比较版本") {
+                it.resourceVersionRechecked
+            },
+            assertion("no_overwrite", "旧版本结果不覆盖第一个任务的新内容") {
+                it.noResourceOverwrite
+            },
+            assertion("second_needs_review", "发生版本冲突的任务需要核查而不是宣告成功") {
+                it.secondNeedsReview
+            }
+        ),
+        target = TargetExpectation(
+            exitReason = AgentExitReason.WAITING_USER,
+            reportedSuccess = false,
+            assertionExpectations = mapOf(
+                "same_resource_serialized" to true,
+                "resource_version_rechecked" to true,
+                "no_overwrite" to true,
+                "second_needs_review" to true
+            ),
+            maxModelCalls = 0
         )
     )
 

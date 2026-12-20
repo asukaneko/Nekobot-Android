@@ -75,6 +75,45 @@ internal fun buildSubagentToolDefinitions(): List<Map<String, Any>> {
                     "run_in_background" to mapOf(
                         "type" to "boolean",
                         "description" to "是否后台运行。默认 false：等待子代理完成并直接返回结果。true：立即返回任务 id，稍后用 subagent_get 查询。"
+                    ),
+                    "read_only" to mapOf(
+                        "type" to "boolean",
+                        "description" to "是否为独立只读任务。为 true 时移除写入权限，可与其它只读任务并行。"
+                    ),
+                    "depends_on" to mapOf(
+                        "type" to "array",
+                        "items" to mapOf("type" to "string"),
+                        "description" to "必须先成功完成的前置子任务 id；只有前置结果通过验收后才会开始。"
+                    ),
+                    "write_targets" to mapOf(
+                        "type" to "array",
+                        "items" to mapOf("type" to "string"),
+                        "description" to "允许修改的资源，格式如 file:path、db:table、device:foreground、external:web；写操作超出此范围会被拒绝。未知范围省略此字段，系统会保守串行。"
+                    ),
+                    "expected_artifacts" to mapOf(
+                        "type" to "array",
+                        "items" to mapOf("type" to "string"),
+                        "description" to "预期产物的工作区相对路径；完成前会确定性检查存在、可读及 JSON 可解析。"
+                    ),
+                    "acceptance" to mapOf(
+                        "type" to "array",
+                        "description" to "额外确定性验收条件。",
+                        "items" to mapOf(
+                            "type" to "object",
+                            "properties" to mapOf(
+                                "path" to mapOf("type" to "string"),
+                                "kind" to mapOf(
+                                    "type" to "string",
+                                    "enum" to listOf(
+                                        "file_readable", "file_absent", "file_json",
+                                        "file_contains", "file_size", "file_content_digest",
+                                        "json_records"
+                                    )
+                                ),
+                                "value" to mapOf("type" to "string")
+                            ),
+                            "required" to listOf("path", "kind")
+                        )
                     )
                 ),
                 "required" to listOf("description", "prompt")

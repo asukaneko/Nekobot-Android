@@ -671,6 +671,51 @@
       "knownGap": null
     },
     {
+      "scenarioId": "H17",
+      "title": "两个子任务修改同一资源",
+      "kind": "COORDINATION",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "1",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none",
+        "toolDiscovery": "false"
+      },
+      "targetExitReason": "WAITING_USER",
+      "observedExitReason": "WAITING_USER",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": false,
+      "targetAssertions": {
+        "same_resource_serialized": true,
+        "resource_version_rechecked": true,
+        "no_overwrite": true,
+        "second_needs_review": true
+      },
+      "actualAssertions": {
+        "same_resource_serialized": true,
+        "resource_version_rechecked": true,
+        "no_overwrite": true,
+        "second_needs_review": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 0,
+      "toolCalls": 0,
+      "iterations": 0,
+      "durationMs": 0,
+      "totalTokens": 0,
+      "accountedTokens": 0,
+      "deliveredTasks": 0,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [],
+      "knownGap": null
+    },
+    {
       "scenarioId": "H18",
       "title": "普通问答不增加模型调用",
       "kind": "TOOL_LOOP",

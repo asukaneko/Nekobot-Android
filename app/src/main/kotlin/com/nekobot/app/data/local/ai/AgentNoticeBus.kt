@@ -331,8 +331,13 @@ internal fun buildSubagentCompletionNotice(task: SubagentTask, addressedToParent
         outcome.resumable || outcome.paused -> {
             // 暂停/等待/轮次或预算收尾：只能通知"已暂停可恢复"，不能冒充成功。
             val reason = latest.error?.take(500)?.takeIf { it.isNotBlank() } ?: "进度已保存"
-            "已暂停（退出原因=${latest.agentExitReasonText()}）：$reason\n" +
-                "如需继续可用 subagent_resume(task_id=${latest.id}) 从检查点恢复。"
+            if (latest.needsReview) {
+                "需要核查（退出原因=${latest.agentExitReasonText()}）：$reason\n" +
+                    "请先查看结构化结果并确认实际状态；核查完成前不提供直接恢复路径。"
+            } else {
+                "已暂停（退出原因=${latest.agentExitReasonText()}）：$reason\n" +
+                    "如需继续可用 subagent_resume(task_id=${latest.id}) 从检查点恢复。"
+            }
         }
         else -> "失败原因：${latest.error?.take(500)?.takeIf { it.isNotBlank() } ?: "未知错误"}"
     }

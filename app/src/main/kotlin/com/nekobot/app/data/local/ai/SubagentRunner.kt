@@ -30,7 +30,14 @@ data class SubagentRunResult(
     val modelName: String = "",
     val toolCalls: Int = 0,
     /** 统一退出原因；M1 只保存在内存，M2 持久化。 */
-    val exitReason: AgentLoopExitReason = AgentLoopExitReason.ERROR
+    val exitReason: AgentLoopExitReason = AgentLoopExitReason.ERROR,
+    /** M6：验收结论、证据引用、资源变更和剩余问题。 */
+    val verdict: TaskVerdict? = null,
+    val evidenceRefs: List<String> = emptyList(),
+    val changedResources: List<String> = emptyList(),
+    val remainingIssues: List<String> = emptyList(),
+    /** 仅基础设施类失败允许一次只读自动重派；验收失败走有限纠错。 */
+    val retryable: Boolean = false
 )
 
 /**
@@ -120,6 +127,65 @@ internal object SubagentRunner {
 
         val stepSink = SubagentProgressCollector(description, initialSteps)
         val iterationBase = SubagentTaskStore.get(taskId)?.toolCalls ?: 0
+        val changedResources = linkedSetOf<String>()
+        SubagentTaskStore.get(taskId)?.changedResources?.let(changedResources::addAll)
+
+        fun buildResult(
+            content: String,
+            error: String?,
+            status: SubagentTaskStatus,
+            exitReason: AgentLoopExitReason,
+            modelName: String = "",
+            toolCalls: Int = 0,
+            verdict: TaskVerdict? = null
+        ): SubagentRunResult {
+            val evidence = (
+                verdict?.contract?.conditions
+                    ?.filter { it.status == TaskConditionStatuses.PASS }
+                    ?.flatMap { it.evidenceRefs }
+                    .orEmpty() +
+                    delegate.taskAcceptance?.observedEvidenceRefs().orEmpty()
+                ).distinct().takeLast(8)
+            val issues = buildList {
+                verdict?.contract?.conditions
+                    ?.filter {
+                        it.status == TaskConditionStatuses.FAIL ||
+                            it.status == TaskConditionStatuses.UNKNOWN
+                    }
+                    ?.take(10)
+                    ?.forEach { condition ->
+                        add(
+                            encodeSubagentIssue(
+                                condition.verification,
+                                condition.parameters["path"] ?: condition.summary,
+                                condition.status
+                            )
+                        )
+                    }
+                verdict?.unresolvedOperationIds?.forEach { add("operation_unresolved:$it") }
+                if (exitReason != AgentLoopExitReason.FINAL_RESPONSE) {
+                    add("exit:${exitReason.name.lowercase()}")
+                }
+            }
+            return SubagentRunResult(
+                content = content,
+                error = error,
+                status = status,
+                modelName = modelName,
+                toolCalls = toolCalls,
+                exitReason = exitReason,
+                verdict = verdict,
+                evidenceRefs = evidence,
+                changedResources = changedResources.toList(),
+                remainingIssues = issues,
+                retryable = status == SubagentTaskStatus.FAILED &&
+                    exitReason in setOf(
+                        AgentLoopExitReason.ERROR,
+                        AgentLoopExitReason.EMPTY_RESPONSE,
+                        AgentLoopExitReason.TRUNCATED
+                    )
+            )
+        }
         val hooks = ToolLoopHooks(
             onIterationStart = { iteration, _ ->
                 // 新一轮模型调用开始：若上一轮停在"输出中"，状态回到"执行中"。
@@ -142,6 +208,12 @@ internal object SubagentRunner {
             },
             onToolResult = { toolCall, result, thinking, iteration, _ ->
                 stepSink.onToolResult(toolCall, result)
+                if (result["success"] != false) {
+                    val toolName = (toolCall["name"] as? String).orEmpty()
+                    val args = normalizeAgentToolArguments(toolCall["arguments"])
+                    changedResources += AgentTaskCoordination.inferredWriteTargets(toolName, args)
+                    SubagentTaskStore.setChangedResources(taskId, changedResources.toList())
+                }
                 onProgress?.invoke(stepSink.header(), stepSink.complete, stepSink.steps())
                 null
             },
@@ -172,7 +244,9 @@ internal object SubagentRunner {
             budgetReservation = delegate.budgetReservation,
             inputOverheadTokens = delegate.contextInputOverheadTokens,
             inputOverheadTokensProvider = delegate.contextInputOverheadTokensProvider,
-            operationController = delegate.operationController
+            operationController = delegate.operationController,
+            taskAcceptance = delegate.taskAcceptance,
+            progressMonitor = delegate.progressMonitor
         )
         return try {
             val execution = runToolLoopSession(session)
@@ -190,24 +264,26 @@ internal object SubagentRunner {
                 val content = resolveLoopFinalContent(loop)
                 stepSink.finish(status, loop.exitReason)
                 onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-                SubagentRunResult(
+                buildResult(
                     content = content,
                     error = null,
                     status = status,
                     modelName = loop.modelName,
                     toolCalls = loop.iterations.coerceAtMost(maxToolIterations),
-                    exitReason = loop.exitReason
+                    exitReason = loop.exitReason,
+                    verdict = loop.taskVerdict
                 )
             } else {
                 stepSink.finish(status, loop.exitReason)
                 onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-                SubagentRunResult(
+                buildResult(
                     content = "",
                     error = subagentExitError(loop.exitReason, loop.finalContent),
                     status = status,
                     modelName = loop.modelName,
                     toolCalls = loop.iterations.coerceAtMost(maxToolIterations),
-                    exitReason = loop.exitReason
+                    exitReason = loop.exitReason,
+                    verdict = loop.taskVerdict
                 )
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -217,7 +293,7 @@ internal object SubagentRunner {
             val terminalStatus = if (shouldStop()) stoppedStatus else SubagentTaskStatus.KILLED
             stepSink.finish(terminalStatus, AgentLoopExitReason.CANCELLED)
             onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-            SubagentRunResult(
+            buildResult(
                 content = "",
                 error = "子代理执行已终止",
                 status = terminalStatus,
@@ -227,7 +303,7 @@ internal object SubagentRunner {
             LocalLogger.w(TAG, R.string.log_sub_model_loop_failed, e.iteration, e.message)
             stepSink.finish(SubagentTaskStatus.FAILED, AgentLoopExitReason.ERROR)
             onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-            SubagentRunResult(
+            buildResult(
                 content = "",
                 error = e.message ?: "子代理模型调用失败",
                 status = SubagentTaskStatus.FAILED,
@@ -237,8 +313,8 @@ internal object SubagentRunner {
             if (shouldStop()) {
                 stepSink.finish(stoppedStatus, AgentLoopExitReason.CANCELLED)
                 onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-                SubagentRunResult(
-                    "",
+                buildResult(
+                    content = "",
                     error = "生成已停止",
                     status = stoppedStatus,
                     exitReason = AgentLoopExitReason.CANCELLED
@@ -247,7 +323,7 @@ internal object SubagentRunner {
                 LocalLogger.w(TAG, R.string.log_sub_execution_error, e.message)
                 stepSink.finish(SubagentTaskStatus.FAILED, AgentLoopExitReason.ERROR)
                 onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-                SubagentRunResult(
+                buildResult(
                     content = "",
                     error = e.message ?: "子代理执行失败",
                     status = SubagentTaskStatus.FAILED,
@@ -342,7 +418,10 @@ internal class SubagentDelegateScope(
     internal val agentToolBeforeCall: (suspend (Map<String, Any>, Int) -> String?)? = null,
     internal val agentToolAfterCall: (suspend (Map<String, Any>, Map<String, Any>, Int) -> Unit)? = null,
     /** 子代理执行代次绑定的写操作回执控制器；为空时不记回执。 */
-    internal val operationController: AgentOperationController? = null
+    internal val operationController: AgentOperationController? = null,
+    /** 子代理自己的验收契约；与主任务共享预算，但条件独立保存。 */
+    internal val taskAcceptance: AgentTaskAcceptanceController? = null,
+    internal val progressMonitor: ProgressMonitor? = null
 )
 
 /**

@@ -24,7 +24,7 @@ class AgentHarnessM0Test {
         assertEquals(
             listOf(
                 "H01", "H02", "H03", "H04a", "H04b", "H04c", "H04d", "H05", "H06",
-                "H09", "H09b", "H12", "H13", "H14", "H15", "H16", "H18"
+                "H09", "H09b", "H12", "H13", "H14", "H15", "H16", "H17", "H18"
             ),
             scenarios.map { it.id }
         )
@@ -141,6 +141,15 @@ class AgentHarnessM0Test {
         assertEquals(true, h16.actualAssertions["subagent_also_denied"])
         assertTrue("M5 权限与动态候选刷新应转为强制回归", h16.deviations.isEmpty())
 
+        // M6：两个写同一资源的子任务串行，后到者重检版本且不覆盖新内容。
+        val h17 = M0ScenarioRunner.run(byId.getValue("H17"))
+        assertEquals("WAITING_USER", h17.observedExitReason)
+        assertEquals(false, h17.observedReportedSuccess)
+        assertEquals(true, h17.actualAssertions["same_resource_serialized"])
+        assertEquals(true, h17.actualAssertions["resource_version_rechecked"])
+        assertEquals(true, h17.actualAssertions["no_overwrite"])
+        assertEquals(true, h17.actualAssertions["second_needs_review"])
+        assertTrue("M6 资源串行与版本重检应转为强制回归", h17.deviations.isEmpty())
     }
 
     @Test
