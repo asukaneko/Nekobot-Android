@@ -2,6 +2,40 @@
 
 本文件记录 Nekobot Android 应用的版本变更。
 
+## v0.9.5 - 2026-12-20
+
+### 新增
+
+- 项目中心、任务面板、本地模型页与 Agent 快捷工具栏编辑器补充空状态提示。
+- 首页布局选择改为预览确认弹窗。
+- 工作集编辑弹窗支持自定义文案，并在项目中心增加入口。
+
+### 重构
+
+- 工作集选择器改为底部弹窗，使用单选语义与更多操作菜单。
+- 角色编辑页重构并折叠可选配置。
+
+### 优化
+
+- Agent 欢迎页复用聊天输入栏，创建会话前可选择模型、添加附件与表情。
+- Agent 首页与模式卡片视觉更精简。
+- 样式设置顶部实时预览聊天气泡。
+- Agent 数值设置改为弹窗确认后保存。
+- 优化模型编辑步骤提示与快捷工具栏编辑弹窗界面。
+
+### English
+
+- Added empty states to the project center, task panel, local model page, and Agent quick toolbar editor.
+- Home layout selection now uses a preview confirmation dialog.
+- Workspace set editing dialogs support custom text, with an entry point in the project center.
+- Refactored the workspace set picker into a bottom sheet with radio semantics and an overflow menu.
+- Refactored the character editor, collapsing optional settings.
+- Agent welcome page now reuses the chat input bar, allowing model selection, attachments, and emoji before creating a session.
+- Simplified the visuals of the Agent home page and mode cards.
+- Live chat bubble preview at the top of style settings.
+- Agent numeric settings now save after confirmation in a dialog.
+- Improved model editing step hints and the quick toolbar editor UI.
+
 ## v0.9.4 - 2026-12-19
 
 ### 新增
