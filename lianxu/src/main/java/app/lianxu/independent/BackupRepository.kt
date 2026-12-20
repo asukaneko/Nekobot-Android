@@ -21,7 +21,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private val companionTables=listOf("companion_state","companion_sources","companion_blocks","companion_uses","companion_opportunities","companion_receipts","companion_action_learning")
     private val order=base+extra+companionTables
     // One-off migration markers travel as global settings, so a full backup never stops on them and a restore never reruns the migration.
-    private val globalKeys=setOf(ReplyDelay.KEY,DailyPlanSettings.KEY,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,LocalUpdateReceipt.KEY,MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
+    private val globalKeys=setOf(ReplyDelay.KEY,DailyPlanSettings.KEY,QuietHours.KEY,"nickname","compact","diagnostic-detailed",EXPORT_DETAIL_PREF,MemoryRules.KEY,UserPersona.KEY,"local-update-receipt-v1",MemoryForgetting.RECALL_DEFAULT_MIGRATED,UserAvatarData.KEY,ChatImages.SWITCH,ChatImages.SWITCH_REVISION,ToolboxPreferences.ORDER_KEY,ToolboxPreferences.VIDEO_KEY,ToolboxPreferences.VIDEO_REVISION)
     private val legacy=RoleArchiveRepository(store)
     private val repo=ProcessingRepository(store)
     private fun ownerFilter(table:String)=when(table){
@@ -57,7 +57,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
      */
     private val derivedPrefixes=listOf(Store.DRAFT_GENERATION,"relationship-cache:","memory-core-set:","memory-vectors-v1:")
     private val excludedPrefs=derivedPrefixes+listOf(ReplyDelay.WAIT_PREFIX,ReplyDelay.BATCH_PREFIX,Stickers.PIN_PREFIX,ROLE_MAP,FOLLOW_PREFIX,ChatUnread.KEY_PREFIX,"memory-tools:",ChatLedger.ERROR_PREFIX,ContactFailures.ERROR_PREFIX,ModelStatusStore.PREFIX,"memory-batch-failure:","model-vault-generation:")
-    private fun ignored(key:String)=listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
+    private fun ignored(key:String)=key==ToolRegistry.PREF || listOf(ChatToolJournal.PREFIX,ChatReplyQuote.PREFIX,OrderedChatReply.PREFIX).any{key.startsWith(it)}
     private fun snapshot(db:SQLiteDatabase,id:String,files:MutableMap<String,BackupAssetSource>,valid:()->Unit={}):JsonObject {
         val friend=db.rawQuery("SELECT * FROM friends WHERE id=?",arrayOf(id)).use{check(it.moveToFirst()){ "角色已不存在" };row(it)}
         val tables=JsonObject();order.forEach{table->tables.add(table,if(table=="companion_uses")JsonArray() else rows(db,table,id))}
@@ -93,6 +93,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
             valid();val path=c.getString(0);val size=c.getInt(3);require(size>=0);val name="assets/${files.size}.bin";files[name]=BackupAssetSource(size.toLong()){RoleAssets.stream(db,id,path,size,valid)}
             assets.add(JsonObject().apply{addProperty("path",c.getString(0));addProperty("kind",c.getString(1));addProperty("mime",c.getString(2));addProperty("entry",name)})
         }}
+        ResearchBackup.export(db,id,tables,assets,files)
         return JsonObject().apply{add("character",friend);add("tables",tables);add("preferences",preferences);add("assets",assets)}
     }
     /** Keys are only ever exported sealed with the user's backup password. */
@@ -105,12 +106,12 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val settings=JsonObject();if(id==null){
             val represented=roles.flatMap{it.asJsonObject["preferences"].asJsonObject.keySet()}.toSet()
             prefs(db).forEach{(k,v)->when{ k in globalKeys->settings.addProperty(k,v);k in represented||ignored(k)->Unit;else->error("存在尚未分类的持久设置，已停止以避免生成不完整备份") }}
+            ToolRegistry.portableBuiltin(db)?.let { settings.addProperty(ToolRegistry.BILIBILI_BACKUP, it) }
         }
         settings[ToolboxPreferences.ORDER_KEY]?.let { stored ->
-            val order=ToolboxPreferences.order(stored.asString)
-            if(order.last()=="stickers")settings.addProperty(ToolboxPreferences.ORDER_KEY,ToolboxPreferences.encodeOrder(order.dropLast(1)))
+            settings.addProperty(ToolboxPreferences.ORDER_KEY,ToolboxPreferences.forBackup(stored.asString))
         }
-        val models=JsonArray();val selections=JsonObject();if(id==null){val saved=vault.backup(includeKeys);saved.first.forEach{models.add(modelJson(it,includeKeys))};saved.second.forEach{(p,v)->selections.addProperty(p.key,v)}}
+        val models=JsonArray();val selections=JsonObject();if(id==null){val saved=vault.backup(includeKeys);saved.first.forEach{models.add(modelJson(it,includeKeys))};saved.second.forEach{(p,v)->if (p != ModelPurpose.RESEARCH || v.isNotEmpty()) selections.addProperty(p.key,v)}}
         val root=JsonObject().apply{addProperty("scope",if(id==null)"all" else "role");add("roles",roles);add("preferences",settings);add("models",models);add("selections",selections);addProperty("includesKeys",includeKeys)}
         StickerBackup.export(store,db,root,sources)
         val safe=if(includeKeys)BackupKeySeal.seal(root,requireNotNull(password))else root
@@ -127,8 +128,11 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         val key=if(j.has("key"))j["key"].asString else null;require(key==null||key.length<=4096&&key.none{it.isWhitespace()||it.code<32}){"密钥字段格式无效"};BackupModel(config,key)
     }
     private fun validate(db:SQLiteDatabase,root:JsonObject,files:Map<String,ByteArray>,valid:()->Unit={}){
-        require(root["preferences"].asJsonObject.keySet().all{it in globalKeys})
-        root["preferences"].asJsonObject.entrySet().forEach{(k,v)->require(v.isJsonPrimitive&&v.asJsonPrimitive.isString);when(k){ReplyDelay.KEY->require(ReplyDelay.parse(v.asString)!=null);DailyPlanSettings.KEY->DailyPlanSettings.decode(v.asString);QuietHours.KEY->QuietHours.decode(v.asString);ToolboxPreferences.ORDER_KEY->ToolboxPreferences.order(v.asString);ToolboxPreferences.VIDEO_KEY->ToolboxPreferences.VideoMode.valueOf(v.asString);"compact"->require(v.asString in setOf("true","false"));ChatImages.SWITCH->require(v.asString in setOf("0","1"));ChatImages.SWITCH_REVISION,ToolboxPreferences.VIDEO_REVISION->require(v.asString.length<=80);"diagnostic-detailed",EXPORT_DETAIL_PREF->require(v.asString in setOf("0","1"));"nickname"->require(v.asString.length in 1..80);MemoryRules.KEY->require(MemoryRules.from(JSONObject(v.asString)).valid());UserPersona.KEY->UserPersona.decode(v.asString);LocalUpdateReceipt.KEY->LocalUpdateReceipt.decode(v.asString);MemoryForgetting.RECALL_DEFAULT_MIGRATED->require(v.asString=="true");UserAvatarData.KEY->require(v.asString.length<=UserAvatarData.MAX_ENCODED){"本人头像资料过大"}}}
+        val portable = root["preferences"].asJsonObject[ToolRegistry.BILIBILI_BACKUP]
+        if(portable != null) require(root["scope"].asString=="all" && portable.isJsonPrimitive &&
+            portable.asJsonPrimitive.isString && portable.asString in setOf("enabled","disabled"))
+        require(root["preferences"].asJsonObject.keySet().all{it in globalKeys || it==ToolRegistry.BILIBILI_BACKUP})
+        root["preferences"].asJsonObject.entrySet().forEach{(k,v)->require(v.isJsonPrimitive&&v.asJsonPrimitive.isString);when(k){ReplyDelay.KEY->require(ReplyDelay.parse(v.asString)!=null);DailyPlanSettings.KEY->DailyPlanSettings.decode(v.asString);QuietHours.KEY->QuietHours.decode(v.asString);ToolboxPreferences.ORDER_KEY->ToolboxPreferences.order(v.asString);ToolboxPreferences.VIDEO_KEY->ToolboxPreferences.VideoMode.valueOf(v.asString);"compact"->require(v.asString in setOf("true","false"));ChatImages.SWITCH->require(v.asString in setOf("0","1"));ChatImages.SWITCH_REVISION,ToolboxPreferences.VIDEO_REVISION->require(v.asString.length<=80);"diagnostic-detailed",EXPORT_DETAIL_PREF->require(v.asString in setOf("0","1"));"nickname"->require(v.asString.length in 1..80);MemoryRules.KEY->require(MemoryRules.from(JSONObject(v.asString)).valid());UserPersona.KEY->UserPersona.decode(v.asString);"local-update-receipt-v1"->require(v.asString.length<=200);MemoryForgetting.RECALL_DEFAULT_MIGRATED->require(v.asString=="true");UserAvatarData.KEY->require(v.asString.length<=UserAvatarData.MAX_ENCODED){"本人头像资料过大"}}}
         val configs=models(root);require(configs.map{it.config.id}.distinct().size==configs.size)
         backupPurposeSelections(root["selections"].asJsonObject).values.forEach{id->require(id.isEmpty() || configs.any{it.config.id==id})}
         val ids=hashSetOf<String>();val used=hashSetOf<String>()
@@ -303,11 +307,15 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun cv(row:JsonObject)=ContentValues().apply{row.entrySet().forEach{(k,v)->when{v.isJsonNull->putNull(k);v.asJsonPrimitive.isNumber->if(k in setOf("half_life_days","anchor_clarity"))put(k,v.asDouble)else put(k,RoleArchive.integer(v));else->put(k,v.asString)}}}
     suspend fun commit(plan:Preview,confirmed:Boolean=false,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={},password:CharArray?=null):List<String> =withContext(Dispatchers.IO){
         val pack=plan.pack
+        if(plan.mode=="REPLACE"){
+            if(pack.all)ResearchRuntime.cancelAll(store) else plan.target?.let{ResearchRuntime.cancelRole(store,it)}
+        }
         val valid={check(lease.isActive()){ "导入已取消" };checkpoint()}
         // Only a full replace puts the package's keys to use, so only then is the backup password needed.
         val keysRoot=if(plan.mode=="REPLACE"&&pack.all&&BackupKeySeal.sealed(pack.root)) BackupKeySeal.open(pack.root,password) else pack.root
         AppMutationGate.read {
         require(plan.mode!="REPLACE"||confirmed){"覆盖需要明确确认"};if(plan.mode=="REPLACE"){if(pack.all)store.memorySummary.requireAllEditable()else store.memorySummary.requireEditable(requireNotNull(plan.target))};val db=store.writableDatabase;var staged:ModelVault.Prepared?=null
+        val newStickerFiles = mutableSetOf<String>()
         db.beginTransaction();var committed=false
         try {
             check(lease.isActive()){ "导入已取消" };LocalStep.RECHECK.observe { require(contentDigest(pack,assetHashes(pack.files,valid))==plan.contentDigest){"备份内容已变化，请重新预览"};require(fingerprint(db,plan.mode,pack.all,plan.target,valid)==plan.fingerprint){"资料或配置已变化，请重新预览"};validate(db,pack.root,pack.files,valid) }
@@ -327,12 +335,19 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 buildList { while (rows.moveToNext()) add(rows.getString(0)) }
             } else emptyList()
             if(fullReplace){staged=LocalStep.STAGE_MODELS.observe { vault.prepareRestore(models(keysRoot),backupPurposeSelections(pack.root["selections"].asJsonObject),pack.includesKeys) };clearAll(db);checkpoint()}
-            StickerBackup.restore(store,db,pack.root,pack.files,fullReplace,valid)
+            StickerBackup.restore(store,db,pack.root,pack.files,fullReplace,newStickerFiles,valid)
             val imported=LocalStep.RESTORE_ROWS.observe { pack.roles.map{v->val old=v.asJsonObject;val target=if(plan.mode=="REPLACE"&&!pack.all)plan.target!! else UUID.randomUUID().toString();if(plan.mode=="REPLACE"&&!pack.all)clearRole(db,target);restore(db,old,target,pack.files,valid,plan.assetDigests);if(plan.mode=="REPLACE"&&!pack.all)Store.replaceDraftGeneration(db,target);target} }
             if(fullReplace){
+                val settings=pack.root["preferences"].asJsonObject
+                ToolRegistry.restoreBuiltin(db,settings[ToolRegistry.BILIBILI_BACKUP]?.asString)
+                settings.entrySet().forEach{(k,v)->when(k){
+                    UserAvatarData.KEY -> restoredAvatar?.let{pref(db,k,it)}
+                    ToolRegistry.BILIBILI_BACKUP -> Unit
+                    else -> pref(db,k,v.asString)
+                }}
                 val restored = pack.roles.map { it.asJsonObject["character"].asJsonObject["id"].asString }.zip(imported).toMap()
                 localLinks.forEach { value -> remapRestoredRole(value, restored)?.let { (key, json) -> pref(db, key, json) } }
-                pack.root["preferences"].asJsonObject.entrySet().forEach{(k,v)->if(k==UserAvatarData.KEY){restoredAvatar?.let{pref(db,k,it)}}else pref(db,k,v.asString)};pref(db,vault.generationKey,staged!!.generation)
+                pref(db,vault.generationKey,staged!!.generation)
                 // This database already has the current schema; an older backup without the marker must not reopen proactive recall later.
                 pref(db,MemoryForgetting.RECALL_DEFAULT_MIGRATED,"true")}
             checkpoint()
@@ -342,6 +357,8 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 else db.endTransaction()
                 committed=true
             }
+            if (plan.mode=="REPLACE" && pack.all) OnDemandBrowser.closeAll()
+            else replaced.forEach(OnDemandBrowser::closeRole)
             finishRestoreStep { Stickers.collect(store) }
             replaced.forEach{id->
                 finishRestoreStep { ChatReplyNotifications.cancelForRole(store.applicationContext,id) }
@@ -352,6 +369,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         }finally{
             try{if(!committed && db.inTransaction())db.endTransaction()}finally{
                 // A failed/uncertain SQLite commit must never delete the generation it may have published.
+                if (!committed && !db.inTransaction()) finishRestoreStep { StickerBackup.discardUncommittedFiles(store,newStickerFiles) }
                 if(!committed)staged?.let{if(vault.isActive(it)==false)vault.abort(it)}
             }
         }
@@ -366,6 +384,7 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     }
     suspend fun deleteRole(plan:RoleDeletion,confirmed:Boolean,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={})=withContext(Dispatchers.IO){
         require(confirmed){"删除角色需要再次确认"}
+        ResearchRuntime.cancelRole(store, plan.friendId)
         // Keep other characters' in-flight config epochs valid; serialize only the local transaction.
         AppMutationGate.read{
             val db=store.writableDatabase;db.beginTransaction()
@@ -376,14 +395,18 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
                 clearRole(db,plan.friendId);checkpoint()
                 check(lease.commit{db.setTransactionSuccessful();true}){"删除已取消"}
             }finally{db.endTransaction()}
+            OnDemandBrowser.closeRole(plan.friendId)
             Stickers.collect(store)
             ChatReplyNotifications.cancelForRole(store.applicationContext,plan.friendId)
             BreezeVoiceAccount(store.applicationContext).clearRole(plan.friendId)
         }
     }
     private fun clearRole(db:SQLiteDatabase,id:String){
+        db.delete("research_tasks","friend_id=?",arrayOf(id))
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
         db.delete("preferences","key IN (?,?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,Store.DRAFT_GENERATION+id,ReplyDelay.WAIT_PREFIX+id))
+        db.delete("preferences","key IN (SELECT ? || id FROM companion_opportunities WHERE role=?)",
+            arrayOf(ContactFailures.ERROR_PREFIX,id))
         ImageDisk.clearReadCache()
         fun ids(table:String)=db.rawQuery("SELECT id FROM $table WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val turnIds=ids("chat_turns");val batches=ids("memory_batches")
@@ -398,7 +421,10 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
     private fun clearAll(db:SQLiteDatabase){
         ImageDisk.clearReadCache()
         // Foreign key order also removes in-flight rows; none are imported or restarted.
-        (companionTables.reversed()+listOf("message_stickers","memory_vectors","image_observations","chat_images","memory_recall_state","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","message_state","memory_current","memory_candidates","memory_retired","memory_progress","memory_batches","processing_policies","chat_memory_pills","role_assets","chat_turns","messages","friends","preferences")).forEach{db.delete(it,null,null)}
+        (companionTables.reversed()+listOf("memory_vectors","image_observations","chat_images","memory_recall_state","memory_operations","memory_batch_reviews","candidate_injections","message_reasoning","message_state","memory_current","memory_candidates","memory_retired","memory_progress","memory_batches","processing_policies","chat_memory_pills","role_assets","chat_turns","messages","friends")).forEach{db.delete(it,null,null)}
+        db.delete("research_tasks",null,null)
+        db.delete("research_disabled",null,null)
+        db.delete("preferences","key<>?",arrayOf(ToolRegistry.PREF))
     }
     private fun restore(db:SQLiteDatabase,role:JsonObject,id:String,files:Map<String,ByteArray>,checkpoint:()->Unit,hashes:Map<String,String>){
         val oldId=role["character"].asJsonObject["id"].asString;val tables=role["tables"].asJsonObject
@@ -419,11 +445,12 @@ internal class BackupRepository(private val store:Store,private val vault:ModelV
         tables["image_observations"]?.asJsonArray?.forEach{strings[it.asJsonObject["id"].asString]=UUID.randomUUID().toString()}
         val map=BackupRemapper(oldId,id,strings,messages)
         db.insertOrThrow("friends",null,cv(map.json(role["character"]).asJsonObject.apply{addProperty("id",id)}))
-        role["assets"].asJsonArray.forEach{v->checkpoint();val a=v.asJsonObject;val key=a["entry"].asString;BackupAssetIO.open(files,key).use{RoleAssets.restoreStream(db,id,a["path"].asString,a["kind"].asString,a["mime"].asString,it,BackupAssetIO.length(files,key),hashes.getValue(key),checkpoint)}}
+        role["assets"].asJsonArray.forEach{v->checkpoint();val a=v.asJsonObject;if(ResearchBackup.matches(a))return@forEach;val key=a["entry"].asString;BackupAssetIO.open(files,key).use{RoleAssets.restoreStream(db,id,a["path"].asString,a["kind"].asString,a["mime"].asString,it,BackupAssetIO.length(files,key),hashes.getValue(key),checkpoint)}}
         for(table in order-"companion_uses"){for(value in (tables[table]?.asJsonArray?:JsonArray())){checkpoint();val row=map.json(if(table=="memory_operations")portableOperation(value.asJsonObject)else value).asJsonObject
             if(table=="processing_policies"){val p=ProcessingPolicy.from(JSONObject(row["json"].asString));row.addProperty("json",p.json().toString())}
             db.insertOrThrow(table,null,cv(row))
         }}
+        ResearchBackup.restore(db,id,tables,role["assets"].asJsonArray,files,messages,strings)
         role["preferences"].asJsonObject.entrySet().forEach{(key,value)->pref(db,map.preferenceKey(key),if(key.startsWith(ChatToolJournal.PREFIX))map.toolDisplayValue(value.asString) else map.preferenceValue(value.asString))}
         ChatUnread.markRestored(db,id)
         CompanionRepository(store).relationship(db,id)

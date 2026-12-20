@@ -36,6 +36,8 @@ class MemoryV2UiTest {
         fun scroll()=ui.onNodeWithTag("memory-list").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
         ui.onNodeWithTag("memory-timeline").assertIsDisplayed()
         ui.onNodeWithTag("memory-tab-hers").assertIsSelected()
+        ui.onNodeWithText("共 ${before.size} 条关于你的事").assertIsDisplayed()
+        ui.onAllNodesWithText("记于 ",substring=true).onFirst().assertExists()
         ui.onNodeWithTag("memory-list").performScrollToIndex(6);val hers=scroll();assertTrue(hers>0)
         ui.onNodeWithTag("memory-tab-mine").performClick()
         ui.onNodeWithTag("memory-list").performScrollToIndex(7);val mine=scroll();assertTrue(mine>0)
@@ -47,6 +49,25 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("memory-text").performTouchInput{swipeLeft()};ui.onNodeWithTag("memory-text").assertTextContains("滑屏不能丢失的合成草稿");hideIme();ui.onNodeWithText("取消").performClick()
         ui.onNodeWithTag("memory-tab-mine").assertIsSelected();assertEquals(before,runBlocking{repo.memories("seed-lin")})
     }
+    @Test fun overviewOpensThePendingProposalAndKeepsBothMemoryTabs() {
+        ui.waitUntil(15000){app().ready}
+        val vm=app()
+        val repo=vm.processing
+        runBlocking {
+            val proposal=StoredMemory("overview-proposal","seed-lin",MemoryCategory.USER_PROFILE,"周末喜欢去书店")
+            repo.tx{repo.candidate(it,"seed-lin",null,proposal,"待核对","overview-proposal")}
+            vm.refreshProcessing()
+        }
+        ui.runOnIdle{vm.open("processing-role","seed-lin")}
+        ui.waitUntil(10000){ui.onAllNodesWithTag("memory-review-shortcut").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("1 条提案待确认").assertIsDisplayed()
+        ui.onNodeWithTag("memory-review-shortcut").performClick()
+        ui.onNodeWithTag("candidate-accept-overview-proposal").performScrollTo().assertExists()
+        ui.onNodeWithTag("back").performClick()
+        ui.onNodeWithTag("memory-tab-hers").assertIsSelected()
+        ui.onNodeWithTag("memory-tab-mine").assertExists()
+    }
+
     @Test fun verifiedTimelineLinkOpensTheOtherDetailAndLockPersists(){
         ui.waitUntil(15000){app().ready};val vm=app();val role="seed-lin";val repo=vm.processing
         runBlocking {
@@ -63,6 +84,7 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("friend-row-$role").performScrollTo().performClick()
         ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-link-film-rain").fetchSemanticsNodes().isNotEmpty()}
+        shot("polish-timeline")
         ui.onNodeWithTag("memory-link-film-rain").performClick()
         ui.onNodeWithText("那天一直下雨").assertIsDisplayed()
         ui.onNodeWithTag("memory-detail-menu").performClick()
@@ -89,6 +111,11 @@ class MemoryV2UiTest {
         ui.onNodeWithText("保存").performClick()
         ui.waitUntil(10_000){runBlocking{repo.policy(role).first.coreGoal==1500}}
         ui.onNodeWithTag("processing-sources").assertExists()
+        hideIme()
+        ui.waitUntil(5000) {
+            androidx.core.view.ViewCompat.getRootWindowInsets(ui.activity.window.decorView)
+                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) != true
+        }
         ui.dismissMemoryMaintenance()
         ui.onNodeWithTag("memory-timeline").assertExists()
         ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()

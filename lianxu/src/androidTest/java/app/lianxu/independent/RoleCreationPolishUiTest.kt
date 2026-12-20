@@ -84,9 +84,6 @@ class RoleCreationPolishUiTest {
                 }
             }}
             runBlocking{Store(context,"$namespace.db").use{store->
-                val updates = LocalUpdateRepository(store)
-                val installed = InstalledBuild.read(context).versionCode
-                if (updates.pending(installed) != null) updates.acknowledge(installed)
                 val local=ModelVault(context,namespace,store)
                 local.save(memory,memoryKey);local.setPurpose(ModelPurpose.MEMORY,memory.id)
                 local.save(vision,visionKey);local.setPurpose(ModelPurpose.AUX_VISION,vision.id)

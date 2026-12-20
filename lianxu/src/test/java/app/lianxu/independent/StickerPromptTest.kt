@@ -19,6 +19,15 @@ class StickerPromptTest {
         assertEquals("[表情：捂脸猫]",snap.summary)
         assertTrue(snap.copy(label="").context.contains("未知"))
     }
+    @Test fun pinnedNetworkCardKeepsLegacyBackupReadableAndCustomOrderIntact(){
+        val reordered=listOf("stickers","memory","video","image","contact")
+        val imported=org.json.JSONArray(reordered+"network").toString()
+        assertEquals(reordered,ToolboxPreferences.order(imported))
+        assertEquals(org.json.JSONArray(reordered).toString(),ToolboxPreferences.forBackup(imported))
+        val old="""["video","contact","memory","image"]"""
+        assertEquals(old,ToolboxPreferences.forBackup(old))
+        assertThrows(IllegalArgumentException::class.java){ToolboxPreferences.order(org.json.JSONArray(reordered+listOf("network","network")).toString())}
+    }
     @Test fun oldToolboxOrderAndVoiceEraRemainReadable(){
         val old="""["video","contact","memory","image"]"""
         assertEquals(listOf("video","contact","memory","image","stickers"),ToolboxPreferences.order(old))

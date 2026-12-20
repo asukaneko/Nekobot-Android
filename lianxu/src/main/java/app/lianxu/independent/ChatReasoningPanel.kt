@@ -224,14 +224,14 @@ internal fun memoryPeekOf(saved:StoredMemory?):ChatMemoryPeek = when{
     else->ChatMemoryPeek.Saved(saved.text)
 }
 
-@Composable internal fun ChatToolActivities(items:List<ChatToolActivity>,modifier:Modifier=Modifier,capsules:Boolean=true,loadMemory:(suspend(String)->StoredMemory?)?=null,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null){
+@Composable internal fun ChatToolActivities(items:List<ChatToolActivity>,modifier:Modifier=Modifier,capsules:Boolean=true,loadMemory:(suspend(String)->StoredMemory?)?=null,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,completedReply:Boolean=false){
     if(items.isEmpty())return
     Column(modifier){
         items.forEachIndexed{index,item->
             if(item.before.isNotBlank())Surface(shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
                 Text(item.before,Modifier.padding(UiSpace.bubble).testTag("tool-before-${item.id}"),style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
             }
-            if(capsules)ChatToolReceipt(item,loadMemory=loadMemory,loadRecall=loadRecall,first=index==0,last=index==items.lastIndex)
+            if(capsules && !(completedReply && item.belowReply()))ChatToolReceipt(item,loadMemory=loadMemory,loadRecall=loadRecall,first=index==0,last=index==items.lastIndex)
         }
     }
 }

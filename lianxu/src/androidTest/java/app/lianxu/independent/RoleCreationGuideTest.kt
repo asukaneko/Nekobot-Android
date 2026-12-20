@@ -50,8 +50,6 @@ class RoleCreationGuideTest {
             }}
             runBlocking{Store(context,"$namespace.db").use{store->
                 if(description.methodName in setOf("existingUsersKeepTheirOriginalFormAndData","aNewOrdinaryFormNeverReusesAnEarlierSavedCreation"))store.add(listOf(Friend("keep-existing","已有合成角色","不修改")),false)
-                val code = InstalledBuild.read(context).versionCode
-                if (LocalReleaseNotes.forVersion(code) != null) LocalUpdateRepository(store).acknowledge(code)
             }}
         }
         override fun finished(description:Description){

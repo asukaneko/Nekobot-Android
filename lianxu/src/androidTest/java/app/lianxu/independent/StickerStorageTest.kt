@@ -62,7 +62,7 @@ class StickerStorageTest {
             db.execSQL("INSERT INTO messages(friend_id,body,mine,created) VALUES('previous','升级前原话',1,123)")
             db.version=23;store.close()
             val upgraded=store.writableDatabase
-            assertEquals(24,upgraded.version)
+            assertEquals(25,upgraded.version)
             assertEquals("升级前原话",upgraded.rawQuery("SELECT body FROM messages WHERE friend_id='previous'",null).use{it.moveToFirst();it.getString(0)})
             fun picture(color:Int):ByteArray {
                 val b=Bitmap.createBitmap(12,10,Bitmap.Config.ARGB_8888);b.eraseColor(color)

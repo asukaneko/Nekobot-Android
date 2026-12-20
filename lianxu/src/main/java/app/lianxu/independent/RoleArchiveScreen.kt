@@ -120,6 +120,7 @@ private class PendingBackup(val archive:BackupRepository.Export?=null,val bytes:
                         }
                     }
                     BackupImportCard(summary,mode,vm.friends,mode=="REPLACE"&&!pack.all,target,impact,!busy,
+                        rows=remember(pack,impact!=null){if(impact==null) emptyList() else importRoleRows(pack)},
                         chooseMode={chooseMode=true},selectTarget={target=it;clearPreview()},preview={plan()},
                         apply={if(mode=="REPLACE")confirm=true else apply(false)})
 

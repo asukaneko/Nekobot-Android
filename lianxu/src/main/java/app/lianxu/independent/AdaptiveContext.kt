@@ -2,6 +2,17 @@ package app.lianxu.independent
 
 import com.google.gson.Gson
 
+internal inline fun fittingPrefix(size:Int, fits:(Int)->Boolean):Int {
+    if(size<=1 || fits(size))return size
+    var low=1
+    var high=size-1
+    while(low<high){
+        val mid=low+(high-low+1)/2
+        if(fits(mid))low=mid else high=mid-1
+    }
+    return low
+}
+
 /** Local planning only. The ratios and relevance floor are conservative starting values, not learned optima. */
 internal object AdaptiveContext {
     const val TRIGGER = 0.80

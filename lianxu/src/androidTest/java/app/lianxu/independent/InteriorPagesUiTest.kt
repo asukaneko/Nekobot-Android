@@ -40,8 +40,6 @@ class InteriorPagesUiTest {
                 override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult=error("No chat request is permitted in native visual acceptance")
             }}
             runBlocking{Store(context,database).use{store->
-                val code = InstalledBuild.read(context).versionCode
-                if (LocalReleaseNotes.forVersion(code) != null) LocalUpdateRepository(store).acknowledge(code)
                 store.add(listOf(first,second,third),false)
                 store.exchange(first,"今天下班后走了很久，终于慢慢放松下来。","那就把今天的疲惫留在路上吧。走到了什么样的地方？")
                 store.exchange(first,"河边。风有一点凉，但很舒服。","听起来是很适合放空的傍晚。下次也留一点这样的时间给自己。")
@@ -97,6 +95,17 @@ class InteriorPagesUiTest {
     }
     private fun open(page:String,id:String=first.id){ui.runOnIdle{vm.open(page,id)};ui.waitForIdle()}
 
+    @Test fun contactsShowOneCreateActionBelowRoleList() {
+        ui.onNodeWithTag("tab-1").performClick()
+        ui.onNodeWithTag("add-menu").assertDoesNotExist()
+        ui.onNodeWithText("全部角色 · ${vm.friends.size} 位").assertIsDisplayed()
+        val create=ui.onNodeWithText("创建新角色")
+        create.performScrollTo().assertIsDisplayed()
+        shot("polish-contacts")
+        create.performClick()
+        ui.onNodeWithTag("friend-name").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun allReachablePagesAndImportantInteractions(){
         ui.onNodeWithTag("home-title").assertTextEquals("恋叙");shot("01-chat-home")
         ui.onNodeWithTag("add-menu").performClick();shot("02-add-menu")
@@ -150,7 +159,6 @@ class InteriorPagesUiTest {
         ui.runOnIdle{vm.home();vm.tab=2};ui.onNodeWithTag("settings-home").assertIsDisplayed();ui.onNodeWithTag("settings-display").assertDoesNotExist();shot("28-settings-directory")
         open("settings-info");shot("29-about")
         ui.onNodeWithText("第三方致谢").performScrollTo();shot("30-about-details")
-        open("settings-updates");shot("31-updates")
         ui.runOnIdle{vm.home();vm.tab=3};shot("32-my-profile")
         ui.onNodeWithText("保存资料").performScrollTo();shot("33-my-profile-fields")
         ui.runOnIdle{vm.home();vm.tab=0}

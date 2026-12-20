@@ -30,6 +30,8 @@ object ProviderPresets {
         ProviderPreset("moonshot-cn","Moonshot / Kimi · 中国大陆","https://api.moonshot.cn/v1","国内开放平台 Key，不与国际站或 Kimi Code 订阅混用。","models"),
         // Go 网关只认 reasoning_effort：enable_thinking:false 和 thinking:{type:disabled} 都返回 200 但不生效。
         ProviderPreset("opencode-go","OpenCode Go","https://opencode.ai/inference/go/openai/v1","Go 是面向 coding-agent 的套餐，普通聊天流量可能被监控，请自行判断。",modelsUrl="https://opencode.ai/inference/go/v1/models",openAiChatModelsOnly=true,modelsHint="目录取自官方地址，只列出 OpenAI 兼容聊天模型；套餐权限未实测。",thinkingParam="reasoning_effort",thinkingOff="none",thinkingOn="high"),
+        ProviderPreset("opendesign-go","OpenDesign Go","https://amr-link.open-design.ai/v1",
+            "OpenDesign Cloud API 兼容 OpenAI Chat Completions。可用模型与额度以当前工作空间的套餐为准。",modelsPath="models"),
         ProviderPreset("custom","自定义 OpenAI 兼容","","仅 HTTPS；标准 Bearer 鉴权。可尝试 /models，不支持时请手填。","models")
     )
     fun get(id:String)=all.firstOrNull {it.id==id} ?: all.last()

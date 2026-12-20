@@ -24,6 +24,7 @@ internal object ProviderCatalog {
         "qianfan"->ProviderInfo("百度千帆","baidu qianfan 文心 ernie",setOf("embedding-v1","tao-8k","bge-large-zh","bge-large-en","qwen3-embedding-0.6b","qwen3-embedding-4b"))
         "openai"->ProviderInfo("OpenAI","openai chatgpt",setOf("text-embedding-3-small","text-embedding-3-large","text-embedding-ada-002"))
         "opencode-go"->ProviderInfo("OpenCode Go","opencode go opencodego",sessionHeader=true)
+        "opendesign-go"->ProviderInfo("OpenDesign Go","opendesign opendesigngo corouter amr-link")
         "custom"->ProviderInfo("自定义服务","custom openai-compatible 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
         else->ProviderInfo(p.label.substringBefore(" · "),p.id)
     }

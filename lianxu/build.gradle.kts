@@ -37,7 +37,11 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.gson)
+    implementation(libs.okhttp)
+    implementation(libs.ksoup)
     testImplementation(libs.junit)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.okhttp.tls)
     testRuntimeOnly(libs.sqlite.jdbc)
     testImplementation(libs.android.json)
     androidTestImplementation(platform(libs.androidx.compose.bom))
@@ -45,4 +49,6 @@ dependencies {
     androidTestImplementation(libs.androidx.ui.test.manifest)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.okhttp.tls)
+    androidTestImplementation(libs.androidx.work.testing)
 }

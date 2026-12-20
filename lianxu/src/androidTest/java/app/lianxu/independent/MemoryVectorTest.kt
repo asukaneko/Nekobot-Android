@@ -64,7 +64,7 @@ class MemoryVectorTest {
         db.execSQL("INSERT INTO preferences VALUES('retained-setting','kept')")
         db.version=22;store.close()
         store=Store(c,name);repo=ProcessingRepository(store)
-        assertEquals(24,store.readableDatabase.version)
+        assertEquals(25,store.readableDatabase.version)
         assertEquals("kept",store.preference("retained-setting",""))
         assertEquals("",store.preference("memory-vectors-v1:a",""))
         assertEquals(m.id,repo.memories("a").single().id)
@@ -104,7 +104,7 @@ class MemoryVectorTest {
         val a=memory();val b=memory(friend="b");vault.setPurpose(ModelPurpose.EMBEDDING,config.id);val fake=Fake();val index=MemoryVectorIndex(repo,ModelAccess(vault),fake)
         index.index("a");index.index("b");assertEquals(setOf("${a.id}@1"),index.scores("a","query").keys)
         assertEquals(setOf("${b.id}@1"),index.scores("b","query").keys)
-        repo.manualSave("a",a.id,"changed",a.category,false,true,MemoryAbout.USER)
+        repo.manualSave("a",MemoryEditTarget(a),"changed",a.category,false,true,MemoryAbout.USER)
         val before=fake.requests.size;assertTrue(index.scores("a","query").isEmpty());assertEquals(before,fake.requests.size)
         index.index("a");val current=repo.memories("a").single();repo.tx{repo.saveMemory(it,current.copy(version=current.version+1,expiresAt=1))}
         assertTrue(index.scores("a","query").isEmpty());assertTrue(repo.references("a","changed",99).valid.isEmpty())
@@ -140,7 +140,7 @@ class MemoryVectorTest {
         val started=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>();val fake=Fake()
         fake.action={texts->started.complete(Unit);release.await();texts.map{doubleArrayOf(1.0,0.0)}}
         val index=MemoryVectorIndex(repo,ModelAccess(vault),fake);val job=launch(Dispatchers.IO){index.index("a")}
-        try{withTimeout(2000){started.await()};repo.manualSave("a",old.id,"current-tea",old.category,false,true,MemoryAbout.USER)}finally{release.complete(Unit);job.join()}
+        try{withTimeout(2000){started.await()};repo.manualSave("a",MemoryEditTarget(old),"current-tea",old.category,false,true,MemoryAbout.USER)}finally{release.complete(Unit);job.join()}
         val calls=fake.requests.size;assertTrue(index.scores("a","query").isEmpty());assertEquals(calls,fake.requests.size)
         assertEquals("current-tea",repo.memories("a").single().text)
     }

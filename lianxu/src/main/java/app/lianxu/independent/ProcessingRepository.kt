@@ -7,6 +7,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
+internal data class MemoryEditTarget(val id: String, val version: Int) {
+    constructor(memory: StoredMemory) : this(memory.id, memory.version)
+
+    fun requireCurrent(memory: StoredMemory?): StoredMemory =
+        memory?.takeIf { it.id == id && it.version == version && !it.userDeleted }
+            ?: throw ProcessingRejected("MEMORY_EDIT_CONFLICT")
+}
+
 class ProcessingRepository(val store:Store) {
     internal fun memoryRules(db:SQLiteDatabase):Pair<MemoryRules,Int> = db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(MemoryRules.KEY)).use{c->if(c.moveToFirst()){val j=JSONObject(c.getString(0));MemoryRules.from(j) to j.getInt("version")}else MemoryRules() to 0}
     suspend fun memoryRules()=read{memoryRules(it)}
@@ -28,13 +36,16 @@ class ProcessingRepository(val store:Store) {
             tx { db -> value(db).let { it to saveRules(db, it) } }
         }.first
     internal suspend fun <T> read(block:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO){AppMutationGate.read{block(store.readableDatabase)}}
-    internal suspend fun <T> tx(block:(SQLiteDatabase)->T):T=Diagnostics.span("db.transaction"){withContext(Dispatchers.IO){AppMutationGate.read{
+    internal suspend fun <T> tx(commitMonitor:Any?=null,block:(SQLiteDatabase)->T):T=Diagnostics.span("db.transaction"){withContext(Dispatchers.IO){AppMutationGate.read{
         val db=store.writableDatabase;val start=System.nanoTime();var success=false;Diagnostics.event("db.transaction.begin");db.beginTransaction()
-        try{val value=block(db);db.setTransactionSuccessful();success=true;value}
-        catch(e:Exception){Diagnostics.failure("db.transaction.failed",e);throw e}finally{
-            try{db.endTransaction();Diagnostics.event(if(success)"db.transaction.commit" else "db.transaction.rollback",elapsed=(System.nanoTime()-start)/1_000_000)}
-            catch(e:Exception){Diagnostics.failure("db.transaction.end_failed",e);throw e}
+        fun commit():T {
+            try{val value=block(db);db.setTransactionSuccessful();success=true;return value}
+            catch(e:Exception){Diagnostics.failure("db.transaction.failed",e);throw e}finally{
+                try{db.endTransaction();Diagnostics.event(if(success)"db.transaction.commit" else "db.transaction.rollback",elapsed=(System.nanoTime()-start)/1_000_000)}
+                catch(e:Exception){Diagnostics.failure("db.transaction.end_failed",e);throw e}
+            }
         }
+        if(commitMonitor==null) commit() else synchronized(commitMonitor){commit()}
     }}}
     internal fun policy(db:SQLiteDatabase,friendId:String):Pair<ProcessingPolicy,Int> = db.rawQuery("SELECT json,version FROM processing_policies WHERE friend_id=?",arrayOf(friendId)).use{if(it.moveToFirst())ProcessingPolicy.from(JSONObject(it.getString(0))) to it.getInt(1) else ProcessingPolicy() to 0}
     suspend fun policy(friendId:String)=read{policy(it,friendId)}
@@ -118,13 +129,14 @@ class ProcessingRepository(val store:Store) {
         db.insertWithOnConflict("memory_current",null,ContentValues().apply{put("id",m.id);put("friend_id",m.friendId);put("json",m.json().toString());put("version",m.version);put("valid",if(m.valid)1 else 0)},SQLiteDatabase.CONFLICT_REPLACE)
         Diagnostics.event("memory.write.staged",mapOf("character" to m.friendId,"memory" to m.id,"version" to m.version,"text" to Diagnostics.raw(m.text),"valid" to m.valid,"manual" to m.manual,"locked" to m.locked))
     }
-    suspend fun manualSave(friendId:String,id:String?,text:String,category:MemoryCategory,core:Boolean,locked:Boolean,about:MemoryAbout?=null,tags:List<String> = emptyList(),dueDate:String?=null,life:MemoryLife?=null,birthday:String?=null)=tx{db->
+    internal suspend fun manualSave(friendId:String,target:MemoryEditTarget?,text:String,category:MemoryCategory,core:Boolean,locked:Boolean,about:MemoryAbout?=null,tags:List<String> = emptyList(),dueDate:String?=null,life:MemoryLife?=null,birthday:String?=null)=tx{db->
         store.memorySummary.requireEditable(friendId)
-        require(text.isNotBlank()&&text.length<=8000);val old=id?.let{memory(db,friendId,it)?:error("Unknown memory")}
+        require(text.isNotBlank()&&text.length<=8000)
+        val old=target?.requireCurrent(memory(db,friendId,target.id))
         require(!category.modern||about!=null);require(old==null||old.category.modern==category.modern){"旧记录本轮不重分类"}
         val due=if(category.modern)MemoryFacets.dueDate(dueDate.orEmpty()) else null
         val annual=birthday?.trim()?.takeIf{it.isNotEmpty()}?.let{MemoryDates.monthDay(it)}
-        val value=StoredMemory(id?:"manual-${UUID.randomUUID()}",friendId,category,text,life?:old?.life?:MemoryLife.ACTIVE,core,locked,true,(old?.version?:0)+1,about=about,tags=if(category.modern)MemoryFacets.tags(tags) else emptyList(),dueExpression=due,dueDate=due,dateType=if(birthday==null)old?.dateType else if(annual!=null)"birthday" else null,annualMonthDay=if(birthday==null)old?.annualMonthDay else annual,eventDate=if(birthday==null)old?.eventDate else null,dateExpression=if(birthday==null)old?.dateExpression else annual,createdAt=old?.createdAt?:AppServices.companionClock(),importance=old?.importance)
+        val value=StoredMemory(old?.id?:"manual-${UUID.randomUUID()}",friendId,category,text,life?:old?.life?:MemoryLife.ACTIVE,core,locked,true,(old?.version?:0)+1,about=about,tags=if(category.modern)MemoryFacets.tags(tags) else emptyList(),dueExpression=due,dueDate=due,dateType=if(birthday==null)old?.dateType else if(annual!=null)"birthday" else null,annualMonthDay=if(birthday==null)old?.annualMonthDay else annual,eventDate=if(birthday==null)old?.eventDate else null,dateExpression=if(birthday==null)old?.dateExpression else annual,createdAt=old?.createdAt?:AppServices.companionClock(),importance=old?.importance)
         saveMemory(db,value);value
     }
     suspend fun setLock(friendId:String,id:String,locked:Boolean)=tx{db->store.memorySummary.requireEditable(friendId);val old=memory(db,friendId,id)?:error("Unknown memory");saveMemory(db,old.copy(locked=locked,version=old.version+1))}
@@ -178,18 +190,19 @@ class ProcessingRepository(val store:Store) {
         val values=usableMemories(db,friendId,all,pending)
         val clarity=MemoryForgetting.clarities(db,friendId,values,at,ensure=true)
         fun body(m:StoredMemory)=MemoryForgetting.text(m,clarity.getValue(m.id)){describe(m)}
+        fun available(m:StoredMemory)=clarity.getValue(m.id)>=20 && body(m).isNotBlank()
         val core=MemoryForgetting.core(this,db,friendId,values,clarity).map{PromptReference("核心记忆 ${it.id}@${it.version}",body(it),true,it.id,sources=it.evidence.map{e->e.source}.toSet())}
         val rules=memoryRules(db).first
         val limit=if(rules.adaptiveContext)values.size.coerceAtLeast(1)else rules.relatedCount
         val graph=MemoryAssociations(this)
         val coreIds=core.map{it.memoryId}.toSet()
-        val recalled=MemoryRecall.select(friendId,input,values.map{it.copy(core=it.id in coreIds)},graph.verified(db,friendId,values),limit,vectors).filter{clarity.getValue(it.memory.id)>=20&&body(it.memory).isNotBlank()}.sortedWith(compareByDescending<MemoryRecall.Hit>{it.score}.thenByDescending{clarity.getValue(it.memory.id)}).map{hit->
+        val recalled=MemoryRecall.select(friendId,input,values.map{it.copy(core=it.id in coreIds)},graph.verified(db,friendId,values),limit,vectors,::available).sortedWith(compareByDescending<MemoryRecall.Hit>{it.score}.thenByDescending{clarity.getValue(it.memory.id)}).map{hit->
             val m=hit.memory
             PromptReference("${if(hit.via==null)"关键词记忆" else "关联记忆"} ${m.id}@${m.version}",body(m),false,m.id,true,m.evidence.map{it.source}.toSet(),hit.score)
         }
         val retainedIds=MemoryReferenceHistory.retain(db,friendId,recentMessageIds(db,friendId))
         val already=(core+recalled).map{it.memoryId}.toSet()
-        val retained=retainedIds.mapNotNull{id->values.firstOrNull{it.id==id&&id !in already&&clarity.getValue(id)>=20&&body(it).isNotBlank()}}
+        val retained=retainedIds.mapNotNull{id->values.firstOrNull{it.id==id&&id !in already&&available(it)}}
             .take((limit-recalled.size).coerceAtLeast(0))
             .map{PromptReference("近期原话引用的记忆 ${it.id}@${it.version}",body(it),false,it.id,true,it.evidence.map{e->e.source}.toSet(),0.2)}
         MemoryReferenceHistory.snapshot(db,friendId,userMessageId,recalled.map{it.memoryId})

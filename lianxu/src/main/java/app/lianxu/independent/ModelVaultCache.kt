@@ -4,7 +4,7 @@ import androidx.compose.runtime.mutableStateMapOf
 
 /** Process-wide decrypted model configs and keys; wiped when settings change or the process dies. */
 internal object ModelVaultCache {
-    data class Snapshot(val directoryPath:String,val configs:List<ModelConfig>,val secrets:Map<String,String>) {
+    data class Snapshot(val directoryPath:String,val configs:List<ModelConfig>,val secrets:Map<String,String>,val readError:Boolean=false) {
         override fun toString()="Snapshot(directoryPath=$directoryPath, configs=${configs.size}, secrets=redacted)"
     }
     private val snapshots=mutableMapOf<String,Snapshot>()
@@ -24,7 +24,8 @@ internal object ModelVaultCache {
         return snapshot
     }
 
-    fun invalidate(namespace:String){snapshots.remove(namespace);versions[namespace]=(versions[namespace]?:0L)+1L}
+    fun selectionChanged(namespace:String){versions[namespace]=version(namespace)+1L}
+    fun invalidate(namespace:String){snapshots.remove(namespace);selectionChanged(namespace)}
 
     internal fun loadCount(namespace:String):Int=loads[namespace]?:0
     internal fun resetForTest(){snapshots.clear();loads.clear();versions.clear()}

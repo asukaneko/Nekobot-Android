@@ -113,7 +113,7 @@ internal class ProcessEvidence(private val dir: File, private val pid: Int, priv
         private val typeName=Regex("[A-Za-z_$][A-Za-z0-9_$.]{0,120}")
         private val pages=setOf("startup","home","settings","contacts","profile","chat","models","model-editor","model-providers","voice-studio",
             "create","detail","search","role-archive","search-detail","toolbox","models-purposes","processing-role","settings-memory","settings-info",
-            "settings-updates","role-prompts","role-learning","role-relationship","role-companion","role-voice","toolbox-image","toolbox-video",
+            "role-prompts","role-learning","role-relationship","role-companion","role-voice","toolbox-image","toolbox-video",
             "toolbox-memory","toolbox-contact","other")
         internal fun prune(dir:File,now:Long) {
             val files=dir.listFiles().orEmpty()

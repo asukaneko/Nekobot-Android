@@ -80,7 +80,7 @@ internal fun initializeTestModule(context:android.content.Context, hostModels:Ho
 }
 
 /** Instrumentation-only data/client injection; no credentials or fake reply in the production default. */
-class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,private val hostModels:HostModelBridge=HostModelBridge { emptyList() }):ExternalResource(){
+class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,private val hostModels:HostModelBridge=HostModelBridge { emptyList() }, @Suppress("UNUSED_PARAMETER") wrapFinalReply:Boolean=true):ExternalResource(){
     private val id=System.nanoTime().toString()
     val namespace="mock-chat-$id"
     val database="mock-chat-$id.db"
@@ -93,10 +93,6 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
         AppServices.databaseName=database;AppServices.vaultNamespace=namespace
         initializeTestModule(context, hostModels)
         seedLegacyTestRoles(context,database)
-        runBlocking { val store=Store(context,database); try {
-            val code=InstalledBuild.read(context).versionCode
-            if(LocalReleaseNotes.forVersion(code)!=null)LocalUpdateRepository(store).acknowledge(code)
-        } finally { store.close() } }
         ModelVault(context,namespace).apply{
             save(ModelConfig("fixture","合成测试服务","custom","https://example.invalid/v1","synthetic-model"),"synthetic-key-only")
             setPurpose(ModelPurpose.CHAT,"fixture")

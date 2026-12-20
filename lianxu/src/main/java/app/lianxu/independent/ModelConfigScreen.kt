@@ -151,13 +151,19 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
             screen="purposes"
         }
     }
+    val hostHadSecure = remember(activity) {
+        activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+    }
     DisposableEffect(lifecycle){
         val observer=LifecycleEventObserver {_,event->if(event==Lifecycle.Event.ON_STOP){reveal=false;duplicateToastId=null;state.clearResult()}}
         lifecycle.addObserver(observer)
-        onDispose{keyDraft.invalidate();lifecycle.removeObserver(observer);state.clearResult();activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
+        onDispose{keyDraft.invalidate();lifecycle.removeObserver(observer);state.clearResult();if(!hostHadSecure)activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
     }
     LaunchedEffect(screen) { if (screen != "edit") duplicateToastId = null }
-    SideEffect{if(reveal)activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
+    SideEffect{
+        if(reveal || hostHadSecure) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
     SoftPage(screen,{from,to->if(to=="overview" || from=="edit" && to=="providers")-1 else 1}){panel->
     if (panel == "voice-studio") {
         BreezeStudioScreen { screen = "overview" }
@@ -324,15 +330,40 @@ private val ThinkingSelected:Color @Composable get()=lerp(Paper,Ink,.08f)
                 if(embeddingEditor)Text("向量维度：自动，以模型实际返回为准。无需填写 4096，不向服务强发 dimensions 参数；不同维度不会混合计算。",Modifier.testTag("embedding-dimensions"),style=MaterialTheme.typography.bodyMedium,color=ConfigMuted)
                 }
                 ConfigPaper("3 · 验证这份配置"){
-                    if(embeddingEditor){
-                        TextButton(onClick={reveal=false;state.testEmbedding(draft(),enteredKey())},enabled=!state.busy,modifier=Modifier.heightIn(min=48.dp).testTag("config-test")){if(state.testing)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp) else Text(if(state.probe.phase==ProbePhase.FAILED)"重新测试向量连接" else "测试向量连接（返回维度）")}
-                    }else Row(Modifier.heightIn(min=48.dp).clickable(enabled=!state.busy,role=Role.Button){ProcessDiagnostics.action(ProcessAction.TEST_MODEL);reveal=false;state.request(draft(),enteredKey(),false)}.testTag("config-test").padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){ControlIcon("plug");Spacer(Modifier.width(8.dp));Text(if(state.probe.phase==ProbePhase.TESTING)"正在等模型回话…" else if(state.probe.phase==ProbePhase.FAILED)"重新测试" else "测试连接",color=ConfigGreen,style=MaterialTheme.typography.bodyMedium);if(state.probe.phase==ProbePhase.TESTING)CircularProgressIndicator(Modifier.padding(start=12.dp).size(18.dp),strokeWidth=2.dp)}
                     val result=state.probe
-                    androidx.compose.animation.AnimatedContent(result.phase,label="probe-receipt"){phase->
-                        val tone=when(phase){ProbePhase.REACHABLE->ConfigSuccess;ProbePhase.FAILED->ConfigErrorColor;else->ConfigMuted}
-                        val label=when(phase){ProbePhase.UNTESTED->"未测试";ProbePhase.TESTING->"正在等模型回话…";ProbePhase.REACHABLE->"✓ "+result.text;else->result.text}
-                        Text(label,Modifier.fillMaxWidth().background(tone.copy(alpha=.08f),RoundedCornerShape(10.dp)).padding(10.dp).testTag("config-probe-inline"),style=MaterialTheme.typography.bodySmall,color=tone)
+                    val tone=when(result.phase){
+                        ProbePhase.REACHABLE->ConfigSuccess
+                        ProbePhase.FAILED->ConfigErrorColor
+                        else->ConfigMuted
                     }
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            Text("连通性",style=MaterialTheme.typography.labelLarge,color=ConfigInk)
+                            val status=when(result.phase){
+                                ProbePhase.UNTESTED->"未测试"
+                                ProbePhase.TESTING->"测试中"
+                                ProbePhase.FAILED->"未连通"
+                                ProbePhase.REACHABLE->"● 已连通"
+                            }
+                            Text(status,Modifier.background(tone.copy(alpha=.12f),RoundedCornerShape(50)).padding(horizontal=9.dp,vertical=3.dp)
+                                .then(if(result.phase==ProbePhase.UNTESTED) Modifier.testTag("config-probe-inline") else Modifier),
+                                color=tone,style=MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(enabled=!state.busy,modifier=Modifier.testTag("config-test"),onClick={
+                            reveal=false
+                            if(embeddingEditor)state.testEmbedding(draft(),enteredKey()) else {
+                                ProcessDiagnostics.action(ProcessAction.TEST_MODEL)
+                                state.request(draft(),enteredKey(),false)
+                            }
+                        }) {Text(when {
+                            result.phase==ProbePhase.TESTING->"正在测试…"
+                            result.phase==ProbePhase.FAILED->"重新测试"
+                            embeddingEditor->"测试向量连接（返回维度）"
+                            else->"测试连接"
+                        })}
+                    }
+                    if(result.phase!=ProbePhase.UNTESTED) Text(result.text+result.elapsedMs?.let{" · ${it} ms"}.orEmpty(),
+                        Modifier.testTag("config-probe-inline"),style=MaterialTheme.typography.bodySmall,color=tone)
                     Text(if(embeddingEditor)"点击测试才向 /embeddings 发送一句合成文本，可能按服务商规则计费；不会发送聊天或记忆。" else "点击测试会真发一句话让模型回，可能按服务商规则计费；不会发送聊天记录或记忆。",Modifier.padding(start=4.dp,top=8.dp).testTag("config-test-note"),style=MaterialTheme.typography.bodySmall,color=ConfigMuted)
                 }
                 ModelAdvancedSettings(advanced, onToggle = { advanced = !advanced }) {

@@ -21,6 +21,9 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
     private val repo=ProcessingRepository(store)
     internal val gson=Gson()
     companion object {
+        const val CANCEL_PENDING_REMINDERS =
+            "UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND source_id=? AND state IN('queued','running')"
+
         fun create(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS companion_vectors(role TEXT NOT NULL,source_id INTEGER NOT NULL,revision INTEGER NOT NULL,config_stamp TEXT NOT NULL,fingerprint TEXT NOT NULL,dimension INTEGER NOT NULL,vector TEXT NOT NULL,PRIMARY KEY(role,source_id),FOREIGN KEY(role,source_id) REFERENCES messages(friend_id,id) ON DELETE CASCADE)")
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS messages_role_id ON messages(friend_id,id)")
@@ -259,7 +262,7 @@ internal class CompanionRepository(internal val store:Store,private val now:()->
         val newControl=!accounting&&proposal.control!="none"&&previous?.first?.control.let{it==null||it=="none"}
         if(newControl)when(proposal.control){
             "forget","correct"->{proposal.targets.forEach{withdraw(db,turn.friendId,it)};if(proposal.control=="forget")db.execSQL("INSERT OR IGNORE INTO companion_blocks(role,source_id) VALUES(?,?)",arrayOf<Any>(turn.friendId,turn.userMessageId))}
-            "stop_reminding"->proposal.targets.forEach{db.execSQL("UPDATE companion_opportunities SET state='cancelled' WHERE role=? AND source_id=? AND state IN('queued','running')",arrayOf<Any>(turn.friendId,it))}
+            "stop_reminding"->proposal.targets.forEach{db.execSQL(CANCEL_PENDING_REMINDERS,arrayOf<Any>(turn.friendId,it))}
         }
         if(previous!=null){
             if(accounting||newControl||previous.second==0&&(controlFacts||previous.first.understanding!=proposal.understanding||previous.first.appraisalProfileStamp!=proposal.appraisalProfileStamp||previous.first.relationInput!=proposal.relationInput||previous.first.relationAttempted!=proposal.relationAttempted||previous.first.relationIssues!=proposal.relationIssues||previous.first.recordIssues!=proposal.recordIssues||previous.first.parameterProposal!=proposal.parameterProposal)){

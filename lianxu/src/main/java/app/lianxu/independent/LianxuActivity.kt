@@ -91,10 +91,11 @@ class LianxuActivity : FragmentActivity() {
         privacy.returningToHost()
         finish()
     }
-    override fun onDestroy(){DiagnosticEnvironment.detach(this);super.onDestroy()}
+    override fun onDestroy(){OnDemandBrowser.detach(this);DiagnosticEnvironment.detach(this);super.onDestroy()}
     override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);notificationIntent=consumeNotification(intent)}
 }
 @Composable internal fun LianxuActivity.Lianxu(vm: AppState, onReturnToHost: () -> Unit) {
+    val host = this
     var encounter by rememberSaveable(stateSaver=FirstEncounterSaver){mutableStateOf(FirstEncounterState())}
     var creationDraft by rememberSaveable(stateSaver=RoleCreationDraftSaver){mutableStateOf(RoleCreationDraft())}
     var creationConfigOpen by rememberSaveable{mutableStateOf(false)}
@@ -121,8 +122,20 @@ class LianxuActivity : FragmentActivity() {
     LaunchedEffect(vm.page,vm.friends.isNotEmpty()){
         if(vm.page=="chat"&&vm.friends.isNotEmpty()&&encounter.destination==FirstEncounterDestination.CREATE){creationDraft=RoleCreationDraft();encounter=encounter.returned()}
     }
-    if(vm.ready&&vm.friends.isNotEmpty())LocalUpdateNotice(vm)
     val lifecycle=LocalLifecycleOwner.current.lifecycle
+    // Keep the controlled WebView attached only after HostPrivacyGate has released this content.
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) OnDemandBrowser.attach(host)
+            if (event == Lifecycle.Event.ON_STOP) OnDemandBrowser.detach(host)
+        }
+        lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) OnDemandBrowser.attach(host)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            OnDemandBrowser.detach(host)
+        }
+    }
     val chatState=rememberSaveableStateHolder()
     var rememberedChatIds by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){mutableStateOf(emptyList<String>())}
     LaunchedEffect(vm.ready,vm.friends.map{vm.chatSlot(it.id)},vm.page,vm.activeId){if(vm.ready){
@@ -177,6 +190,8 @@ class LianxuActivity : FragmentActivity() {
             "toolbox"->ToolboxScreen(vm)
             "role-voice"->BreezeRoleSettings(vm)
             "toolbox-stickers"->StickerLibrary(vm)
+            "toolbox-network"->NetworkPage(vm)
+            "toolbox-plugin"->ExternalToolPage(vm,route.second)
             "toolbox-image"->ToolboxImageScreen(vm)
             "toolbox-video"->ToolboxVideoScreen(vm)
             "toolbox-memory"->ToolboxMemoryScreen(vm)
@@ -198,7 +213,6 @@ class LianxuActivity : FragmentActivity() {
             "models-purposes"->ModelConfigScreen(onBack={vm.back()},startAtPurposes=true)
             "settings-memory"->MemoryRulesScreen(vm)
             "settings-info"->DataAndVersion({vm.back()})
-            "settings-updates"->UpdatesScreen({vm.back()})
             }
         }
     }}}
@@ -248,7 +262,7 @@ internal fun ReturnHomeButton(
                 if(vm.tab==0){Spacer(Modifier.width(2.dp));CompanionBirds(Modifier.weight(1f,fill=false).widthIn(max=104.dp))}
             }
             ReturnHomeButton(onReturnToHost)
-            if(vm.tab<=1)Box{
+            if(vm.tab==0)Box{
                 IconButton(onClick={menu=true},modifier=Modifier.size(UiSpace.action).testTag("add-menu").semantics{contentDescription="添加角色"}){ControlIcon("plus",GreenText,20.dp)}
                 DropdownMenu(menu,{menu=false}){
                     DropdownMenuItem(text={Text("寻找角色")},leadingIcon={ControlIcon("search")},onClick={menu=false;vm.startSearch()})
@@ -262,10 +276,27 @@ internal fun ReturnHomeButton(
                 if(vm.friends.isEmpty())item{EmptyRoles("roles-empty-chat"){vm.open("create")}}
                 items(vm.friends,key={it.id}){friend->val message=vm.messages.lastOrNull{it.friendId==friend.id};FriendRow(friend,message?.searchText?:"开始聊天",message?.let{time.format(Date(it.created))}.orEmpty(),!removing,{askDelete(friend)},unread=vm.unreadCounts[friend.id] ?: 0,typing=vm.isReplying(friend.id)){vm.open("chat",friend.id)}}
             }
-            1->LazyColumn(Modifier.fillMaxSize().testTag("contacts-list")){
-                item{SectionLabel("全部角色 · ${vm.friends.size} 位",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp))}
-                if(vm.friends.isEmpty())item{EmptyRoles("roles-empty-contacts"){vm.open("create")}}
-                items(vm.friends,key={it.id}){friend->FriendRow(friend,friend.bio,"",!removing,{askDelete(friend)},2){vm.open("detail",friend.id)}}
+            1->LazyColumn(Modifier.fillMaxSize().background(Chrome).testTag("contacts-list"),
+                contentPadding=PaddingValues(start=UiSpace.page,end=UiSpace.page,bottom=16.dp)){
+                item{SectionLabel("全部角色 · ${vm.friends.size} 位",Modifier.padding(vertical=10.dp))}
+                items(vm.friends.size,key={vm.friends[it].id}){index->
+                    val friend=vm.friends[index]
+                    val top=if(index==0)18.dp else 0.dp
+                    val bottom=if(index==vm.friends.lastIndex)18.dp else 0.dp
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(top,top,bottom,bottom)).background(Paper)){
+                        FriendRow(friend,friend.bio,"",!removing,{askDelete(friend)}){vm.open("detail",friend.id)}
+                    }
+                }
+                item {
+                    val shape=RoundedCornerShape(18.dp)
+                    Row(Modifier.fillMaxWidth().padding(top=12.dp).clip(shape).background(Paper).border(1.dp,Line,shape)
+                        .clickable(role=Role.Button){vm.open("create")}.testTag(if(vm.friends.isEmpty())"roles-empty-contacts" else "contacts-create")
+                        .heightIn(min=60.dp).padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        ControlIcon("plus",GreenText,20.dp)
+                        Text("创建新角色",style=MaterialTheme.typography.titleSmall,color=Ink)
+                    }
+                }
             }
             2->SettingsDirectory(vm)
             3->Profile(vm)

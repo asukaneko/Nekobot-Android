@@ -15,8 +15,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable internal fun MemoryTimeline(shown:List<StoredMemory>,all:List<StoredMemory>,edges:List<MemoryRecall.Edge>,
-    clarity:Map<String,Double>,list:LazyListState,manual:Boolean,editable:Boolean,add:()->Unit,open:(String)->Unit) {
-    val gold=Color(0xFFC49352)
+    clarity:Map<String,Double>,pending:Set<String>,list:LazyListState,manual:Boolean,editable:Boolean,add:()->Unit,open:(String)->Unit) {
+    val gold=MaterialTheme.colorScheme.tertiary
     val byId=remember(all){all.associateBy{it.id}}
     val links=remember(edges){edges.flatMap{listOf(it.sourceId to it.targetId,it.targetId to it.sourceId)}.groupBy({it.first},{it.second})}
     Box(Modifier.fillMaxSize().testTag("memory-timeline")) {
@@ -27,17 +27,28 @@ import androidx.compose.ui.unit.dp
                 val strength=((clarity[m.id]?:100.0)/100).toFloat().coerceIn(0f,1f)
                 val ink=lerp(Muted,Ink,if(m.core)1f else strength)
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)){
-                    Canvas(Modifier.width(42.dp).fillMaxHeight()){
-                        val center=Offset(21.dp.toPx(),22.dp.toPx())
+                    Canvas(Modifier.width(16.dp).fillMaxHeight()){
+                        val center=Offset(8.dp.toPx(),22.dp.toPx())
                         drawLine(gold.copy(alpha=.53f),Offset(center.x,0f),Offset(center.x,size.height),1.dp.toPx())
                         if(m.core)drawCircle(Brush.radialGradient(listOf(gold.copy(alpha=.55f),gold.copy(alpha=0f)),center,14.dp.toPx()),14.dp.toPx(),center)
                         drawCircle(if(m.core)gold else ink,(if(m.core)5f else 2f+strength*2f).dp.toPx(),center)
                     }
-                    Column(Modifier.weight(1f).padding(vertical=10.dp)){
+                    val date=java.time.Instant.ofEpochMilli(m.createdAt).atZone(java.time.ZoneId.systemDefault())
+                    Column(Modifier.padding(top=10.dp,end=8.dp)) {
+                        Text("%02d".format(date.dayOfMonth),style=MaterialTheme.typography.titleSmall,color=Ink)
+                        Text("${date.monthValue}月",style=MaterialTheme.typography.labelSmall,color=Muted)
+                    }
+                    Column(Modifier.weight(1f).padding(vertical=5.dp).background(Paper,backupPanel).padding(12.dp)){
                         Column(Modifier.fillMaxWidth().clickable{open(m.id)}.testTag("memory-${m.id}")){
-                            Text(memoryUiDate(m.createdAt)+listOfNotNull("核心".takeIf{m.core},"锁定".takeIf{m.locked}).joinToString(""){" · $it"},color=Muted,style=MaterialTheme.typography.labelSmall)
+                            val origin=m.evidence.firstOrNull()?.let { "来自 ${memoryUiDate(it.sourceAt)} 的聊天" }
+                                ?: "记于 ${memoryUiDate(m.createdAt)}"
+                            Text(origin,color=Muted,style=MaterialTheme.typography.labelSmall)
                             Text(m.text,Modifier.padding(vertical=5.dp),color=ink,fontFamily=FontFamily.Serif,style=MaterialTheme.typography.bodyLarge,maxLines=4,overflow=TextOverflow.Ellipsis)
                         }
+                        val labels=listOfNotNull("有待确认提案".takeIf { m.id in pending }, "锁定".takeIf { m.locked },
+                            "核心".takeIf { m.core }, when { !m.valid -> "来源已失效"; m.manual && m.evidence.isNotEmpty() -> "已人工确认"; m.manual -> "手动记录"; else -> "角色记忆" })
+                        if(labels.isNotEmpty()) Text(labels.joinToString(" · "),Modifier.background(Chrome,backupPanel).padding(horizontal=7.dp,vertical=2.dp),
+                            style=MaterialTheme.typography.labelSmall,color=Muted)
                         links[m.id].orEmpty().distinct().mapNotNull(byId::get).forEach{other->
                             Text("↪ 牵连："+other.text,Modifier.clickable{open(other.id)}.testTag("memory-link-${m.id}-${other.id}").padding(vertical=6.dp),
                                 color=GreenText,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -46,9 +57,9 @@ import androidx.compose.ui.unit.dp
                 }
             }
         }
-        Canvas(Modifier.width(42.dp).fillMaxHeight()){
+        Canvas(Modifier.width(16.dp).fillMaxHeight()){
             val positions=list.layoutInfo.visibleItemsInfo.associate{it.key to (it.offset+22.dp.toPx())}
-            val x=21.dp.toPx()
+            val x=8.dp.toPx()
             edges.forEach{edge->
                 val a=positions[edge.sourceId]?:return@forEach
                 val b=positions[edge.targetId]?:return@forEach

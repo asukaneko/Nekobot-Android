@@ -35,7 +35,7 @@ object ConservativeTokens:TokenCounter {
 object CompanionPrompt {
     /** Legacy suffix only. Current sends never append it to user text; evidence matching still tolerates old requests. */
     const val THINKING_REMINDER="（这句只给你看：用中文、用你自己的声音在心里想，想的是对方和这件事；要翻要记，直接做就好。不用回应这句。）"
-    const val DEFAULT_THINKING_BODY = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回，拿不准的感受或回忆别当成事实。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正符合你本人分寸的话。"
+    const val DEFAULT_THINKING_BODY = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回，拿不准的感受或回忆别当成事实。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正像你会说出口的话。"
     private fun thinkingSection(body:String) = "[思考语言]\n$body"
     fun thinkingLanguage(roleName:String,addressee:String="对方") = thinkingSection(DEFAULT_THINKING_BODY)
     /** One section in the final turn context; custom text replaces the default, never appends. */

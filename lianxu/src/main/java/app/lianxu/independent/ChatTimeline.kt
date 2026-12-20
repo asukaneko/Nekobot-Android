@@ -11,17 +11,17 @@ internal sealed interface ChatRow {
     /** A committed memory batch, kept in history like any other chat state. */
     data class Pill(val value:MemoryPill):ChatRow{override val key="pill-${value.batchId}"}
 }
-internal fun clusterMessages(messages:List<Message>,zone:ZoneId=ZoneId.systemDefault()):List<MessageCluster> = buildList {
+internal fun clusterMessages(messages:List<Message>,zone:ZoneId=ZoneId.systemDefault(),standalone:Set<Long> = emptySet()):List<MessageCluster> = buildList {
     messages.forEach {message->
         val minute=message.created/60000;val day=Instant.ofEpochMilli(message.created).atZone(zone).toLocalDate().toEpochDay()
         val old=lastOrNull()
         val separateRoleSticker=!message.mine && (message.sticker!=null || old?.messages?.lastOrNull()?.sticker!=null)
-        if(!separateRoleSticker&&old!=null&&old.friendId==message.friendId&&old.mine==message.mine&&old.minute==minute&&old.day==day){removeAt(lastIndex);add(old.copy(messages=old.messages+message))}
+        if(message.id !in standalone && old?.messages?.lastOrNull()?.id !in standalone && !separateRoleSticker&&old!=null&&old.friendId==message.friendId&&old.mine==message.mine&&old.minute==minute&&old.day==day){removeAt(lastIndex);add(old.copy(messages=old.messages+message))}
         else add(MessageCluster(message.id,message.mine,message.friendId,day,minute,listOf(message)))
     }
 }
-internal fun chatTimeline(messages:List<Message>,pills:List<MemoryPill> = emptyList()):List<ChatRow> = buildList {
-    val groups=clusterMessages(messages)
+internal fun chatTimeline(messages:List<Message>,pills:List<MemoryPill> = emptyList(),standalone:Set<Long> = emptySet()):List<ChatRow> = buildList {
+    val groups=clusterMessages(messages,standalone=standalone)
     // Defensive: a batch id is unique in storage, and a duplicated input may never repeat a list key.
     val remaining=pills.distinctBy{it.batchId}.toMutableList()
     groups.forEachIndexed {index,group->

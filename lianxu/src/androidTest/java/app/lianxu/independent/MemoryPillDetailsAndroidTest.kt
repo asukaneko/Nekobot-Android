@@ -46,7 +46,7 @@ class MemoryPillDetailsAndroidTest {
         assertEquals(listOf(false,true),items().map{it.updated});assertEquals(2,ChatMemoryPills.savedCount(db,"batch"))
     }
     @Test fun laterEditsShowCurrentTextWithBatchWriteVersion()=runBlocking {
-        batch();memory("m","批次原文");op("add","m",1);pill();repo.manualSave("a","m","后来的内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER)
+        batch();memory("m","批次原文");op("add","m",1);pill();repo.manualSave("a",MemoryEditTarget("m",1),"后来的内容",MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER)
         assertEquals("后来的内容",items().single().text);assertEquals(1,items().single().version)
     }
     @Test fun missingCurrentRowIsUnavailable(){

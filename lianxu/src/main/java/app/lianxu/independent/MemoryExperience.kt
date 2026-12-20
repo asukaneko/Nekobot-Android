@@ -61,10 +61,12 @@ import kotlinx.coroutines.launch
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editorSession by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var editorTarget by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
+    var editorVersion by rememberSaveable(friend.id){mutableIntStateOf(0)}
     var loaded by remember(friend.id){mutableStateOf(false)}
     var busy by remember(friend.id){mutableStateOf(false)};var error by remember(friend.id){mutableStateOf("")}
-    fun openEditor(target:String?){
-        editorTarget=target
+    fun openEditor(target:StoredMemory?){
+        editorTarget=target?.id
+        editorVersion=target?.version ?: 0
         editorSession=java.util.UUID.randomUUID().toString()
     }
     var evidence by remember(friend.id){mutableStateOf<StoredMemory?>(null)}
@@ -146,7 +148,7 @@ import kotlinx.coroutines.launch
                     }
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                if(detail.category.modern)Button({openEditor(detail.id)},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
+                if(detail.category.modern)Button({openEditor(detail)},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
                     OutlinedButton({deleting=detail},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-delete"),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.error.copy(alpha=.3f)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=MaterialTheme.colorScheme.error)){Text("删除")}
                 }
             }
@@ -158,7 +160,12 @@ import kotlinx.coroutines.launch
                 shown=retained+candidates.filter { fresh -> retained.none { it.id==fresh.id } }
             }
             LazyColumn(Modifier.fillMaxSize().padding(horizontal=UiSpace.page),verticalArrangement=Arrangement.spacedBy(20.dp)){
-                item{Text("先核对，再成为记忆",style=MaterialTheme.typography.titleLarge)}
+                item {
+                    Column(Modifier.fillMaxWidth().padding(top=8.dp).background(Paper,backupPanel).padding(16.dp)) {
+                        Text("${candidates.size} 条等你确认",style=MaterialTheme.typography.titleMedium)
+                        Text("确认前她不会拿这些当依据",style=MaterialTheme.typography.bodySmall,color=Muted)
+                    }
+                }
                 items(shown,key={it.id}){c->
                     val visibility=remember(c.id){MutableTransitionState(true)}
                     val present=candidates.any{it.id==c.id}
@@ -175,6 +182,26 @@ import kotlinx.coroutines.launch
                     }
                     AnimatedVisibility(visibility){
                         Column(Modifier.fillMaxWidth().background(Paper,backupPanel).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            val sourceTone=when { !c.valid -> MaterialTheme.colorScheme.error
+                                c.proposed.evidence.isEmpty() -> Muted
+                                else -> ConfigSuccess }
+                            Row(Modifier.background(sourceTone.copy(alpha=.10f),backupPanel).padding(horizontal=8.dp,vertical=4.dp),
+                                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                                if(c.valid) ControlIcon("memory",sourceTone,16.dp)
+                                else Canvas(Modifier.size(18.dp)) {
+                                    val triangle=androidx.compose.ui.graphics.Path().apply {
+                                        moveTo(size.width*.5f,size.height*.12f)
+                                        lineTo(size.width*.94f,size.height*.86f)
+                                        lineTo(size.width*.06f,size.height*.86f)
+                                        close()
+                                    }
+                                    drawPath(triangle,sourceTone,style=androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+                                    drawLine(sourceTone,center.copy(y=size.height*.36f),center.copy(y=size.height*.56f),1.5.dp.toPx())
+                                    drawCircle(sourceTone,1.dp.toPx(),center.copy(y=size.height*.70f))
+                                }
+                                Text(when { !c.valid -> "来源对不上"; c.proposed.evidence.isEmpty() -> "未附原话"; else -> "来源可核对" },
+                                    style=MaterialTheme.typography.labelMedium,color=sourceTone)
+                            }
                             target?.let {
                                 Text("目前记着",color=Muted,style=MaterialTheme.typography.labelMedium)
                                 Text(it.text,color=Muted,textDecoration=TextDecoration.LineThrough)
@@ -205,7 +232,14 @@ import kotlinx.coroutines.launch
             }
         }else{
             Column(Modifier.fillMaxSize().padding(horizontal=UiSpace.page).testTag("memory-browser")){
-                Text("流年竖脉",Modifier.padding(top=10.dp),fontFamily=androidx.compose.ui.text.font.FontFamily.Serif,style=MaterialTheme.typography.headlineSmall,color=Ink)
+                Row(Modifier.fillMaxWidth().padding(top=8.dp).background(Paper, backupPanel)
+                    .padding(horizontal=16.dp, vertical=8.dp), verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("共 ${memories.size} 条关于你的事", style=MaterialTheme.typography.titleSmall)
+                        Text("${candidates.size} 条提案待确认", style=MaterialTheme.typography.bodySmall, color=Muted)
+                    }
+                    if (candidates.isNotEmpty()) TextButton({ mode="candidates" },Modifier.testTag("memory-review-shortcut")) { Text("去确认") }
+                }
                 Row(Modifier.fillMaxWidth().selectableGroup().padding(vertical=10.dp).background(Line.copy(alpha=.35f),androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).padding(4.dp)){
                     listOf(false to "她记下的",true to "我写的").forEach{(value,label)->
                         Box(Modifier.weight(1f).background(softColor(if(mine==value)Paper else androidx.compose.ui.graphics.Color.Transparent),androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).selectable(mine==value,role=androidx.compose.ui.semantics.Role.Tab){mine=value}.testTag(if(value)"memory-tab-mine"else"memory-tab-hers").padding(vertical=12.dp),contentAlignment=Alignment.Center){Text(label,color=softColor(if(mine==value)MaterialTheme.colorScheme.onSurface else Muted))}
@@ -214,7 +248,7 @@ import kotlinx.coroutines.launch
                 if(failure!=null&&!summarizing)TextButton({maintenanceOpen=true},modifier=Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer.copy(alpha=.45f),RoundedCornerShape(14.dp)).testTag("memory-failure-banner")){Text("有一段聊天没总结成功　重试 ›",maxLines=1)}
                 SoftPage(mine){mine->
                 val shown=remember(memories,mine){memories.filter{it.manual==mine}.sortedByDescending{it.createdAt}}
-                MemoryTimeline(shown,memories,edges,clarity,memoryLists[if(mine)1 else 0],mine,!summarizing,
+                MemoryTimeline(shown,memories,edges,clarity,candidates.mapNotNull { it.targetId }.toSet(),memoryLists[if(mine)1 else 0],mine,!summarizing,
                     {openEditor(null)},{detailId=it})
                 }
             }
@@ -230,17 +264,28 @@ import kotlinx.coroutines.launch
     deleting?.let{m->AlertDialog({deleting=null},title={Text("删除这条记忆？")},text={Text("删除后，她的记忆里就不会再有这条记录（聊天原话仍会保留）。")},confirmButton={TextButton({action{repo.deleteMemory(friend.id,m.id);deleting=null;detailId=null}},enabled=!summarizing&&!busy,modifier=Modifier.testTag("memory-delete-confirm")){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({deleting=null}){Text("取消")}})}
     editorSession?.let { session ->
         val target=editorTarget
+        val draftTarget=target?.let { MemoryEditTarget(it,editorVersion) }
         val original=memories.firstOrNull { it.id==target }
         key(friend.id,session) {
-            if(target==null || original!=null){
-                MemoryV2Editor(original,{if(!busy)editorSession=null},!summarizing,busy){text,c,a,t,d,l,core,lock,birthday->
+            if(target==null || loaded){
+                var writeConflict by rememberSaveable { mutableStateOf(false) }
+                val conflict = when {
+                    target == null -> null
+                    original == null -> "这条记忆已删除。草稿已保留，可以复制需要的内容。"
+                    writeConflict || original.version != editorVersion -> "这条记忆已更新。草稿已保留，可复制需要的修改，重新打开后核对。"
+                    else -> null
+                }
+                MemoryV2Editor(original,target!=null,conflict,{if(!busy)editorSession=null},!summarizing,busy){text,c,a,t,d,l,core,lock,birthday->
                     action {
-                        repo.manualSave(friend.id,target,text,c,core,lock,a,t,d,l,birthday)
-                        if(editorSession==session)editorSession=null
+                        try {
+                            repo.manualSave(friend.id,draftTarget,text,c,core,lock,a,t,d,l,birthday)
+                            if(editorSession==session)editorSession=null
+                        } catch (e: ProcessingRejected) {
+                            if (e.code != "MEMORY_EDIT_CONFLICT") throw e
+                            writeConflict = true
+                        }
                     }
                 }
-            }else if(loaded){
-                LaunchedEffect(session){error="这条记忆已不存在，无法保存修改。";editorSession=null}
             }
         }
     }
@@ -439,7 +484,7 @@ import kotlinx.coroutines.launch
 }
 
 internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中";MemoryLife.COMPLETED->"已完成";MemoryLife.CANCELLED->"已取消";MemoryLife.RETRACTED->"已撤回"}
-@Composable private fun MemoryV2Editor(old:StoredMemory?,dismiss:()->Unit,editable:Boolean,saving:Boolean,save:(String,MemoryCategory,MemoryAbout,List<String>,String,MemoryLife,Boolean,Boolean,String?)->Unit){
+@Composable private fun MemoryV2Editor(old:StoredMemory?,editing:Boolean,conflict:String?,dismiss:()->Unit,editable:Boolean,saving:Boolean,save:(String,MemoryCategory,MemoryAbout,List<String>,String,MemoryLife,Boolean,Boolean,String?)->Unit){
     var text by rememberSaveable{mutableStateOf(old?.text.orEmpty())};var category by rememberSaveable{mutableStateOf(old?.category?:MemoryCategory.STATE_FACT)};var about by rememberSaveable{mutableStateOf(old?.about?:MemoryAbout.USER)}
     var tags by rememberSaveable(stateSaver=listSaver<List<String>,String>(save={it},restore={it.toList()})){
         mutableStateOf(old?.tags.orEmpty().toList())
@@ -457,8 +502,10 @@ internal fun lifeLabel(life:MemoryLife)=when(life){MemoryLife.ACTIVE->"进行中
     };var due by rememberSaveable{mutableStateOf(old?.dueDate.orEmpty())};var life by rememberSaveable{mutableStateOf(old?.life?:MemoryLife.ACTIVE)}
     var birthday by rememberSaveable{mutableStateOf(old?.annualMonthDay.orEmpty())}
     var core by rememberSaveable{mutableStateOf(old?.core?:false)};var lock by rememberSaveable{mutableStateOf(old?.locked?:true)};var menu by remember{mutableStateOf(false)};var lifeMenu by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")}
-    BackupSheet(if(old==null)"记下一件小事" else "编辑记忆","",dismiss,footer={
-        BackupActions(dismiss,"保存","memory-save",enabled=editable&&!saving&&text.isNotBlank()){
+    val savedText = if (conflict != null && old != null) "当前保存的正文\n${old.text}" else ""
+    BackupSheet(if(editing)"编辑记忆" else "记下一件小事",savedText,dismiss,footer={
+        if (conflict != null) Text(conflict, color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)
+        BackupActions(dismiss,"保存","memory-save",enabled=editable&&!saving&&conflict==null&&text.isNotBlank()){
             val parsed=try { MemoryFacets.parseTags((tags+draft.text).joinToString("，")) }
             catch(_:IllegalArgumentException){error="主题标签最多 12 项，每项最多 24 个字符。";return@BackupActions}
             try { MemoryFacets.dueDate(due) }

@@ -18,7 +18,6 @@ class MoonLayoutUiTest {
     @get:Rule(order=-1) val method=org.junit.rules.TestName()
     @get:Rule(order=0)val fixture=object:ExternalResource(){
         override fun before(){previous=AppServices.databaseName;AppServices.databaseName=name;initializeTestModule(context)
-            if (method.methodName == "updateNoticeAcknowledgesAndHistoryRemainsAvailable") seedLegacyTestRoles(context, name)
         }
         override fun after(){if(::vm.isInitialized)vm.processing.store.close();context.deleteDatabase(name);AppServices.databaseName=previous}
     }
@@ -26,7 +25,6 @@ class MoonLayoutUiTest {
     @Before fun show(){
         ui.activityRule.scenario.onActivity { vm=ViewModelProvider(it)[AppState::class.java] }
         ui.waitUntil(15000){vm.ready}
-        runBlocking{val code=InstalledBuild.read(context).versionCode;if(method.methodName!="updateNoticeAcknowledgesAndHistoryRemainsAvailable"&&LocalReleaseNotes.forVersion(code)!=null)LocalUpdateRepository(vm.processing.store).acknowledge(code)}
         if (vm.friends.isEmpty()) {
             ui.onNodeWithTag("first-encounter").performClick()
             ui.onNodeWithTag("first-encounter-enter-home").performClick()
@@ -67,7 +65,9 @@ class MoonLayoutUiTest {
     @Test fun emptyTabsAndIndependentMemoryReturn(){
         ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed()
         ui.onNodeWithTag("tab-1").performClick()
-        ui.onNodeWithTag("roles-empty-contacts").assertIsDisplayed()
+        ui.onNodeWithTag("roles-empty-contacts").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithTag("add-menu").assertDoesNotExist()
+        ui.onNodeWithText("创建新角色").assertIsDisplayed()
         ui.runOnIdle{vm.createCompanion("合成记忆角色","合成角色设定","","","")}
         ui.waitUntil(10000){!vm.busy&&vm.friends.size==1}
         val id=vm.friends.single().id
@@ -97,38 +97,6 @@ class MoonLayoutUiTest {
         val p=runBlocking{vm.rolePrompts(id)}
         assertEquals("合成新名",vm.friends.single().name)
         assertEquals("新设定",p.characterDefinition);assertEquals("新表达",p.expression);assertEquals("新开场",p.opening)
-    }
-    @Test fun updateNoticeAcknowledgesAndHistoryRemainsAvailable(){
-        val build=InstalledBuild.read(context)
-        val current=LocalReleaseNotes.forVersion(build.versionCode)
-        if(current!=null){
-            ui.onNodeWithTag("update-acknowledge").performClick()
-            ui.waitUntil(10000){runBlocking{LocalUpdateRepository(vm.processing.store).pending(build.versionCode)}==null}
-        }else{
-            ui.onNodeWithTag("update-notice").assertDoesNotExist()
-        }
-        ui.runOnIdle{vm.open("settings-updates")}
-        ui.onNodeWithTag("updates-current-toggle").assertTextContains("v${build.releaseName}",substring=true)
-        val history=UpdatesPresentation.history(build, UpdatesPresentation.current(build))
-        if (history.isEmpty()) {
-            ui.onNodeWithText("历史版本").assertDoesNotExist()
-            ui.onNodeWithTag("updates-current-missing").assertExists()
-            // The standalone library test APK has no release entry. Exercise a bundled receipt separately.
-            val bundled = LocalReleaseNotes.history(Long.MAX_VALUE).first()
-            runBlocking {
-                val repository = LocalUpdateRepository(vm.processing.store)
-                assertEquals(bundled, repository.pending(bundled.code))
-                repository.acknowledge(bundled.code)
-                assertNull(repository.pending(bundled.code))
-                assertTrue(LocalReleaseNotes.history(bundled.code).isNotEmpty())
-            }
-        } else {
-            val older=history.first()
-            ui.onNodeWithTag("updates-history-${older.code}").performScrollTo().performClick()
-            ui.onNodeWithTag("updates-history-content-${older.code}").assertExists()
-        }
-        ui.onNodeWithTag("settings-back").performClick()
-        ui.onNodeWithTag("home-title").assertIsDisplayed()
     }
     @Test fun backgroundStopsWindowFramesAndResumeKeepsHome(){
         val frames=java.util.concurrent.atomic.AtomicInteger()

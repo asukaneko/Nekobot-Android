@@ -48,7 +48,6 @@ class SettingsHierarchyTest {
             app=ViewModelProvider(activity)[AppState::class.java]
         }
         ui.waitUntil(15000){models.configs.size==2&&app.ready}
-        if(runBlocking{LocalUpdateRepository(app.processing.store).pending(InstalledBuild.read(context).versionCode)}!=null){ui.waitUntil(10000){ui.onAllNodesWithText("知道了").fetchSemanticsNodes().isNotEmpty()};ui.onNodeWithText("知道了").performClick();ui.waitUntil(10000){ui.onAllNodesWithText("知道了").fetchSemanticsNodes().isEmpty()}}
         ui.onNodeWithTag("tab-2").performClick();ui.onNodeWithTag("settings-home").assertIsDisplayed()
     }
     @After fun cleanup(){
@@ -94,7 +93,6 @@ class SettingsHierarchyTest {
         ui.waitUntil(5000){ui.activity.hasWindowFocus() && ui.onAllNodesWithTag("archive-export").fetchSemanticsNodes().isEmpty()}
         back()
         ui.waitUntil(5000){ui.onAllNodesWithTag("settings-home").fetchSemanticsNodes().isNotEmpty()}
-        right("settings-updates");ui.onNodeWithTag("updates-current-toggle").assertIsDisplayed();back()
         right("settings-info");ui.onNodeWithTag("settings-info-page").assertIsDisplayed();back()
         ui.onNodeWithTag("settings-home").assertIsDisplayed()
         assertEquals(a.id,vault.defaultId())
@@ -107,7 +105,7 @@ class SettingsHierarchyTest {
                 }
             }
         }
-        for(icon in listOf("model","purposes","memory","tools","archive","updates","about")){
+        for(icon in listOf("model","purposes","memory","tools",)){
             val node=ui.onNodeWithTag("badge-$icon",useUnmergedTree=true)
             node.performScrollTo()
             val pixels=node.captureToImage().toPixelMap()
@@ -118,7 +116,7 @@ class SettingsHierarchyTest {
         }
     }
     @Test fun directoryHomeAndSecondaryRowsWithRealRotation(){
-        ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextContains(a.modelId,substring=true)
+        ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextEquals(a.name)
         ui.onNodeWithTag("config-name").assertDoesNotExist();ui.onNodeWithTag("compact-switch").assertDoesNotExist()
         ui.onNodeWithText("紧凑列表").assertDoesNotExist();shot("01-settings-home-real-app")
         ui.onNodeWithTag("settings-display").assertDoesNotExist();ui.onNodeWithTag("settings-display-page").assertDoesNotExist()
@@ -165,14 +163,14 @@ class SettingsHierarchyTest {
         ui.onNodeWithTag("config-default-${b.id}").performScrollTo().performClick()
         ui.waitUntil(10000){models.defaultId==b.id&&!models.saving}
         ui.onNodeWithTag("config-back").performClick();ui.onNodeWithTag("config-back").performClick()
-        ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextContains(b.modelId,substring=true)
+        ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextEquals(b.name)
         ui.onNodeWithTag("settings-models").performClick();ui.onNodeWithTag("config-edit-${b.id}").performClick()
         ui.onNodeWithTag("config-name").performTextReplacement("未保存合成草稿")
         hideKeyboard();ui.onNodeWithTag("config-back").performClick();ui.onNodeWithTag("config-back").performClick()
         assertEquals(b.name,vault.list().single{it.id==b.id}.name)
-        ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextContains(b.name,substring=true)
+        ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextEquals(b.name)
         ui.activityRule.scenario.recreate();ui.onNodeWithTag("settings-home").assertIsDisplayed()
-        ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextContains(b.modelId,substring=true)
+        ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextEquals(b.name)
     }
     @Test fun repeatedDirectoryClickAndSystemBackReturnOnce(){
         ui.onNodeWithTag("settings-models").performTouchInput{doubleClick()}
@@ -192,10 +190,6 @@ class SettingsHierarchyTest {
         ui.onNodeWithTag("settings-role-archive").performScrollTo().performClick()
         ui.onNodeWithTag("role-archive-page").assertIsDisplayed()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        ui.onNodeWithTag("settings-home").assertIsDisplayed()
-        ui.onNodeWithTag("settings-updates").performScrollTo().performClick()
-        ui.onNodeWithTag("updates-current-toggle").assertTextContains(InstalledBuild.read(context).versionName,substring=true)
-        ui.onNodeWithTag("settings-back").performClick()
         ui.onNodeWithTag("settings-home").assertIsDisplayed()
         ui.onNodeWithTag("settings-models").performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("settings-display").assertDoesNotExist()

@@ -5,20 +5,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,38 +35,37 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
         seconds=value
         editing=false
     }
-    val current=models.configs.firstOrNull {it.id==models.defaultId}
-    val summary=when {
-        current!=null->"当前默认：${current.name} · ${current.modelId}"
-        models.statusError&&models.status.isNotBlank()&&models.configs.isEmpty()->"请进入查看配置提示"
-        models.configs.isNotEmpty()->"尚未选择默认模型"
-        else->"添加服务商并选择默认模型"
-    }
-    Column(Modifier.fillMaxSize().background(SettingsPaper).verticalScroll(rememberScrollState()).padding(UiSpace.page).testTag("settings-home"),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+    LaunchedEffect(models,models.vaultVersion){models.loadDirectory()}
+    val summary=modelDirectorySummary(models.loaded,models.readError,models.configs,models.defaultId)
+    Column(Modifier.fillMaxSize().background(SettingsPaper).verticalScroll(rememberScrollState()).padding(UiSpace.page).testTag("settings-home"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         SectionLabel("聊天与陪伴")
         DirectoryGroup {
-            DirectoryRow("model","大模型配置",summary,"settings-models","settings-model-summary"){vm.open("models")}
+            DirectoryRow("model","大模型配置",tag="settings-models",descriptionTag="settings-model-summary",value=summary){vm.open("models")}
             DirectoryDivider()
-            DirectoryRow("purposes","模型用途","聊天、记忆、轻回顾与向量分工","settings-purposes"){vm.open("models-purposes")}
+            DirectoryRow("purposes","模型用途",tag="settings-purposes"){vm.open("models-purposes")}
             DirectoryDivider()
-            DirectoryRow("memory","记忆规则","保留轮数、总结节奏与轻回顾间隔","settings-memory-rules"){vm.open("settings-memory")}
+            DirectoryRow("memory","记忆规则",tag="settings-memory-rules"){vm.open("settings-memory")}
             DirectoryDivider()
-            DirectoryRow("delay","回复延迟",if(seconds==0)"发送后立刻开始回复" else "发送后稍等片刻再回复，输入中自动暂停",
-                "settings-reply-delay",value=if(seconds==0)"立刻回复" else "等 ${seconds} 秒"){editing=true}
+            DirectoryRow("delay","回复延迟",tag="settings-reply-delay",value=if(seconds==0)"立刻回复" else "等 ${seconds} 秒"){editing=true}
             DirectoryDivider()
-            DirectoryRow("tools","工具包","看图、视频、记忆工具与主动联系","settings-toolbox"){vm.open("toolbox")}
+            DirectoryRow("tools","工具包",tag="settings-toolbox"){vm.open("toolbox")}
         }
         SectionLabel("数据")
         DirectoryGroup {
-            DirectoryRow("archive","备份与诊断","角色导出、完整备份与诊断日志","settings-role-archive"){vm.open("role-archive")}
+            DirectoryRow("archive","备份与诊断",tag="settings-role-archive"){vm.open("role-archive")}
         }
         SectionLabel("应用")
         DirectoryGroup {
-            DirectoryRow("updates","更新说明","随安装包保存，可随时回看","settings-updates"){vm.open("settings-updates")}
-            DirectoryDivider()
             DirectoryRow("about","关于日常陪伴","作者、版本、许可与致谢","settings-info"){vm.open("settings-info")}
         }
     }
+}
+
+internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List<ModelConfig>,defaultId:String):String=when{
+    readError->"请查看"
+    !loaded->""
+    configs.isEmpty()->"未配置"
+    else->configs.firstOrNull{it.id==defaultId}?.name?:"未选择"
 }
 
 @Composable internal fun DirectoryGroup(content:@Composable ColumnScope.()->Unit){
@@ -82,14 +77,21 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
     HorizontalDivider(Modifier.padding(start=64.dp,end=14.dp),thickness=.5.dp,color=Line)
 }
 
-@Composable internal fun DirectoryRow(icon:String,title:String,description:String,tag:String,descriptionTag:String="",value:String="",onClick:()->Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clickable(role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+@Composable internal fun DirectoryRow(icon:String,title:String,description:String="",tag:String,descriptionTag:String="",value:String="",
+    enabled:Boolean=true, versionBadge:String?=null, onClick:()->Unit) {
+    val hasDescription = description.isNotBlank()
+    val summaryTag = if (descriptionTag.isEmpty()) Modifier else Modifier.testTag(descriptionTag)
+    Row(Modifier.fillMaxWidth().heightIn(min=if (hasDescription) 64.dp else 54.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
         DirectoryBadge(icon);Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(title,color=SettingsInk,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium)
-            Text(description,Modifier.then(if(descriptionTag.isEmpty())Modifier else Modifier.testTag(descriptionTag)),style=MaterialTheme.typography.bodySmall,color=SettingsMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
+            if (hasDescription) Text(description,summaryTag,style=MaterialTheme.typography.bodySmall,color=SettingsMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
-        if(value.isNotEmpty()) Text(value,color=Muted,style=MaterialTheme.typography.bodySmall)
+        if (versionBadge != null) Text(versionBadge,
+            Modifier.widthIn(max=140.dp).background(ConfigSuccess.copy(alpha=.12f),RoundedCornerShape(50)).padding(horizontal=9.dp,vertical=3.dp),
+            color=ConfigSuccess,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+        if(value.isNotEmpty()) Text(value,Modifier.widthIn(max=140.dp).then(if (hasDescription) Modifier else summaryTag),
+            color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
         Spacer(Modifier.width(10.dp));Text("›",color=Muted,fontSize=19.sp)
     }
 }
@@ -121,18 +123,9 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
         DirectoryGroup {
             InformationRow("作者", AppInformation.AUTHOR)
             InformationRow("开源许可", AppInformation.LICENSE)
-            InformationRow("项目源码", "›") { uri.openUri(AppInformation.REPOSITORY) }
             InformationRow("查看许可", "›") { uri.openUri(AppInformation.LICENSE_URL) }
             InformationRow("第三方致谢", "›", last=true) { uri.openUri(AppInformation.NOTICES_URL) }
         }
-    }
-}
-
-@Composable internal fun UpdatesScreen(onBack:()->Unit){
-    val context=LocalContext.current
-    val build=remember(context){runCatching{InstalledBuild.read(context)}.getOrNull()}
-    SettingsPage("更新说明",onBack){
-        UpdatesContent(build)
     }
 }
 

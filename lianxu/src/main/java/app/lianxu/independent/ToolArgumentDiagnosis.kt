@@ -145,7 +145,7 @@ internal object ToolArgumentDiagnosis {
         val about=args.optString("about")
         if(op=="add"||about.isNotBlank())check("about","为 USER、CHARACTER 或 BOTH",runCatching{MemoryAbout.valueOf(about)}.isSuccess)
         // Diagnose the same selected source/date policy as staging, never recommend dropping dates.
-        fact?.let{ImmediateMemoryEvidence.dateProblem(args,it,content)?.let{(field,expected)->check(field,expected,false)}}
+        fact?.let{ImmediateMemoryEvidence.dateProblem(args,it)?.let{(field,expected)->check(field,expected,false)}}
         check("date_type","为 day、habit 或 birthday",args.optString("date_type","day") in setOf("day","habit","birthday"))
         return out
     }

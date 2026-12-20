@@ -7,6 +7,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -51,6 +54,58 @@ class MemoryEditorSessionUiTest {
     private fun field(id:String,value:String){tag(id).performScrollTo().performTextReplacement(value)}
     private fun dismiss(){ui.onNodeWithContentDescription("关闭").performClick()}
     private fun save(){tag("memory-save").performClick();ui.waitUntil(15000){ui.onAllNodesWithTag("memory-save").fetchSemanticsNodes().isEmpty()}}
+
+    @Test fun concurrentEditsOfOneRevisionCommitOnlyOnce() {
+        init()
+        val original = seed("原文","原标签")
+        val target = MemoryEditTarget(original)
+        val results = runBlocking {
+            val start = CompletableDeferred<Unit>()
+            val writers = listOf("甲", "乙").map { value ->
+                async(Dispatchers.IO) {
+                    start.await()
+                    runCatching { vm.processing.manualSave(role,target,value,original.category,false,true,original.about,listOf(value)) }
+                }
+            }
+            start.complete(Unit)
+            writers.map { it.await() }
+        }
+        val winner = results.single { it.isSuccess }.getOrThrow()
+        val loser = results.single { it.isFailure }.exceptionOrNull() as ProcessingRejected
+        assertEquals("MEMORY_EDIT_CONFLICT",loser.code)
+        assertEquals(original.version + 1,winner.version)
+        assertEquals(listOf(winner.text),winner.tags)
+        assertEquals(winner,rows().getValue(original.id))
+    }
+
+    @Test fun conflictingSavePreservesDraftAcrossRecreationAndShowsStoredText() {
+        init()
+        val original=seed("原正文","原标签")
+        enter();edit(original.id)
+        field("memory-text","保留我的草稿")
+        field("memory-tags","草稿标签")
+        // The sheet still shows the opened revision when the other writer commits.
+        val newer=runBlocking {
+            vm.processing.manualSave(role,MemoryEditTarget(original),"另一处保存的正文",original.category,
+                false,true,original.about,listOf("新标签"))
+        }
+        tag("memory-save").assertIsEnabled().performClick()
+        val conflict=ui.onNodeWithText("这条记忆已更新。",substring=true)
+        ui.waitUntil(15000){ui.onAllNodesWithText("当前保存的正文\n另一处保存的正文").fetchSemanticsNodes().size==1}
+        conflict.assertIsDisplayed()
+        ui.activityRule.scenario.recreate()
+        waitTag("memory-text")
+        tag("memory-text").assertTextContains("保留我的草稿")
+        tag("memory-tags").assertTextContains("草稿标签")
+        tag("memory-save").assertIsNotEnabled()
+        conflict.assertIsDisplayed()
+        assertEquals(newer,rows().getValue(original.id))
+        dismiss()
+        tag("memory-edit").performClick()
+        field("memory-text","核对后保存")
+        save()
+        assertEquals(newer.version+1,rows().getValue(original.id).version)
+    }
 
     @Test fun existingDraftRetainsIdentityAcrossRotationAndRecreationAndNeverWritesToAnotherRecord(){
         init()

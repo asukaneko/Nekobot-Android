@@ -8,8 +8,24 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.flow.first
 import com.google.gson.Gson
 import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
+
+internal suspend fun stopRemindersThroughModel(core: CompanionRepository, ledger: ChatLedger, role: String, source: Long) {
+    val request = "请别再提醒我这件事了"
+    val turn = ledger.begin(role, request, "synthetic")
+    val snapshot = core.snapshot(role)
+    val arguments = JSONObject().put("action", "stop_reminding").put("authorization", "current_direct_request")
+        .put("quote", request).put("targets", JSONArray().put(source))
+    val proposal = JointControl.parse(arguments, request, core.clock(), snapshot.sources.map { it.turnId }.toSet(), null)
+    assertTrue(core.accept(turn, proposal, snapshot) { true })
+    val after = core.snapshot(role)
+    assertTrue(ledger.finishWithMemory(turn.id, turn.attempt, requireNotNull(proposal.controlReply()),
+        expectedStamp = ledger.context(turn.id).stamp, onCompleted = { core.finish(it, turn, after, proposal) }
+    ) { core.current(core.store.readableDatabase, after) })
+}
 
 /** All IDs, bodies, clocks and credentials are synthetic. No external request. */
 class CompanionPipelineAndroidTest {
@@ -44,7 +60,7 @@ class CompanionPipelineAndroidTest {
         val original=StoredMemory("historical-private","a",MemoryCategory.EXPERIENCE_MEMORY,"合成不再使用的事实",about=MemoryAbout.USER,
             evidence=listOf(MemoryEvidence(source.source,"user",source.user.text,source.user.text,source.user.created,source.zone)))
         repo.tx{repo.saveMemory(it,original)}
-        repo.manualSave("a",original.id,original.text,original.category,false,true,MemoryAbout.USER)
+        repo.manualSave("a",MemoryEditTarget(original),original.text,original.category,false,true,MemoryAbout.USER)
         val manual=repo.memories("a").single();assertTrue(manual.evidence.isEmpty())
         repo.tx{repo.candidate(it,"a",manual.id,original,"合成人工历史候选","old-candidate")}
         core.forget("a",t.userMessageId)

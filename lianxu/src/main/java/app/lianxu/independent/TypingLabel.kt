@@ -37,6 +37,7 @@ internal fun TypingLabel(
             lerp(ink,gold,(.87 * exp(-x*x/2)).toFloat())
         }
     }
+    val currentColors = rememberUpdatedState(colors)
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(text, modifier = modifier.drawWithCache {
         val glyphs = layout
@@ -52,7 +53,7 @@ internal fun TypingLabel(
                 drawContent()
             } else {
                 val center = progress * (size.width + 2 * radius) - radius
-                val brush = Brush.horizontalGradient(colors, center - radius, center + radius)
+                val brush = Brush.horizontalGradient(currentColors.value, center - radius, center + radius)
                 software.draw(this, layoutDirection, canvas, size) {
                     drawRect(Color.Transparent, blendMode = BlendMode.Clear)
                     drawText(glyphs, brush)

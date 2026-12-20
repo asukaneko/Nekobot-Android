@@ -252,6 +252,10 @@ class ModelConfigUiTest {
         ui.onNodeWithTag("config-test").performClick()
         ui.waitUntil(10000){state.probe.phase==ProbePhase.REACHABLE}
         ui.onNodeWithTag("config-probe-inline").assertTextContains("模型已回话",substring=true)
+        ui.onNodeWithText("● 已连通").assertExists()
+        ui.onNodeWithTag("config-probe-inline").assertTextContains("ms",substring=true).performScrollTo()
+        ui.onNodeWithTag("config-test-note").performScrollTo().assertIsDisplayed()
+        shot("polish-connected")
         client.reply(ConfigResult.Success(listOf("synthetic-selected-model")))
         ui.onNodeWithTag("config-fetch").performScrollTo().performClick()
         ui.waitUntil(10000){state.models.isNotEmpty()}

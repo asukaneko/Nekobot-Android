@@ -136,29 +136,56 @@ class StickerIntegrationTest {
         assertTrue(store.messagesFor(role.id).none { !it.mine })
     }
 
-    @Test fun labelOnlyRetryChangesTheSnapshotAndAttemptTogether():Unit=runBlocking {
-        val sticker = item("合成表情")
-        val ledger = ChatLedger(store)
-        val turn = ledger.begin(role.id, "", config.id, sticker=snap(sticker))
-        ledger.fail(turn.id, turn.attempt, ChatFailure.IMAGE_LIMIT)
-        val db = store.writableDatabase
-        fun textOnly() = requireNotNull(Stickers.snapshot(db, turn.userMessageId)).textOnly
-        assertNull(ledger.retry(turn.id, config.id, labelOnlyAttempt=turn.attempt+1))
-        assertFalse(textOnly())
+    @Test fun labelOnlyRetryCommitsTheFailedAttemptAndStickerTogether():Unit=runBlocking {
+        val original=snap(item("抱抱"))
+        val db=store.writableDatabase
+        val ledger=ChatLedger(store)
+        val turn=ledger.begin(role.id,"",config.id,sticker=original)
+        fun sticker()=Stickers.snapshot(db,turn.userMessageId)
+        assertTrue(ledger.cancel(turn.id,turn.attempt))
+        assertNull(ledger.retry(turn.id,config.id,labelOnlyAttempt=turn.attempt))
+        assertEquals(original,sticker())
+        val second=requireNotNull(ledger.retry(turn.id,config.id))
+        assertTrue(ledger.fail(second.id,second.attempt,ChatFailure.IMAGE_LIMIT))
+        assertNull(ledger.retry(turn.id,config.id,labelOnlyAttempt=turn.attempt))
+        assertEquals(original,sticker())
 
         db.execSQL("""CREATE TRIGGER reject_sticker_retry BEFORE UPDATE OF state ON chat_turns
             WHEN NEW.state='PENDING' BEGIN SELECT RAISE(ABORT, 'reject retry'); END""")
         try {
-            val error = runCatching { ledger.retry(turn.id, config.id, labelOnlyAttempt=turn.attempt) }.exceptionOrNull()
-            assertTrue(error.toString(), error is android.database.sqlite.SQLiteConstraintException)
-            assertFalse(textOnly())
+            val error=runCatching { ledger.retry(turn.id,config.id,labelOnlyAttempt=second.attempt) }.exceptionOrNull()
+            assertTrue(error.toString(),error is android.database.sqlite.SQLiteConstraintException)
+            assertEquals(original,sticker())
+            val failed=ledger.all().single()
+            assertEquals(TurnState.FAILED,failed.state)
+            assertEquals(second.attempt,failed.attempt)
         } finally { db.execSQL("DROP TRIGGER reject_sticker_retry") }
 
-        val retry = requireNotNull(ledger.retry(turn.id, config.id, labelOnlyAttempt=turn.attempt))
-        assertEquals(turn.userMessageId, retry.userMessageId)
-        assertEquals(turn.attempt+1, retry.attempt)
-        assertTrue(textOnly())
-        assertNull(ledger.retry(turn.id, config.id, labelOnlyAttempt=turn.attempt))
+        val retry=requireNotNull(ledger.retry(turn.id,config.id,labelOnlyAttempt=second.attempt))
+        assertEquals(turn.userMessageId,retry.userMessageId)
+        assertEquals(second.attempt+1,retry.attempt)
+        assertEquals(TurnState.PENDING,retry.state)
+        assertEquals(original.copy(textOnly=true),sticker())
+        assertTrue(ledger.fail(retry.id,retry.attempt,ChatFailure.TIMEOUT))
+        assertNull(ledger.retry(retry.id,config.id,labelOnlyAttempt=retry.attempt))
+        assertEquals(retry.attempt,ledger.all().single().attempt)
+    }
+
+    @Test fun competingOriginalAndLabelRetriesUseOnlyTheWinningMode():Unit=runBlocking {
+        val ledger=ChatLedger(store)
+        val original=snap(item("鼓掌"))
+        val turn=ledger.begin(role.id,"",config.id,sticker=original)
+        assertTrue(ledger.fail(turn.id,turn.attempt,ChatFailure.IMAGE_LIMIT))
+        val start=CompletableDeferred<Unit>()
+        val byLabel=async(Dispatchers.Default){start.await();ledger.retry(turn.id,config.id,labelOnlyAttempt=turn.attempt)}
+        val byImage=async(Dispatchers.Default){start.await();ledger.retry(turn.id,config.id)}
+        start.complete(Unit)
+        val labelTurn=byLabel.await()
+        val winner=listOfNotNull(labelTurn,byImage.await()).single()
+        assertEquals(turn.userMessageId,winner.userMessageId)
+        assertEquals(turn.attempt+1,winner.attempt)
+        assertEquals(TurnState.PENDING,winner.state)
+        assertEquals(original.copy(textOnly=labelTurn!=null),Stickers.snapshot(store.readableDatabase,turn.userMessageId))
     }
 
     @Test fun earlierStickersTravelWithTheLastTextOnlyWithinThisBatch():Unit=runBlocking {
@@ -376,8 +403,16 @@ class StickerIntegrationTest {
     }
     @Test fun interruptedRestoreCannotPublishPartialLibrary():Unit=runBlocking {
         val e=item("原件",true)
+        val shared=item("两边都有")
+        val repaired=item("旧库缺失的原件")
         val dest=Store(app,"cancel-"+dbName)
         try {
+            for (entry in listOf(shared,repaired)) Stickers.file(store,entry.hash).inputStream().use { assertTrue(Stickers.add(dest,it)) }
+            val localBytes=StickerFixtures.png("本地","只在旧库",0xfff2e4ae.toInt())
+            assertTrue(Stickers.add(dest,localBytes.inputStream()))
+            val local=Stickers.list(dest.readableDatabase).single { it.hash !in setOf(shared.hash,repaired.hash) }
+            val oldLibrary=Stickers.list(dest.readableDatabase)
+            assertTrue(Stickers.file(dest,repaired.hash).delete())
             val vault2=ModelVault(app,"cancel-"+dbName,dest)
             val target=BackupRepository(dest,vault2)
             BackupRepository(store,vault).export().use{export->
@@ -385,20 +420,42 @@ class StickerIntegrationTest {
                 BackupArchive.read(bytes.inputStream(),app.cacheDir).use{p->
                     val plan=target.preview(p,"REPLACE")
                     val result=runCatching{target.commit(plan,true,checkpoint={
-                        if(Stickers.file(dest,e.hash).exists())throw CancellationException("在原件发布后中断")
+                        if(Stickers.file(dest,e.hash).exists() && Stickers.file(dest,repaired.hash).exists())
+                            throw CancellationException("在原件发布后中断")
                     })}
                     assertTrue(result.exceptionOrNull() is CancellationException)
-                    assertTrue(Stickers.list(dest.readableDatabase).isEmpty())
-                    assertTrue(dest.friends().isEmpty());Stickers.collect(dest)
+                    assertEquals(oldLibrary,Stickers.list(dest.readableDatabase))
+                    assertTrue(dest.friends().isEmpty())
                     assertFalse(Stickers.file(dest,e.hash).exists())
+                    for(entry in listOf(shared,repaired)) assertArrayEquals(Stickers.file(store,entry.hash).readBytes(),Stickers.file(dest,entry.hash).readBytes())
+                    assertArrayEquals(localBytes,Stickers.file(dest,local.hash).readBytes())
                     target.commit(target.preview(p,"REPLACE"),true)
-                    assertEquals(e.hash,Stickers.list(dest.readableDatabase).single().hash)
+                    assertEquals(setOf(e.hash,shared.hash,repaired.hash),Stickers.list(dest.readableDatabase).map { it.hash }.toSet())
                     val copy=p.root.deepCopy()
                     copy["stickers"].asJsonObject["library"].asJsonArray.first().asJsonObject.addProperty("hash","f".repeat(64))
                     assertTrue(runCatching{target.preview(p.copy(root=copy),"ADD")}.isFailure)
                 }
             }
         } finally {Stickers.directory(dest).deleteRecursively();dest.close();app.deleteDatabase(dest.databaseName)}
+    }
+    @Test fun failureBetweenFilePublicationAndRowInsertionRemovesTheNewFile(): Unit = runBlocking {
+        val incoming=item("待恢复",true)
+        val dest=Store(app,"failed-publish-"+dbName)
+        try {
+            val target=BackupRepository(dest,ModelVault(app,"failed-publish-"+dbName,dest))
+            BackupRepository(store,vault).export().use { export ->
+                val bytes=ByteArrayOutputStream().also { BackupArchive.write(export.root,export.files,it) }.toByteArray()
+                BackupArchive.read(bytes.inputStream(),app.cacheDir).use { pack ->
+                    val plan=target.preview(pack,"ADD")
+                    dest.writableDatabase.execSQL("""CREATE TRIGGER fail_asset BEFORE INSERT ON sticker_assets
+                        BEGIN SELECT RAISE(ABORT,'synthetic asset write failure'); END""")
+                    val failure=runCatching { target.commit(plan) }.exceptionOrNull()
+                    assertTrue(failure.toString(),failure is android.database.sqlite.SQLiteConstraintException)
+                    assertFalse(Stickers.file(dest,incoming.hash).exists())
+                    assertTrue(Stickers.list(dest.readableDatabase).isEmpty())
+                }
+            }
+        } finally { Stickers.directory(dest).deleteRecursively();dest.close();app.deleteDatabase(dest.databaseName) }
     }
     @Test fun archivesRoundTripAndRoleImportKeepsWallEmpty():Unit=runBlocking {
         val repo=BackupRepository(store,vault);val ledger=ChatLedger(store)

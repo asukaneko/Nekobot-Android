@@ -6,6 +6,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -14,9 +16,13 @@ import java.io.File
 class StickerWallUiTest {
     @Volatile private var rejectImages=false
     @Volatile private var rejectRetry=false
+    @Volatile private var beforeImageReply:(suspend ()->Unit)?=null
     @get:Rule(order=0) val fixture=MockChatFixture({object:TextChatClient{
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
-            if(rejectImages && request.messages.any{it.images.isNotEmpty()})return TextChatResult.Failure(ChatFailure.IMAGE_LIMIT)
+            if(request.messages.any{it.images.isNotEmpty()}){
+                beforeImageReply?.invoke()
+                if(rejectImages)return TextChatResult.Failure(ChatFailure.IMAGE_LIMIT)
+            }
             if(rejectRetry)return TextChatResult.Failure(ChatFailure.TIMEOUT)
             return syntheticCompanionStage(request)?:TextChatResult.Success("【Mock API 测试】"+request.latestUserText())
         }
@@ -171,6 +177,42 @@ class StickerWallUiTest {
         assertEquals("",kotlinx.coroutines.runBlocking { store.message(failed.userMessageId) }?.text)
         val snapshot=Stickers.snapshot(store.readableDatabase,failed.userMessageId)
         assertEquals("移动圆点",snapshot?.label);assertTrue(snapshot?.textOnly==true)
+    }
+
+    @Test fun labelRetryStaysHiddenWhileThePreviousRequestIsStillSending(){
+        val vm=ViewModelProvider(ui.activity)[AppState::class.java]
+        ui.waitUntil(20000){vm.ready}
+        val store=vm.processing.store
+        val ledger=ChatLedger(store)
+        val db=store.writableDatabase
+        assertTrue(Stickers.add(store,StickerFixtures.stillGif.inputStream()))
+        val entry=Stickers.list(db).single()
+        assertTrue(Stickers.update(db,entry,"移动圆点"))
+        val sticker=StickerSnapshot(entry.hash,"移动圆点","manual")
+        runBlocking { store.setPreference(ReplyDelay.KEY,"0") }
+        val entered=CompletableDeferred<Unit>()
+        val release=CompletableDeferred<Unit>()
+        beforeImageReply={entered.complete(Unit);release.await()}
+        rejectImages=true
+        try {
+            ui.runOnIdle { vm.open("chat","seed-lin");assertTrue(vm.sendSticker(sticker)) }
+            ui.waitUntil(20000){entered.isCompleted}
+            val failed=runBlocking {
+                val turn=ledger.all().last{it.friendId=="seed-lin"}
+                assertTrue(ledger.fail(turn.id,turn.attempt,ChatFailure.IMAGE_LIMIT))
+                vm.refreshChat()
+                vm.turns.single{it.id==turn.id}
+            }
+            ui.runOnIdle {
+                assertEquals(TurnState.FAILED,failed.state)
+                assertTrue(vm.chatSending)
+                vm.retryStickerLabel(failed)
+            }
+            ui.onNodeWithText("改用标签发送").assertDoesNotExist()
+            assertEquals(sticker,Stickers.snapshot(db,failed.userMessageId))
+        } finally { release.complete(Unit) }
+        ui.waitUntil(20000){!vm.chatSending}
+        ui.onNodeWithText("改用标签发送").assertIsEnabled()
     }
 
     @Test fun failedLabelRetryUpdatesTheOpenPageWithoutAddingAMessage(){

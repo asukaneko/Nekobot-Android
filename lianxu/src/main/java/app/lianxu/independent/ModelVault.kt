@@ -78,7 +78,9 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     private fun snapshot():ModelVaultCache.Snapshot = ModelVaultCache.getOrLoad(namespace,directory.canonicalPath,onMainThread()) {
         val dir=directory
-        val loaded=dir.listFiles().orEmpty().filter {it.extension=="enc"}.mapNotNull {f -> try {
+        val files=dir.listFiles()
+        val records=files.orEmpty().filter {it.extension=="enc"}
+        val loaded=records.mapNotNull {f -> try {
             val j=read(f.nameWithoutExtension)
             val provider=j.getString("provider");val base=j.getString("base");val model=j.getString("model")
             val context=j.optInt("contextTokens",ModelTokenPolicy.DEFAULT_CONTEXT)
@@ -95,12 +97,14 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
             Diagnostics.event("model.record.unreadable", mapOf("type" to e.javaClass.simpleName))
             null
         } }
-        ModelVaultCache.Snapshot(dir.canonicalPath,loaded.map{it.first}.sortedBy {it.name},loaded.associate{it.first.id to it.second})
+        ModelVaultCache.Snapshot(dir.canonicalPath,loaded.map{it.first}.sortedBy {it.name},loaded.associate{it.first.id to it.second},
+            readError=files==null || loaded.size!=records.size)
     }
     internal fun matchesCached(config:ModelConfig):Boolean=AppMutationGate.read {
         ModelVaultCache.peek(namespace,directory.canonicalPath)?.configs?.any{it==config}==true
     }
     fun list():List<ModelConfig> = AppMutationGate.read { snapshot().configs.toList() }
+    internal fun hasReadError():Boolean = AppMutationGate.read { snapshot().readError }
     fun secret(id:String)=AppMutationGate.read { snapshot().secrets[id]?.also{Diagnostics.registerSecret(it)} ?: read(id).getString("key").also{Diagnostics.registerSecret(it)} }
     fun save(config:ModelConfig,secret:String):Unit = AppMutationGate.write {
         Diagnostics.registerSecret(secret)
@@ -154,9 +158,11 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
         val value=purposeValues().put(purpose.key,id).put(purpose.key+".revision",java.util.UUID.randomUUID().toString())
         val atomic=AtomicFile(File(directory,"purpose-selections"));val stream=atomic.startWrite()
         try{stream.write(value.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)}catch(e:Exception){atomic.failWrite(stream);throw e}
+        ModelVaultCache.selectionChanged(namespace)
     }
     fun defaultId():String = purposeId(ModelPurpose.CHAT)
     fun setDefault(id:String) {setPurpose(ModelPurpose.CHAT,id)}
+    internal fun purposeRevision(purpose:ModelPurpose):String = AppMutationGate.read { purposeValues().optString(purpose.key+".revision") }
     internal fun recordStamp(id:String):String = AppMutationGate.read {
         if(!file(id).exists())"" else stableDigest(java.util.Base64.getEncoder().encodeToString(AtomicFile(file(id)).readFully()))
     }

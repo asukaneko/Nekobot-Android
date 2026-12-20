@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.compose.ui.graphics.luminance
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
@@ -61,6 +62,7 @@ class BackupUiTest {
     }
     private fun returnFromPicker(){ui.waitUntil(30000){pickerResults.isNotEmpty()&&ui.onAllNodesWithTag("backup-progress").fetchSemanticsNodes().isEmpty()};ui.runOnIdle{requireNotNull(pickerResults.poll()).invoke()}}
     private fun waitSaved(previous:Int){returnFromPicker();try{ui.waitUntil(30000){saves.size>previous&&ui.onAllNodesWithText("已保存。备份和详细日志可能含私密资料，请妥善保管。").fetchSemanticsNodes().isNotEmpty()}}catch(t:Throwable){println("synthetic_namespace=${fixture.namespace} saves=${saves.size} previous=$previous");println(ui.onRoot().printToString());shot("failed-save");throw t}}
+    private fun open(mode:String){openUri=saves.last();ui.onNodeWithTag("archive-open").performScrollTo().performClick();returnFromPicker();ui.waitUntil(30000){ui.onAllNodesWithTag("archive-mode-add").fetchSemanticsNodes().isNotEmpty()};ui.onNodeWithTag(if(mode=="ADD")"archive-mode-add"else"archive-mode-replace").performClick();ui.onNodeWithTag("archive-preview").performScrollTo().performClick();ui.waitUntil(30000){ui.onAllNodesWithTag("archive-impact").fetchSemanticsNodes().isNotEmpty()}}
     private fun exportAll(keys:Boolean){val n=saves.size;ui.onNodeWithTag("backup-export-all").performScrollTo().performClick();ui.onNodeWithText("是否包含 API 密钥？").assertExists();assertEquals(n,saves.size);ui.onNodeWithTag(if(keys)"backup-with-keys"else"backup-without-keys").performClick();if(keys){ui.onNodeWithTag("backup-password").performTextInput("synthetic-test-password");ui.onNodeWithTag("backup-password-again").performTextInput("synthetic-test-password");ui.onNodeWithTag("backup-password-ok").performClick()};waitSaved(n)}
     private fun shot(label:String){ui.mainClock.advanceTimeBy(600);ui.waitForIdle();instrument.waitForIdleSync();SystemClock.sleep(350);val b=if(label=="replace-confirm"||label=="role-picker-in-page"||label=="backup-help-sheet")instrument.uiAutomation.takeScreenshot()else ui.onNodeWithTag("backup-test-container").captureToImage().asAndroidBitmap();File(instrument.targetContext.filesDir,"backup-ui-$label.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()}
     private fun sheetShot(label:String) {
@@ -73,6 +75,41 @@ class BackupUiTest {
                 assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
             }
         } finally { image.recycle() }
+    }
+
+    @Test fun previewActionColorsRemainReadableInBothThemes() {
+        val ratios=mutableListOf<Float>()
+        ui.setContent {
+            for(night in listOf(false,true)) LianxuTheme(night) {
+                val scheme=androidx.compose.material3.MaterialTheme.colorScheme
+                val colors=listOf(ConfigSuccess to Paper,scheme.errorContainer to scheme.onErrorContainer)
+                androidx.compose.runtime.SideEffect {
+                    colors.forEach { (background,foreground)->
+                        val a=background.luminance();val b=foreground.luminance()
+                        ratios+=(maxOf(a,b)+.05f)/(minOf(a,b)+.05f)
+                    }
+                }
+            }
+        }
+        ui.runOnIdle {
+            assertTrue(ratios.size>=4)
+            assertTrue("备份按钮字色对比度 $ratios",ratios.all{it>=4.5f})
+        }
+    }
+
+    @Test fun previewShowsRoleCountsAndSeparateActions() {
+        val night=instrument.targetContext.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        show(dark=night)
+        exportAll(false)
+        open("ADD")
+        ui.onNodeWithTag("archive-import").performScrollTo().assertIsEnabled()
+        ui.onAllNodesWithText("新增角色").onFirst().assertExists()
+        ui.onAllNodesWithText("条 · 记忆",substring=true).onFirst().assertExists()
+        val left=ui.onNodeWithTag("archive-preview").fetchSemanticsNode().boundsInRoot
+        val right=ui.onNodeWithTag("archive-import").fetchSemanticsNode().boundsInRoot
+        assertTrue(left.right<=right.left)
+        sheetShot("polish-preview")
     }
 
     @Test fun lightSheetsPreserveSelectionsAndCancelSafely() = verifySheets(false)

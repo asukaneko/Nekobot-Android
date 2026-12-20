@@ -21,6 +21,10 @@ internal object ChatReplyNotifications {
     const val TAG = "lianxu-chat-reply"
 
     suspend fun post(store: Store, turn: ChatTurn, messageId: Long, reading: ((String) -> Boolean)?): LocalResult {
+        return post(store,turn.friendId,turn.id,messageId,reading)
+    }
+
+    suspend fun post(store:Store,role:String,anchor:String,messageId:Long,reading:((String)->Boolean)?):LocalResult {
         val context = store.applicationContext
         val manager = context.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return LocalResult.APP_DISABLED
@@ -29,17 +33,17 @@ internal object ChatReplyNotifications {
         if (manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return LocalResult.CHANNEL_DISABLED
 
         val open = LianxuActivity.createIntent(context).apply {
-            data = Uri.Builder().scheme("lianxu").authority("chat-reply").appendPath(turn.id).build()
+            data = Uri.Builder().scheme("lianxu").authority("chat-reply").appendPath(anchor).build()
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(CompanionNotifications.ROLE, turn.friendId)
+            putExtra(CompanionNotifications.ROLE, role)
             putExtra(CompanionNotifications.MESSAGE, messageId)
         }
         val pending = PendingIntent.getActivity(context, messageId.toInt(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val message = store.message(messageId)?.takeIf { it.friendId == turn.friendId } ?: return LocalResult.NO_SAVED_MESSAGE
-        val name = store.friends().find { it.id == turn.friendId }?.name
+        val message = store.message(messageId)?.takeIf { it.friendId == role } ?: return LocalResult.NO_SAVED_MESSAGE
+        val name = store.friends().find { it.id == role }?.name
         val notification = MessageNotifications.build(store, message, name, pending)
         return withContext(Dispatchers.Main.immediate) {
-            if (reading?.invoke(turn.friendId) == true) LocalResult.VISIBLE else {
+            if (reading?.invoke(role) == true) LocalResult.VISIBLE else {
                 manager.notify(TAG, messageId.toInt(), notification)
                 LocalResult.SUBMITTED
             }

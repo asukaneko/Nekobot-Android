@@ -307,6 +307,7 @@ class HostRoleSync internal constructor(private val context: Context, private va
         }
         CompanionRuntime.foreground(plan.friendId)
         try {
+            ResearchRuntime.cancelRole(store, plan.friendId)
             CompanionScheduler.cancel(context, plan.friendId).result.get()
             androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag("lianxu_reply_accounting:"+plan.friendId).result.get()
             CompanionRuntime.mutex(plan.friendId).withLock { backup().deleteRole(plan, true) }

@@ -50,7 +50,7 @@ class RetiredRelationshipAndroidTest {
                 db.execSQL("INSERT INTO $it VALUES('旧内容')")
             }
             db.version=21;store.close();store=Store(context,name)
-            assertEquals(24,store.readableDatabase.version)
+            assertEquals(25,store.readableDatabase.version)
             retiredHistory.forEach {
                 assertFalse(store.readableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE name=?",arrayOf(it)).use { row->row.moveToFirst() })
             }

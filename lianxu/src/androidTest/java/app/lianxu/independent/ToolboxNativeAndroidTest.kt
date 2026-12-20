@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -108,14 +110,33 @@ class ToolboxNativeAndroidTest {
         shot("07-multifinger-restored")
     }
     @Test fun compactDarkLargeTypeDragCanScrollAtEdgeWithoutOpening(){
+        val viewport=java.util.concurrent.atomic.AtomicReference<Rect>()
         instrumentation.runOnMainSync{activity.setContent{val density=LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(density.density,1.6f)){LianxuTheme(true){Surface(Modifier.fillMaxSize(),color=Chrome){Box(Modifier.safeDrawingPadding()){Box(Modifier.width(320.dp).height(480.dp)){ToolboxScreen(vm)}}}}}
+            CompositionLocalProvider(LocalDensity provides Density(density.density,1.6f)){LianxuTheme(true){Surface(Modifier.fillMaxSize(),color=Chrome){Box(Modifier.safeDrawingPadding()){
+                Box(Modifier.width(320.dp).height(480.dp).onGloballyPositioned{coordinates->
+                    val b=coordinates.boundsInWindow()
+                    val screen=IntArray(2);val window=IntArray(2)
+                    activity.window.decorView.getLocationOnScreen(screen);activity.window.decorView.getLocationInWindow(window)
+                    viewport.set(Rect(b.left.toInt(),b.top.toInt(),b.right.toInt(),b.bottom.toInt()).apply{offset(screen[0]-window[0],screen[1]-window[1])})
+                }){ToolboxScreen(vm)}
+            }}}}
         }}
-        await{runCatching{card("image");true}.getOrDefault(false)};Thread.sleep(350);shot("08-compact-dark-before")
-        val from=card("image");val x=from.exactCenterX();val start=from.exactCenterY();val end=480*instrumentation.targetContext.resources.displayMetrics.density-24f;val down=SystemClock.uptimeMillis()
+        await{viewport.get()!=null && runCatching{card("image");true}.getOrDefault(false)};shot("08-compact-dark-before")
+        val bounds=viewport.get()
+        val from=card("image").apply{check(intersect(bounds))}
+        val x=from.exactCenterX();val start=from.exactCenterY()
+        val end=bounds.bottom-8f*instrumentation.targetContext.resources.displayMetrics.density
+        val down=SystemClock.uptimeMillis()
         touch(MotionEvent.ACTION_DOWN,x,start,down);Thread.sleep(650)
-        for(step in 1..25){touch(MotionEvent.ACTION_MOVE,x,start+(end-start)*step/25f,down);Thread.sleep(30)}
-        Thread.sleep(900);shot("09-compact-edge-held");touch(MotionEvent.ACTION_UP,x,end,down)
+        try {
+            for(step in 1..25){touch(MotionEvent.ACTION_MOVE,x,start+(end-start)*step/25f,down);Thread.sleep(30)}
+            await { runCatching {
+                val last=card("stickers")
+                val dragged=card("image")
+                last.intersect(bounds) && dragged.intersect(bounds) && last.centerY()<dragged.centerY()
+            }.getOrDefault(false) }
+            shot("09-compact-edge-held")
+        } finally { touch(MotionEvent.ACTION_UP,x,end,down) }
         await{runBlocking{ToolboxPreferences.loadOrder(vm.processing.store)==listOf("video","memory","contact","stickers","image")}}
         assertEquals("toolbox",vm.page);Thread.sleep(350);shot("10-compact-edge-settled")
     }

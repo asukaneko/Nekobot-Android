@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun PurposeSelection(state: ModelConfigState, only: ModelPurpose? = null) {
     var selecting by remember { mutableStateOf<ModelPurpose?>(null) }
-    val purposes = only?.let(::listOf) ?: listOf(ModelPurpose.CHAT, ModelPurpose.REVIEW, ModelPurpose.MEMORY, ModelPurpose.EMBEDDING)
+    val purposes = only?.let(::listOf) ?: listOf(ModelPurpose.CHAT, ModelPurpose.RESEARCH, ModelPurpose.REVIEW, ModelPurpose.MEMORY, ModelPurpose.EMBEDDING)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (only == null) Text("所有角色共用下面的模型分工；标“可选”的项目不单独选时，会自动沿用聊天模型。",
             style = MaterialTheme.typography.bodySmall, color = Muted)
@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
                 val chosen = state.configs.firstOrNull { it.id == state.purposes[purpose] }
                 val description = when (purpose) {
                     ModelPurpose.CHAT -> "日常对话与主动发消息"
+                    ModelPurpose.RESEARCH -> "默认跟随聊天，可选便宜、快速的模型在后台查资料"
                     ModelPurpose.REVIEW -> "后台整理当下心情与相处习惯，建议用快模型"
                     ModelPurpose.MEMORY -> "把长对话整理成长期记忆存档"
                     ModelPurpose.EMBEDDING -> "帮助更准确地翻找旧记忆，不配也能正常用"
@@ -90,7 +91,7 @@ import androidx.compose.ui.unit.dp
     }
 }
 
-private fun ModelPurpose.inheritsChat() = this == ModelPurpose.REVIEW || this == ModelPurpose.MEMORY
+private fun ModelPurpose.inheritsChat() = this == ModelPurpose.RESEARCH || this == ModelPurpose.REVIEW || this == ModelPurpose.MEMORY
 
 @Composable private fun PurposeOption(label: String, selected: Boolean, tag: String, click: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(role=Role.Button, onClick=click).testTag(tag)

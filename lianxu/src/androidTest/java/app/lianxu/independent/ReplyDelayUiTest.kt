@@ -36,6 +36,26 @@ class ReplyDelayUiTest {
         val bitmap=inst.uiAutomation.takeScreenshot()
         try{file.outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}}finally{bitmap.recycle()}
     }
+    @Test fun highlightTravelsBetweenPresetsBeforeSettling() {
+        val vm=appState()
+        ui.runOnIdle { vm.home();vm.tab=2 }
+        ui.onNodeWithTag("settings-reply-delay").performClick()
+        val marker=ui.onNodeWithTag("delay-highlight",useUnmergedTree=true)
+        fun center()=marker.fetchSemanticsNode().boundsInRoot.center.x
+        val start=center()
+        val last=ui.onNodeWithTag("delay-preset-5")
+        val end=last.fetchSemanticsNode().boundsInRoot.center.x
+        assertTrue(start<end)
+        ui.mainClock.autoAdvance=false
+        try {
+            last.performClick()
+            ui.mainClock.advanceTimeBy(80)
+            assertTrue("选中胶囊应经过两档之间",center() in (start+1f)..(end-1f))
+            ui.mainClock.advanceTimeBy(1000)
+            assertEquals(end,center(),2f)
+        } finally { ui.mainClock.autoAdvance=true }
+    }
+
     @Test fun settingsSheetHelpValidationAndSave() {
         val vm=appState()
         ui.runOnIdle{vm.home();vm.tab=2}
@@ -59,7 +79,13 @@ class ReplyDelayUiTest {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         ui.onNodeWithTag("delay-input").performTextReplacement("31")
         error.assertExists();ui.onNodeWithText("保存").assertIsNotEnabled()
-        ui.onNodeWithText("立刻回复",useUnmergedTree=true).performClick()
+        ui.onNodeWithTag("delay-preset-3").performClick().assertIsSelected()
+        ui.onNodeWithText("+").performClick()
+        ui.onNodeWithTag("delay-input").assertTextContains("4")
+        for (v in listOf(0,1,2,3,5)) ui.onNodeWithTag("delay-preset-$v").assertIsNotSelected()
+        ui.onNodeWithText("−").performClick()
+        ui.onNodeWithTag("delay-preset-3").assertIsSelected()
+        ui.onNodeWithTag("delay-preset-0").performClick().assertIsSelected()
         ui.onNodeWithText("保存").performClick()
         ui.waitUntil(5000){runBlocking { ReplyDelay.seconds(vm.processing.store)==0 }}
         row.assertTextContains("发送后立刻开始回复")

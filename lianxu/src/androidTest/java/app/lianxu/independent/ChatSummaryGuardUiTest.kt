@@ -68,6 +68,35 @@ class ChatSummaryGuardUiTest {
         assertEquals(role,vm.activeId)
     }
 
+    @Test fun blockedSummaryDisablesStickerLabelRetryAndSwitchingRolesCannotStartIt() {
+        val vm=prepare(4)
+        val store=vm.processing.store
+        val db=store.writableDatabase
+        val ledger=ChatLedger(store)
+        val failed=runBlocking {
+            assertTrue(Stickers.add(store,StickerFixtures.stillGif.inputStream()))
+            val entry=Stickers.list(db).single()
+            assertTrue(Stickers.update(db,entry,"圆点"))
+            val turn=ledger.begin(role,"","fixture",sticker=StickerSnapshot(entry.hash,"圆点","manual"))
+            assertTrue(ledger.fail(turn.id,turn.attempt,ChatFailure.IMAGE_LIMIT))
+            vm.refreshChat()
+            vm.turns.single{it.id==turn.id}
+        }
+        ui.onNodeWithText("改用标签发送").assertIsNotEnabled()
+        ui.runOnIdle {
+            assertTrue(vm.summaryGuard(role,false).sendBlocked)
+            vm.retryStickerLabel(failed)
+            assertFalse(vm.isReplying(role))
+            vm.open("chat","seed-lin")
+            assertFalse(vm.summaryGuard(vm.activeId,false).sendBlocked)
+            vm.retryStickerLabel(failed)
+            assertFalse(vm.isReplying(role))
+        }
+        assertEquals(false,Stickers.snapshot(db,failed.userMessageId)?.textOnly)
+        assertEquals(failed,runBlocking{ledger.all().single{it.id==failed.id}})
+        assertEquals(0,calls.get())
+    }
+
     @Test fun stopInMaintenanceCancelsTheRunningSummaryAndKeepsTheSources() {
         val vm = prepare(3)
         ui.onNodeWithTag("chat-summary-detail").performClick()

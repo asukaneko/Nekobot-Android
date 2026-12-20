@@ -87,12 +87,15 @@ internal object StickerBackup {
         val value=RoleArchive.text(v,"label",240,true)
         require(v["origin"].asString in if(value.isBlank())setOf("") else setOf("manual","model"))
     }
-    fun restore(store:Store,db:SQLiteDatabase,root:JsonObject,files:Map<String,ByteArray>,replaceAll:Boolean,valid:()->Unit){
+    fun restore(store:Store,db:SQLiteDatabase,root:JsonObject,files:Map<String,ByteArray>,replaceAll:Boolean,newFiles:MutableSet<String>,valid:()->Unit){
         if(replaceAll)db.delete("sticker_library",null,null)
         val block=root["stickers"]?.asJsonObject?:return
         for((hash,entry) in block["assets"].asJsonObject.entrySet()){
             valid();BackupAssetIO.open(files,entry.asString).use{input->Stickers.stage(store,input,valid){tmp,actual,info->
-                require(actual==hash);Stickers.publish(store,db,tmp,hash,info)
+                require(actual==hash)
+                // Record the missing file under the write lock, before publication can fail halfway.
+                if (!Stickers.file(store,hash).exists()) newFiles.add(hash)
+                Stickers.publish(store,db,tmp,hash,info)
             }}
         }
         var rank=db.rawQuery("SELECT COALESCE(MAX(rank),-1) FROM sticker_library",null).use{it.moveToFirst();it.getLong(0)}
@@ -101,6 +104,20 @@ internal object StickerBackup {
             val id=v["id"].asString
             val collision=db.rawQuery("SELECT 1 FROM sticker_library WHERE id=? AND hash<>?",arrayOf(id,v["hash"].asString)).use{it.moveToFirst()}
             db.execSQL("INSERT OR IGNORE INTO sticker_library VALUES(?,?,?,?,?,?,?)",arrayOf<Any>(if(collision)java.util.UUID.randomUUID().toString() else id,v["hash"].asString,++rank,v["label"].asString,v["origin"].asString,v["version"].asLong,v["created"].asLong))
+        }
+    }
+
+    fun discardUncommittedFiles(store: Store, newFiles: Set<String>) {
+        if (newFiles.isEmpty()) return
+        val db = store.writableDatabase
+        Stickers.transaction(db) {
+            // A prior reference, or another writer that committed after rollback, owns the original.
+            db.compileStatement("SELECT EXISTS(SELECT 1 FROM sticker_assets WHERE hash=?)").use { live ->
+                for (hash in newFiles) {
+                    live.bindString(1,hash)
+                    if (live.simpleQueryForLong() == 0L) java.nio.file.Files.deleteIfExists(Stickers.file(store,hash).toPath())
+                }
+            }
         }
     }
 }

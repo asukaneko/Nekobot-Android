@@ -49,7 +49,9 @@ internal class RoleArchiveRepository(private val store:Store) {
                 else "覆盖「${f["name"].asString}」全部角色资料及记录：本地聊天 ${counts["messages"].asJsonArray.size()} 条、记忆 ${counts["memory_current"].asJsonArray.size()} 条将由包内资料替换。旧任务与派生缓存会清理，无法在此撤销，请先导出备份。\n${archive.summary}")
         }
     }
-    suspend fun commit(preview:Preview,confirmOverwrite:Boolean=false,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={}):String=atomic(mutation=true){db->
+    suspend fun commit(preview:Preview,confirmOverwrite:Boolean=false,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={}):String {
+        preview.target?.let { ResearchRuntime.cancelRole(store,it) }
+        return atomic(mutation=true){db->
         check(lease.isActive()){"导入已取消"}
         val archive=RoleArchive.validateRoot(preview.archive.readOnlyRoot());require(archive.digest==preview.archive.digest)
         validate(db,archive)
@@ -60,6 +62,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         val root=archive.readOnlyRoot()
         val id=target?:UUID.randomUUID().toString()
         if(target!=null&&archive.scope=="records")clearRecords(db,id)
+        if(target!=null) db.delete("research_tasks","friend_id=? AND message_id IS NULL",arrayOf(id))
         // Old job snapshots must never commit into newly imported character settings.
         if(target!=null){if(archive.scope=="role")clearJobs(db,id,onlyPending=true);Store.replaceDraftGeneration(db,id)}
         val friend=root["character"].asJsonObject.deepCopy().apply{addProperty("id",id)}
@@ -85,12 +88,14 @@ internal class RoleArchiveRepository(private val store:Store) {
         if(target==null&&archive.scope=="role")store.seedOpening(db,id,RolePromptStore.decode(prompts.toString()).opening)
         checkpoint();check(lease.commit{true}){"导入已取消"};id
     }.also{preview.target?.let{id->
+        OnDemandBrowser.closeRole(id)
         ChatReplyNotifications.cancelForRole(store.applicationContext,id)
         if(preview.archive.scope=="records"){
             BreezeVoiceAccount(store.applicationContext).clearRole(id)
             Stickers.collect(store)
         }
     }}
+    }
     private fun clearJobs(db:SQLiteDatabase,id:String,onlyPending:Boolean=false){
         val filter=if(onlyPending)"friend_id=? AND state NOT IN ('COMMITTED','COMPLETED')" else "friend_id=?"
         db.delete("preferences", "key IN (SELECT 'memory-dropped:' || id FROM memory_batches WHERE $filter)", arrayOf(id))

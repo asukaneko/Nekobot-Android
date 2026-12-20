@@ -38,7 +38,7 @@ class MemoryIntegrityTest {
         val m=repo.manualSave("a",null,"old-coffee-sentinel",MemoryCategory.PREFERENCE_BOUNDARY,false,true,MemoryAbout.USER,listOf("coffee"))
         val other=repo.manualSave("b",null,"other-role",MemoryCategory.STATE_FACT,false,true,MemoryAbout.USER)
         val s=source();val b=MemoryBatchRepository(repo);val w=work(b,s)
-        repo.manualSave("a",m.id,"current-tea",m.category,false,true,MemoryAbout.USER,listOf("coffee"))
+        repo.manualSave("a",MemoryEditTarget(m),"current-tea",m.category,false,true,MemoryAbout.USER,listOf("coffee"))
         rejected("SOURCE_CHANGED"){b.apply(w,op(s,text="derived-old-coffee-sentinel"))}
         assertEquals(1,repo.memories("a").size);assertEquals(other,repo.memories("b").single())
         val refs=repo.references("a","coffee",999);val prompt=CompanionPrompt.build(Friend("a","A","Synthetic"),RolePrompts(),emptyList(),"coffee",refs.valid,refs.pending) as PromptBuild.Ready
@@ -46,7 +46,7 @@ class MemoryIntegrityTest {
     }
     @Test fun changedPartialResultBlocksNewWritesButReviewedReceiptCanFinish()=runBlocking {
         val s=source();val b=MemoryBatchRepository(repo);val w=work(b,s);val first=op(s);val id=b.apply(w,first)
-        repo.manualSave("a",id,"current-tea",MemoryCategory.PREFERENCE_BOUNDARY,false,true,MemoryAbout.USER)
+        repo.manualSave("a",MemoryEditTarget(id,1),"current-tea",MemoryCategory.PREFERENCE_BOUNDARY,false,true,MemoryAbout.USER)
         assertEquals(id,b.apply(w,first))
         rejected("BATCH_REVIEW_REQUIRED"){b.apply(w,op(s,"late","new:late","old-derived"))}
         b.keepCurrent("a",w.id,id,2);assertTrue(b.complete(w,setOf("one"),1,w.id))
@@ -136,7 +136,7 @@ class MemoryIntegrityTest {
     }
     @Test fun retryReceiptDoesNotResendOldDerivedBodyAsCurrentContext()=runBlocking {
         val s=source();val b=MemoryBatchRepository(repo);val w=work(b,s);val id=b.apply(w,op(s,text="old-derived-sentinel"));b.fail(w,"INTERRUPTED")
-        repo.manualSave("a",id,"current-tea",MemoryCategory.PREFERENCE_BOUNDARY,false,true,MemoryAbout.USER)
+        repo.manualSave("a",MemoryEditTarget(id,1),"current-tea",MemoryCategory.PREFERENCE_BOUNDARY,false,true,MemoryAbout.USER)
         b.keepCurrent("a",w.id,id,2)
         val vault=ModelVault(context,"integrity-vault-${System.nanoTime()}");val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
         try {
@@ -183,7 +183,7 @@ class MemoryIntegrityTest {
     }
     @Test fun correctionBetweenSelectionAndPreparationRejectsTheStaleRequest()=runBlocking {
         val m=repo.manualSave("a",null,"before",MemoryCategory.PREFERENCE_BOUNDARY,false,true,MemoryAbout.USER);val selected=mapOf(m.id to m.version);val s=source()
-        repo.manualSave("a",m.id,"after",m.category,false,true,MemoryAbout.USER)
+        repo.manualSave("a",MemoryEditTarget(m),"after",m.category,false,true,MemoryAbout.USER)
         rejected("SOURCE_CHANGED"){MemoryBatchRepository(repo).prepare("a",listOf(s),"synthetic",existingIds=selected.keys,expectedExistingVersions=selected)}
         assertEquals("after",repo.memories("a").single().text)
     }
@@ -191,8 +191,10 @@ class MemoryIntegrityTest {
         val s=source();val m=StoredMemory("shown","a",MemoryCategory.PREFERENCE_BOUNDARY,"before",evidence=listOf(MemoryEvidence(s.source,"user",s.user.text,s.user.text,s.user.created,s.zone)),about=MemoryAbout.USER)
         repo.tx{repo.saveMemory(it,m)};val b=MemoryBatchRepository(repo);val w=work(b,s)
         b.apply(w,op(s,"update",m.id,"after own write").put("op","UPDATE"))
-        assertEquals("after own write",b.currentContext(w).single().text)
-        repo.manualSave("a",m.id,"after external correction",m.category,false,true,MemoryAbout.USER)
+        val updated=b.currentContext(w).single()
+        assertEquals("after own write",updated.text)
+        rejected("MEMORY_EDIT_CONFLICT"){repo.manualSave("a",MemoryEditTarget(m),"stale draft",m.category,false,true,MemoryAbout.USER)}
+        repo.manualSave("a",MemoryEditTarget(updated),"after external correction",m.category,false,true,MemoryAbout.USER)
         rejected("BATCH_REVIEW_REQUIRED"){b.currentContext(w)}
     }
     @Test fun retryCanReserveTheFirstAliasAndSaveAnotherFact()=runBlocking {

@@ -28,16 +28,28 @@ class SystemBarContrastUiTest {
         ui.waitUntil(20000){vm.ready}
         runBlocking {
             val repo=vm.processing
-            val proposal=StoredMemory("bar-test","seed-lin",MemoryCategory.USER_PROFILE,"合成候选")
-            repo.tx{repo.candidate(it,"seed-lin",null,proposal,"合成建议","bar-test")}
+            val role="seed-lin"
+            val ledger=ChatLedger(repo.store)
+            val turn=ledger.begin(role,"我现在常去河边的新书店。","fixture")
+            check(ledger.finish(turn.id,turn.attempt,"下次一起去。"))
+            val src=repo.sources(role).last()
+            val original=StoredMemory("bookstore",role,MemoryCategory.STATE_FACT,"常去城北的旧书店",about=MemoryAbout.USER)
+            val evidence=MemoryEvidence(src.source,"user",src.user.text,src.user.text,src.user.created,src.zone)
+            val proposal=original.copy(text="现在更常去河边的新书店",evidence=listOf(evidence))
+            repo.tx{db->
+                repo.saveMemory(db,original)
+                repo.candidate(db,role,original.id,proposal,"聊天里提到了新的地点","bar-test")
+            }
             vm.refreshProcessing()
         }
         ui.runOnIdle{vm.open("processing-role","seed-lin")}
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("更多").performClick()
-        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-candidates").fetchSemanticsNodes().size==1}
         ui.onNodeWithTag("memory-candidates").performClick()
-        ui.onNodeWithText("先核对，再成为记忆").assertIsDisplayed()
+        ui.onNodeWithText("1 条等你确认").assertIsDisplayed()
+        ui.onNodeWithText("来源可核对").assertIsDisplayed()
+        ui.onNodeWithText("目前记着").assertIsDisplayed()
+        ui.onNodeWithText("建议改成").assertIsDisplayed()
         verifyBars("candidate")
         ui.runOnIdle{vm.open("role-archive")}
         ui.onNodeWithTag("backup-page-help").assertIsDisplayed()
@@ -54,6 +66,7 @@ class SystemBarContrastUiTest {
             ui.onNodeWithTag("archive-mode-add").performClick()
             ui.onNodeWithTag("archive-preview").performScrollTo().performClick()
             ui.waitUntil(20000){ui.onAllNodesWithTag("archive-impact").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("archive-import").performScrollTo().assertIsDisplayed()
             verifyBars("backup-preview")
         } finally {inst.removeMonitor(monitor)}
     }

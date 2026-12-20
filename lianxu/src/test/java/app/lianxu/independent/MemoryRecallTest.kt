@@ -9,6 +9,21 @@ class MemoryRecallTest {
         MemoryRecall.Edge(friend,s,sv,t,1,kind,reason,"exact source quote","exact target quote","synthetic-batch")
     private fun select(q:String,rows:List<StoredMemory>,edges:List<MemoryRecall.Edge> = emptyList(),limit:Int=15)=MemoryRecall.select("a",q,rows,edges,limit)
 
+    @Test fun unavailableStrongHitsLeaveSlotsForAvailableDirectAndAssociatedHits() {
+        val rows = listOf(m("faded","spring"),m("blank","spring"),m("direct","spring"),
+            m("linked","Saturday"),m("core","garden",core=true),m("foreign","garden",friend="b"))
+        val edges = listOf(edge("faded","linked"),edge("foreign","linked",friend="b"))
+        val vectors = mapOf("faded@1" to .97,"blank@1" to .93,"direct@1" to .84)
+        fun selected(limit: Int) = MemoryRecall.select("a","garden",rows,edges,limit,vectors) {
+            it.id !in setOf("faded","blank")
+        }
+        assertEquals(listOf("direct"),selected(1).map { it.memory.id })
+        val two=selected(2)
+        assertEquals(listOf("direct","linked"),two.map { it.memory.id })
+        assertEquals(listOf("faded","linked"),two.last().path)
+        assertTrue(MemoryRecall.select("a","garden",rows,edges,1,vectors) { false }.isEmpty())
+    }
+
     @Test fun scoresAllCandidatesIncludingBestAfterNinetySix(){
         val rows=(1..150).map{m("early-$it","garden "+"unrelated ".repeat(80))}+m("zz-best","garden tea")
         assertEquals("zz-best",select("garden tea",rows,limit=1).single().memory.id)

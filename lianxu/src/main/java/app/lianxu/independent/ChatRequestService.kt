@@ -15,15 +15,15 @@ import java.util.UUID
 
 /** Main-thread request registry. Intents carry an opaque id, never input, access keys or restart instructions. */
 internal object ChatRequestOwner {
-    class Attempt(val id:String,val notificationId:Int,val stop:(String)->Unit){
+    class Attempt(val id:String,val notificationId:Int,val title:String,val stop:(String)->Unit){
         val job=kotlinx.coroutines.SupervisorJob()
         val started=CompletableDeferred<Boolean>()
     }
     val active=linkedMapOf<String,Attempt>()
     var service:ChatRequestService?=null
     private var nextId=32000
-    fun begin(context:Context,stop:(String)->Unit):Attempt {
-        val a=Attempt(UUID.randomUUID().toString(),nextId++,stop)
+    fun begin(context:Context,title:String="正在等待回复",stop:(String)->Unit):Attempt {
+        val a=Attempt(UUID.randomUUID().toString(),nextId++,title,stop)
         active[a.id]=a
         Diagnostics.event("service.request.begin",mapOf("active_requests" to active.size)+DiagnosticEnvironment.backgroundFields(context))
         try{
@@ -58,7 +58,7 @@ class ChatRequestService:Service(){
         val action=PendingIntent.getService(this,a.notificationId,stopIntent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val open=PendingIntent.getActivity(this,0,LianxuActivity.createIntent(this).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this,CHANNEL_ID).setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("正在等待回复").setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true)
+            .setContentTitle(a.title).setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addAction(Notification.Action.Builder(null,"停止",action).build()).apply{
                 if(Build.VERSION.SDK_INT>=31)setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)

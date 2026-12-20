@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Own app-private database. Primary key on friend is also the unique conversation key. */
-class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 24) {
+class Store(context: Context, name: String = AppServices.databaseName) : SQLiteOpenHelper(context, name, null, 25) {
     companion object {
         internal const val DRAFT_GENERATION = "chat-draft-generation:"
         internal fun replaceDraftGeneration(db:SQLiteDatabase,role:String){
@@ -48,6 +48,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
         db.execSQL("CREATE INDEX messages_friend ON messages(friend_id,id)")
         db.execSQL("CREATE TABLE preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         ChatLedger.createSchema(db)
+        ResearchTasks.schema(db)
         ProcessingSchema.create(db)
         CompanionRepository.create(db)
         ContactFailures.migrate(db)
@@ -88,6 +89,7 @@ class Store(context: Context, name: String = AppServices.databaseName) : SQLiteO
             db.execSQL("DROP TABLE IF EXISTS message_history")
         }
         if(oldVersion<24) Stickers.create(db)
+        if(oldVersion<25) ResearchTasks.schema(db)
         if(oldVersion<23){
             MemoryVectorStore.create(db)
             db.execSQL("DELETE FROM preferences WHERE key GLOB 'memory-vectors-v1:*'")

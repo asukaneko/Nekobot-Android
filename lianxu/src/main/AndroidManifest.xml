@@ -27,5 +27,9 @@
             android:name=".ChatRequestService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".BrowserRenderService"
+            android:exported="false"
+            android:process=":lianxu_web" />
     </application>
 </manifest>

@@ -84,7 +84,8 @@ internal object MemoryRecall {
     }
 
     /** Callers supply only verified current rows. Score every direct candidate before selecting. */
-    fun select(friendId:String,query:String,memories:List<StoredMemory>,edges:List<Edge>,limit:Int,vectors:Map<String,Double> = emptyMap()):List<Hit> {
+    fun select(friendId:String,query:String,memories:List<StoredMemory>,edges:List<Edge>,limit:Int,vectors:Map<String,Double> = emptyMap(),
+        available:(StoredMemory)->Boolean = { true }):List<Hit> {
         require(limit>0)
         val valid=memories.filter{it.friendId==friendId&&it.valid&&it.life==MemoryLife.ACTIVE&&(it.expiresAt==null||it.expiresAt>System.currentTimeMillis())}.distinctBy{it.id}.associateBy{it.id}
         val prepared=Query(query)
@@ -99,7 +100,7 @@ internal object MemoryRecall {
         val ranked=valid.values.map{m->val s=scores.getValue(m.id);Hit(m,s,s)}
             .filter{it.direct>0}.sortedWith(compareByDescending<Hit>{it.direct}.thenBy{it.memory.id})
         if(ranked.isEmpty())return emptyList()
-        val strong=ranked.filter{!it.memory.core&&it.direct>=STRONG_DIRECT}.take(limit)
+        val strong=ranked.filter{!it.memory.core&&it.direct>=STRONG_DIRECT}
         val hits=ranked.filter{!it.memory.core}.associateBy{it.memory.id}.toMutableMap()
         // Validate every edge endpoint before building adjacency; the repository also checks source evidence.
         val adjacent=mutableMapOf<String,MutableList<Pair<StoredMemory,Edge>>>()
@@ -139,7 +140,8 @@ internal object MemoryRecall {
         }
         val protected=strong.map{it.memory.id}.toSet()
         val rest=hits.values.filter{it.memory.id !in protected}.sortedWith(compareByDescending<Hit>{it.score}.thenByDescending{it.direct}.thenBy{it.memory.id})
-        return (strong+rest).distinctBy{it.memory.id}.take(limit).also{selected->Diagnostics.event("memory.recall.ranked",mapOf("character" to friendId,"query" to Diagnostics.raw(query),"candidate_count" to valid.size,"edge_count" to edges.size,"limit" to limit,"selected" to diagnostics(selected)))}
+        // Strong direct hits come first. A hit without usable text must not consume a slot.
+        return (strong.asSequence()+rest.asSequence()).filter { available(it.memory) }.take(limit).toList().also{selected->Diagnostics.event("memory.recall.ranked",mapOf("character" to friendId,"query" to Diagnostics.raw(query),"candidate_count" to valid.size,"edge_count" to edges.size,"limit" to limit,"selected" to diagnostics(selected)))}
     }
 }
 

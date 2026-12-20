@@ -8,7 +8,7 @@ import kotlinx.coroutines.*
 import java.security.MessageDigest
 
 enum class ProbePhase { UNTESTED, TESTING, REACHABLE, FAILED }
-data class ProbeDisplay(val phase:ProbePhase=ProbePhase.UNTESTED,val text:String="未测试")
+data class ProbeDisplay(val phase:ProbePhase=ProbePhase.UNTESTED,val text:String="未测试",val elapsedMs:Long?=null)
 private class SharedCreationModel:Exception()
 private class StaleModelEditor:Exception()
 
@@ -27,7 +27,9 @@ class ModelConfigState @JvmOverloads constructor(
     internal var testClient:TextChatClient=HttpsTextChatClient()
     internal var hostPurposes by mutableStateOf(emptyMap<String,String>()); private set
     var configs by mutableStateOf(emptyList<ModelConfig>());private set
-    internal var loaded by mutableStateOf(false);private set
+    private var loadedVersion by mutableStateOf<Long?>(null)
+    internal val loaded get()=loadedVersion!=null
+    internal var readError by mutableStateOf(false);private set
     internal var configRevisions by mutableStateOf(emptyMap<String,String>());private set
     var defaultId by mutableStateOf("");private set
     var auxiliaryVision by mutableStateOf(false);private set
@@ -48,18 +50,29 @@ class ModelConfigState @JvmOverloads constructor(
     private var requestVersion=0L
     private var requestJob:Job?=null
     private var probeStamp:String?=null
-    init {viewModelScope.launch {try {reload()}catch(_:Exception){message("无法读取加密配置，请重试。",true)}}}
+    // viewModel() may construct us during composition. Queue the first load after that snapshot is applied.
+    init {viewModelScope.launch(Dispatchers.Main){loadDirectory()}}
     private fun message(text:String,error:Boolean=false){status=text;statusError=error}
     fun refresh(){viewModelScope.launch{runCatching{reload()}.onFailure{message("无法读取恢复后的配置，请重试。",true)}}}
-    private suspend fun reload()=withContext(Dispatchers.IO){val sources=HostModelSync.refresh(storage,vault);AppMutationGate.read{
-        hostPurposes=sources
-        val rows=vault.list();val selected=vault.defaultId()
-        val selections=ModelPurpose.entries.associateWith{vault.purposeId(it)}
-        val revisions=rows.associate{it.id to vault.recordStamp(it.id)}
-        val readTests=rows.mapNotNull{c->statusStore.testNow(c.id)?.takeIf{it.baseUrl==c.baseUrl && it.model==c.modelId}?.let{c.id to it}}.toMap()
-        val readCalls=rows.mapNotNull{c->statusStore.lastCallNow(c.id)?.let{c.id to it}}.toMap()
-        // Publish the whole local snapshot before releasing the mutation gate; an older refresh cannot restore cleared tests.
-        auxiliaryVision=ChatImages.enabled(storage.readableDatabase);configs=rows;defaultId=selected;purposes=selections;configRevisions=revisions;tests=readTests;calls=readCalls;loaded=true
+    internal suspend fun loadDirectory(){
+        try {reload(onlyIfChanged=true)}
+        catch(e:CancellationException){throw e}
+        catch(_:Exception){message("无法读取加密配置，请重试。",true)}
+    }
+    private suspend fun reload(onlyIfChanged:Boolean=false)=withContext(Dispatchers.IO){val sources=HostModelSync.refresh(storage,vault);AppMutationGate.read{
+        if(onlyIfChanged && loadedVersion==vaultVersion && !readError)return@read
+        try {
+            hostPurposes=sources
+            val rows=vault.list();val selected=vault.defaultId()
+            val selections=ModelPurpose.entries.associateWith{vault.purposeId(it)}
+            val revisions=rows.associate{it.id to vault.recordStamp(it.id)}
+            val readTests=rows.mapNotNull{c->statusStore.testNow(c.id)?.takeIf{it.baseUrl==c.baseUrl && it.model==c.modelId}?.let{c.id to it}}.toMap()
+            val readCalls=rows.mapNotNull{c->statusStore.lastCallNow(c.id)?.let{c.id to it}}.toMap()
+            // Publish the whole local snapshot before releasing the mutation gate; an older refresh cannot restore cleared tests.
+            auxiliaryVision=ChatImages.enabled(storage.readableDatabase);configs=rows;defaultId=selected;purposes=selections;configRevisions=revisions;tests=readTests;calls=readCalls
+            readError=vault.hasReadError()
+            loadedVersion=vaultVersion
+        }catch(e:Exception){readError=true;throw e}
     }}
     fun changeAuxiliaryVision(enabled:Boolean){
         if(busy)return
@@ -186,10 +199,11 @@ class ModelConfigState @JvmOverloads constructor(
             val selected=credential(config,key);resolved=selected
             val invalid=ConfigRules.validate(config,selected.key)
             if(invalid!=null){probe=ProbeDisplay(ProbePhase.FAILED,invalid);return@launch}
+            val started=System.nanoTime()
             val vectors=withContext(Dispatchers.IO){embeddingClient.embed(ModelCredential(config,selected.key,"configuration-probe"),listOf("向量连接测试"),10000)}
             if(version!=requestVersion)return@launch
             val vector=vectors.single();require(MemoryVectorIndex.valid(vector))
-            tested(config,key,selected,ProbeDisplay(ProbePhase.REACHABLE,"向量接口可用 · 返回 ${vector.size} 维（自动）"),true,"",version)
+            tested(config,key,selected,ProbeDisplay(ProbePhase.REACHABLE,"向量接口可用 · 返回 ${vector.size} 维（自动）",(System.nanoTime()-started)/1_000_000),true,"",version)
         }catch(e:CancellationException){throw e}
         catch(_:Exception){if(version==requestVersion){val failed=ProbeDisplay(ProbePhase.FAILED,"向量测试未通过，请核对模型 ID、权限和 /embeddings 兼容性。");val selected=resolved;if(selected==null)probe=failed else tested(config,key,selected,failed,false,"向量接口未通过",version)}}
         finally{if(version==requestVersion)testing=false}}
@@ -265,13 +279,14 @@ class ModelConfigState @JvmOverloads constructor(
             val tokenError=ModelTokenPolicy.error(config)
             if(tokenError!=null){probe=ProbeDisplay(ProbePhase.FAILED,tokenError);return@launch}
             val request=probeRequest(config)
+            val started=System.nanoTime()
             val result=if(config.streamReplies)testClient.streamEvents(config,resolved.key,request){} else testClient.complete(config,resolved.key,request)
             if(version!=requestVersion)return@launch
             when(result){
                 is TextChatResult.Success->{
                     val text=result.text.trim()
                     if(text.isEmpty()){val reason="服务器通了，但模型没有回正文。可能是模型 ID 不对，或者思考把额度用光了。";tested(config,key,resolved,ProbeDisplay(ProbePhase.FAILED,reason),false,reason,version)}
-                    else tested(config,key,resolved,ProbeDisplay(ProbePhase.REACHABLE,"模型已回话：${text.take(24)}"),true,"",version)
+                    else tested(config,key,resolved,ProbeDisplay(ProbePhase.REACHABLE,"模型已回话：${text.take(24)}",(System.nanoTime()-started)/1_000_000),true,"",version)
                 }
                 is TextChatResult.Failure->{val reason=probeFailure(result);tested(config,key,resolved,ProbeDisplay(ProbePhase.FAILED,reason),false,reason,version)}
             }

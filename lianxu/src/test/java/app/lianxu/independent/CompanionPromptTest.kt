@@ -131,7 +131,7 @@ class CompanionPromptTest {
             }
             val thinking=prepared.request.messages.last().content
             assertTrue(thinking.contains("别像助手审题"))
-            assertTrue(thinking.contains("真正符合你本人分寸"))
+            assertTrue(thinking.contains("真正像你会说出口的话"))
         }
         val polish=RolePolishProtocol.request(RoleCreationText("合成名","话少毒舌。","","短句","",""),config)
         assertTrue(polish.messages.first().content.contains("保留原文的口语感、性格棱角和个人味道"))

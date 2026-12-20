@@ -26,7 +26,7 @@ class RecallContentsAndroidTest {
     private fun historyRow(turn:ChatTurn,text:String,start:Int=0,length:Int=text.length)=mapOf<String,Any>("message_id" to turn.userMessageId.toString(),"source_revision" to stableDigest(text),"snippet" to text.substring(start,start+length),"text_offset" to start,"next_text_offset" to start+length)
     @Test fun laterMemoryEditsShowTheCurrentText()=runBlocking{
         val m=memory();val refs=memoryRefs(m)
-        repo.manualSave("a",m.id,"后来改成喜欢晴天。",m.category,false,false,m.about)
+        repo.manualSave("a",MemoryEditTarget(m),"后来改成喜欢晴天。",m.category,false,false,m.about)
         assertEquals(listOf(RecallContentPart.Text("后来改成喜欢晴天。")),parts(refs))
     }
     @Test fun normalHistorySnippetUsesCurrentTextAfterAnEditAndHidesAfterRetraction()=runBlocking{
