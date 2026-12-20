@@ -340,7 +340,9 @@ fun WorkspaceSetEditorDialog(
     onConfirm: (name: String, description: String?) -> Unit,
     onDismiss: () -> Unit,
     initialName: String = "",
-    initialDescription: String = ""
+    initialDescription: String = "",
+    nameLabel: String = stringResource(R.string.workspace_set_name_title),
+    nameHint: String? = stringResource(R.string.workspace_set_name_hint)
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
     var description by remember(initialDescription) { mutableStateOf(initialDescription) }
@@ -353,8 +355,8 @@ fun WorkspaceSetEditorDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text(stringResource(R.string.workspace_set_name_title)) },
-                    placeholder = { Text(stringResource(R.string.workspace_set_name_hint)) },
+                    label = { Text(nameLabel) },
+                    placeholder = { if (nameHint != null) Text(nameHint) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -401,6 +403,7 @@ fun WorkspaceSetPickerDialog(
     onPick: (String?) -> Unit,
     onDismiss: () -> Unit,
     /** 新建 / 修改 / 删除成功后通知调用方刷新自己的列表。 */
+    onProjects: (() -> Unit)? = null,
     onDataChanged: () -> Unit = {}
 ) {
     var creating by remember { mutableStateOf(false) }
@@ -413,6 +416,13 @@ fun WorkspaceSetPickerDialog(
         title = { Text(stringResource(R.string.workspace_set_picker_title), fontWeight = FontWeight.SemiBold) },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
+                if (onProjects != null) {
+                    TextButton(onClick = onProjects, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Filled.FolderOpen, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.project_center))
+                    }
+                }
                 if (allowNone) {
                     // 「无工作集」作为可选项放在列表最前面，和普通工作集同一种样式
                     Row(
