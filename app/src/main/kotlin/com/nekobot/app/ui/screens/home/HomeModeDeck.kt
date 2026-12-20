@@ -63,7 +63,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -73,7 +72,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import coil.request.ImageRequest
 import com.nekobot.app.R
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.SessionActivityPhase
@@ -256,12 +254,14 @@ fun HomeModeDeck(
                                 // 第三张卡在第二张后面淡入淡出，不会「突然出现」
                                 alpha = (2f - abs(delta)).coerceIn(0f, 1f)
                                 // 阴影保持恒定：逐帧改 elevation 会重新计算阴影，滑动时明显掉帧
-                                shadowElevation = 18.dp.toPx()
+                                shadowElevation = 10.dp.toPx()
                                 shape = cardShape
                                 clip = false
                             }
                             .clickable(
-                                onClickLabel = card.title,
+                                onClickLabel = if (card.mode == HomeMode.CHARACTER && card.coverUrl.isNullOrBlank()) {
+                                    stringResource(R.string.home_character_pick)
+                                } else card.title,
                                 onClick = {
                                     if (isCenter) onOpenMode(card.mode) else snapTo(index)
                                 }
@@ -480,6 +480,36 @@ private fun ModeCardHero(
     compact: Boolean,
     modifier: Modifier = Modifier
 ) {
+    if (card.mode == HomeMode.CHARACTER && card.coverUrl.isNullOrBlank()) {
+        // 选角操作沿用外层卡片的点击与滑动手势。
+        BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+            val short = maxHeight < 112.dp
+            val showIcon = maxHeight >= 80.dp
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (showIcon) {
+                    Box(
+                        Modifier.size(if (short) 36.dp else 72.dp).background(accent.copy(alpha = 0.12f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (card.coverInitial.isNullOrBlank()) {
+                            Icon(Icons.Outlined.PersonOutline, null, Modifier.size(if (short) 22.dp else 36.dp), tint = accent)
+                        } else {
+                            Text(card.coverInitial, style = MaterialTheme.typography.titleLarge, color = ink)
+                        }
+                    }
+                    Spacer(Modifier.height(if (short) 6.dp else 12.dp))
+                }
+                Text(
+                    stringResource(R.string.home_character_pick),
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surface, CircleShape)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.onSurface, style = nekoRowTitleStyle(),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        return
+    }
     val heroShape = RoundedCornerShape(18.dp)
     Box(
         modifier = modifier
@@ -500,23 +530,20 @@ private fun ModeCardHero(
             CharacterCover(
                 card = card,
                 ink = ink,
-                accent = accent,
                 showEditor = showCoverEditor
             )
         }
     }
 }
 
-/** 角色聊天卡封面：最近一段角色会话的立绘；没有立绘时用首字兜底。 */
+/** 角色聊天卡封面：最近一段角色会话的立绘。 */
 @Composable
 private fun CharacterCover(
     card: ModeCardUi,
     ink: Color,
-    accent: Color,
     /** 是否在立绘右下角显示取景编辑按钮。 */
     showEditor: Boolean
 ) {
-    val context = LocalContext.current
     var editing by remember { mutableStateOf(false) }
     var coverSize by remember { mutableStateOf(IntSize.Zero) }
     val coverUrl = card.coverUrl?.takeIf { it.isNotBlank() }
@@ -524,18 +551,13 @@ private fun CharacterCover(
     // 与首页 banner 立绘共用同一份"按角色"的取景：在这里调完，banner 同步生效
     val framing = rememberPortraitFraming(characterId)
     val editLabel = stringResource(R.string.home_portrait_framing_edit)
-    val request = remember(context, coverUrl) {
-        coverUrl?.let { url ->
-            ImageRequest.Builder(context).data(url).crossfade(true).build()
-        }
-    }
     Box(
         Modifier
             .fillMaxSize()
             .onSizeChanged { coverSize = it },
         contentAlignment = Alignment.Center
     ) {
-        if (request != null) {
+        if (coverUrl != null) {
             FramedPortraitImage(
                 url = coverUrl,
                 framing = framing,
@@ -573,33 +595,6 @@ private fun CharacterCover(
                     )
                 }
             }
-        } else {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(accent.copy(alpha = 0.16f), accent.copy(alpha = 0.04f))
-                        )
-                    )
-            )
-            if (!card.coverInitial.isNullOrBlank()) {
-                Text(
-                    text = card.coverInitial,
-                    style = nekoRowTitleStyle().copy(
-                        fontSize = nekoTextSize(44f),
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = ink.copy(alpha = 0.50f)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.PersonOutline,
-                    contentDescription = null,
-                    tint = ink.copy(alpha = 0.35f),
-                    modifier = Modifier.size(30.dp)
-                )
-            }
         }
     }
 
@@ -629,7 +624,7 @@ private fun CharacterCover(
  *
  * - 有会话在跑：逐行列出「会话 + 当前阶段」（思考中 / 调用某个工具 / 等待处理），
  *   行内指示器是动画（思考=呼吸圆点，调用工具=旋转圆环），底部进度条改为来回扫描；
- * - 没有会话在跑：保持原来的两行终端记录 + 静态进度条。
+ * - 没有会话在跑：只显示就绪信息。
  *
  * 多个会话同时运行时按最近活跃排序，卡片高度不够时只显示前几行，其余折成一行提示。
  */
@@ -671,8 +666,6 @@ private fun AgentHero(
                     }
                 }
             }
-            Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
-            AgentBar(mint = mint, ink = ink, sweep = null)
         } else {
             val pulse = rememberAgentPulse(animate)
             val visible = runs.take(if (compact) 2 else 3)
@@ -692,12 +685,10 @@ private fun AgentHero(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
-            AgentBar(
-                mint = mint,
-                ink = ink,
-                sweep = if (animate) rememberAgentSweep() else null
-            )
+            if (animate) {
+                Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+                AgentBar(mint, ink, rememberAgentSweep())
+            }
         }
     }
 }
@@ -835,32 +826,23 @@ private fun SpinningRing(color: Color, animate: Boolean) {
     }
 }
 
-/** 运行中的进度条；[sweep] 非空时是一段来回扫描的高亮，为空则是静态 62% 进度。 */
+/** 只在正面卡片有任务运行时展示扫描动画。 */
 @Composable
-private fun AgentBar(mint: Color, ink: Color, sweep: Float?) {
+private fun AgentBar(mint: Color, ink: Color, sweep: Float) {
     BoxWithConstraints(
         Modifier
             .fillMaxWidth(0.72f)
             .height(4.dp)
             .background(ink.copy(alpha = 0.12f), CircleShape)
     ) {
-        if (sweep == null) {
-            Box(
-                Modifier
-                    .fillMaxWidth(0.62f)
-                    .height(4.dp)
-                    .background(mint, CircleShape)
-            )
-        } else {
-            val segment = maxWidth * 0.34f
-            Box(
-                Modifier
-                    .offset(x = (maxWidth - segment) * sweep)
-                    .width(segment)
-                    .height(4.dp)
-                    .background(mint, CircleShape)
-            )
-        }
+        val segment = maxWidth * 0.34f
+        Box(
+            Modifier
+                .offset(x = (maxWidth - segment) * sweep)
+                .width(segment)
+                .height(4.dp)
+                .background(mint, CircleShape)
+        )
     }
 }
 

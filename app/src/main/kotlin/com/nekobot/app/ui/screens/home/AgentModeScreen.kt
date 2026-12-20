@@ -70,7 +70,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalConfiguration
+import com.nekobot.app.ui.components.compactLayoutWidth
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,9 +112,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val AgentConsole = Color(0xFF1B2329)
-private val AgentMint = Color(0xFF8FD3B6)
-
 /**
  * Agent 模式首页：一个还没建会话的欢迎页。
  *
@@ -144,6 +144,8 @@ internal fun AgentModeScreen(
     val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val composerFocus = remember { FocusRequester() }
+    val compact = LocalConfiguration.current.screenWidthDp.dp < compactLayoutWidth(380.dp)
     var input by rememberSaveable { mutableStateOf("") }
     // 草稿附件：会话还没创建，先暂存在固定的草稿目录里，发送后随第一句话上传
     var draftAttachments by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
@@ -313,24 +315,7 @@ internal fun AgentModeScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
                 ) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .background(AgentMint, CircleShape)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "AGENT",
-                            style = nekoCaptionStyle().copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(16.dp))
                     Text(
                         text = stringResource(R.string.home_agent_title),
                         style = nekoRowTitleStyle().copy(
@@ -359,14 +344,12 @@ internal fun AgentModeScreen(
                                 onClick = { showWorksetPicker = true },
                                 modifier = Modifier.weight(1f)
                             )
-                            androidx.compose.material3.TextButton(onClick = { onProjects(null) },
+                            if (!compact) androidx.compose.material3.TextButton(onClick = { onProjects(null) },
                                 modifier = Modifier.widthIn(max = 144.dp)) {
                                 Text(stringResource(R.string.project_center))
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
                     }
-                    AgentConsolePanel(input = input, creating = creating)
                     Spacer(Modifier.height(22.dp))
                     Text(
                         text = stringResource(R.string.home_agent_try),
@@ -387,7 +370,10 @@ internal fun AgentModeScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surface)
                                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
-                                .clickable { input = text }
+                                .clickable(enabled = !busy) {
+                                    input = text
+                                    composerFocus.requestFocus()
+                                }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -410,6 +396,7 @@ internal fun AgentModeScreen(
                     Spacer(Modifier.height(16.dp))
                 }
                 AgentComposer(
+                    focusRequester = composerFocus,
                     input = input,
                     onInputChange = {
                         input = it
@@ -449,65 +436,11 @@ internal fun AgentModeScreen(
                 showWorksetPicker = false
             },
             onDismiss = { showWorksetPicker = false },
+            onProjects = if (compact) ({
+                showWorksetPicker = false
+                onProjects(null)
+            }) else null,
             onDataChanged = onWorkspaceSetsChanged
-        )
-    }
-}
-
-/** 快照式终端面板：把「还没发出的那句话」和两条状态回显出来。 */
-@Composable
-private fun AgentConsolePanel(input: String, creating: Boolean) {
-    val placeholder = stringResource(R.string.home_agent_console_placeholder)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(AgentConsole)
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
-        ConsoleLine(
-            marker = "›",
-            text = input.ifBlank { placeholder },
-            highlighted = input.isNotBlank(),
-            dim = input.isBlank()
-        )
-        ConsoleLine(
-            marker = "·",
-            text = stringResource(
-                if (creating) R.string.home_agent_console_creating else R.string.home_agent_console_ready
-            ),
-            highlighted = creating,
-            dim = !creating
-        )
-        ConsoleLine(
-            marker = "→",
-            text = stringResource(R.string.home_agent_console_next),
-            highlighted = false,
-            dim = true
-        )
-    }
-}
-
-@Composable
-private fun ConsoleLine(marker: String, text: String, highlighted: Boolean, dim: Boolean) {
-    Row(verticalAlignment = Alignment.Top) {
-        Text(
-            text = marker,
-            style = nekoCaptionStyle().copy(fontFamily = FontFamily.Monospace),
-            color = if (highlighted) AgentMint else Color(0xFF8FD3B6).copy(alpha = 0.45f),
-            modifier = Modifier.width(16.dp)
-        )
-        Text(
-            text = text,
-            style = nekoRowSubtitleStyle().copy(
-                fontSize = nekoTextSize(12.5f),
-                lineHeight = nekoTextSize(19f),
-                fontFamily = FontFamily.Monospace
-            ),
-            color = Color(0xFFE8EFEC).copy(alpha = if (dim) 0.55f else 0.92f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -515,6 +448,7 @@ private fun ConsoleLine(marker: String, text: String, highlighted: Boolean, dim:
 /** 底部输入区：+ 号上传附件、斜杠命令面板、细边框输入框 + 圆形发送键。 */
 @Composable
 private fun AgentComposer(
+    focusRequester: FocusRequester,
     input: String,
     onInputChange: (String) -> Unit,
     canSend: Boolean,
@@ -540,9 +474,8 @@ private fun AgentComposer(
     )
     val borderBrush = Brush.verticalGradient(
         listOf(
-            Color.White.copy(alpha = 0.55f),
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
         )
     )
     val sendBrush = if (canSend) {
@@ -616,8 +549,8 @@ private fun AgentComposer(
                     if (input.isEmpty()) {
                         Text(
                             text = stringResource(R.string.home_agent_placeholder),
-                            style = nekoRowSubtitleStyle().copy(fontSize = nekoTextSize(13.5f)),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            style = nekoRowSubtitleStyle().copy(fontSize = nekoTextSize(15f)),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -628,12 +561,12 @@ private fun AgentComposer(
                         enabled = !busy,
                         textStyle = TextStyle(
                             color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = nekoTextSize(14f),
-                            lineHeight = nekoTextSize(21f)
+                            fontSize = nekoTextSize(15f),
+                            lineHeight = nekoTextSize(22f)
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                     )
                 }
                 Spacer(Modifier.width(6.dp))
