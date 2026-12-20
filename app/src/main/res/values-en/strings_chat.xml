@@ -555,8 +555,9 @@
     <string name="chat_quick_bar_collapse">Collapse quick actions</string>
     <string name="chat_quick_bar_expand">Expand quick actions</string>
     <string name="chat_quick_bar_editor_title">Edit quick actions</string>
-    <string name="chat_quick_bar_editor_hint">Drag the handle to reorder; you can also remove or add buttons. Tap Reset to restore defaults.</string>
+    <string name="chat_quick_bar_editor_hint">Drag handles to reorder; you can also remove or add buttons. Reset restores the default layout.</string>
     <string name="chat_quick_bar_section_shown">Shown</string>
+    <string name="chat_quick_bar_editor_empty_shown">Nothing shown yet. Add buttons from below.</string>
     <string name="chat_quick_bar_section_available">Available</string>
     <string name="chat_quick_bar_all_added">All buttons added</string>
     <string name="chat_quick_bar_reset_default">Reset</string>

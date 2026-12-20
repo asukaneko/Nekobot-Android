@@ -1,12 +1,14 @@
 package com.nekobot.app.ui.screens.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,9 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
@@ -40,12 +42,10 @@ import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
-import com.nekobot.app.ui.components.GlassAlertDialog as AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -55,19 +55,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.nekobot.app.R
+import com.nekobot.app.ui.components.NekoDialog
 import kotlin.math.roundToInt
 
 /**
@@ -275,6 +276,7 @@ private fun ChatQuickActionItem(
  *
  * [onActionsChange] 直接回写完整的新顺序，由调用方负责持久化。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatQuickActionEditorDialog(
     actions: List<String>,
@@ -282,203 +284,288 @@ internal fun ChatQuickActionEditorDialog(
     onDismiss: () -> Unit
 ) {
     val available = ChatQuickAction.allIds.filterNot { it in actions }
-    // 拖拽排序状态：行高固定，拖动时按行高换算目标位置并即时重排
-    val rowHeight = 46.dp
-    val rowHeightPx = with(LocalDensity.current) { rowHeight.toPx() }
+    // 拖拽排序状态：行高与行间距固定，拖动时按步长换算目标位置并即时重排
+    val rowHeight = 48.dp
+    val rowSpacing = 6.dp
+    val rowStepPx = with(LocalDensity.current) { (rowHeight + rowSpacing).toPx() }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val latestActions by rememberUpdatedState(actions)
     val latestOnActionsChange by rememberUpdatedState(onActionsChange)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.chat_quick_bar_editor_title)) },
-        text = {
-            Column {
-                Text(
-                    text = stringResource(R.string.chat_quick_bar_editor_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+    NekoDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.chat_quick_bar_editor_title),
+        message = stringResource(R.string.chat_quick_bar_editor_hint),
+        confirmText = stringResource(R.string.common_done),
+        cancelText = stringResource(R.string.chat_quick_bar_reset_default),
+        onCancel = { onActionsChange(ChatQuickAction.defaultIds) }
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 440.dp),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing)
+        ) {
+            item {
+                QuickActionSectionTitle(
+                    text = stringResource(R.string.chat_quick_bar_section_shown),
+                    count = "${actions.size}/${ChatQuickAction.allIds.size}"
                 )
-                LazyColumn(
+            }
+            if (actions.isEmpty()) {
+                item {
+                    QuickActionEmptyHint(stringResource(R.string.chat_quick_bar_editor_empty_shown))
+                }
+            }
+            itemsIndexed(actions, key = { _, id -> "shown_$id" }) { _, id ->
+                val isDragging = draggingId == id
+                val rowShape = RoundedCornerShape(14.dp)
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 430.dp)
-                        .padding(top = 8.dp)
-                ) {
-                    item { QuickActionSectionTitle(stringResource(R.string.chat_quick_bar_section_shown)) }
-                    if (actions.isEmpty()) {
-                        item {
-                            Text(
-                                text = stringResource(R.string.chat_quick_bar_empty),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 6.dp)
-                            )
+                        .height(rowHeight)
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .offset {
+                            if (isDragging) IntOffset(0, dragOffset.roundToInt()) else IntOffset.Zero
                         }
-                    }
-                    itemsIndexed(actions, key = { _, id -> "shown_$id" }) { _, id ->
-                        val isDragging = draggingId == id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(rowHeight)
-                                .zIndex(if (isDragging) 1f else 0f)
-                                .offset {
-                                    if (isDragging) IntOffset(0, dragOffset.roundToInt()) else IntOffset.Zero
-                                }
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (isDragging) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                                    } else {
-                                        Color.Transparent
-                                    }
+                        .clip(rowShape)
+                        .background(
+                            if (isDragging) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            }
+                        )
+                        .then(
+                            if (isDragging) {
+                                Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                    rowShape
                                 )
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .pointerInput(id) {
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                draggingId = id
-                                                dragOffset = 0f
-                                            },
-                                            onDragEnd = {
-                                                draggingId = null
-                                                dragOffset = 0f
-                                            },
-                                            onDragCancel = {
-                                                draggingId = null
-                                                dragOffset = 0f
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragOffset += dragAmount.y
-                                                val steps = (dragOffset / rowHeightPx).roundToInt()
-                                                if (steps != 0) {
-                                                    val list = latestActions
-                                                    val from = list.indexOf(id)
-                                                    if (from >= 0) {
-                                                        val to = (from + steps)
-                                                            .coerceIn(0, list.lastIndex)
-                                                        if (to != from) {
-                                                            latestOnActionsChange(
-                                                                ChatQuickAction.move(list, from, to)
-                                                            )
-                                                            dragOffset -= (to - from) * rowHeightPx
-                                                        }
-                                                    }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(start = 2.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(rowHeight)
+                            .pointerInput(id) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        draggingId = id
+                                        dragOffset = 0f
+                                    },
+                                    onDragEnd = {
+                                        draggingId = null
+                                        dragOffset = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggingId = null
+                                        dragOffset = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragOffset += dragAmount.y
+                                        val steps = (dragOffset / rowStepPx).roundToInt()
+                                        if (steps != 0) {
+                                            val list = latestActions
+                                            val from = list.indexOf(id)
+                                            if (from >= 0) {
+                                                val to = (from + steps)
+                                                    .coerceIn(0, list.lastIndex)
+                                                if (to != from) {
+                                                    latestOnActionsChange(
+                                                        ChatQuickAction.move(list, from, to)
+                                                    )
+                                                    dragOffset -= (to - from) * rowStepPx
+                                                } else {
+                                                    // 已到列表首尾：限制偏移，避免行滑出卡片压住相邻区域
+                                                    dragOffset = dragOffset.coerceIn(
+                                                        -rowStepPx / 2f,
+                                                        rowStepPx / 2f
+                                                    )
                                                 }
                                             }
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Filled.DragHandle,
-                                    contentDescription = stringResource(R.string.chat_quick_bar_drag),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                        }
+                                    }
                                 )
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                imageVector = ChatQuickAction.iconOf(id),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(ChatQuickAction.labelResOf(id)),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { onActionsChange(actions - id) },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.chat_quick_bar_remove),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                    item {
-                        QuickActionSectionTitle(
-                            stringResource(R.string.chat_quick_bar_section_available)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.DragHandle,
+                            contentDescription = stringResource(R.string.chat_quick_bar_drag),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    if (available.isEmpty()) {
-                        item {
-                            Text(
-                                text = stringResource(R.string.chat_quick_bar_all_added),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 6.dp)
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = ChatQuickAction.iconOf(id),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
-                    items(available, key = { "available_$it" }) { id ->
-                        Row(
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = stringResource(ChatQuickAction.labelResOf(id)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { onActionsChange(actions - id) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onActionsChange(actions + id) }
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Filled.Add,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Icon(
-                                imageVector = ChatQuickAction.iconOf(id),
-                                contentDescription = null,
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.chat_quick_bar_remove),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(ChatQuickAction.labelResOf(id)),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_done)) }
-        },
-        dismissButton = {
-            TextButton(onClick = { onActionsChange(ChatQuickAction.defaultIds) }) {
-                Text(stringResource(R.string.chat_quick_bar_reset_default))
+            item {
+                QuickActionSectionTitle(
+                    text = stringResource(R.string.chat_quick_bar_section_available),
+                    count = "${available.size}/${ChatQuickAction.allIds.size}",
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
+            if (available.isEmpty()) {
+                item {
+                    QuickActionEmptyHint(stringResource(R.string.chat_quick_bar_all_added))
+                }
+            } else {
+                item {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        available.forEach { id ->
+                            QuickActionAddChip(
+                                id = id,
+                                onClick = { onActionsChange(actions + id) }
+                            )
+                        }
+                    }
+                }
             }
         }
-    )
+    }
 }
 
-/** 编辑弹窗的小节标题。 */
+/** 编辑弹窗的小节标题：标题 + 数量胶囊。 */
 @Composable
-private fun QuickActionSectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
-    )
+private fun QuickActionSectionTitle(
+    text: String,
+    count: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = count,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/** 编辑弹窗的空状态提示。 */
+@Composable
+private fun QuickActionEmptyHint(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+            .padding(vertical = 14.dp, horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+/** 「可添加」区域的胶囊按钮：点按即把按钮追加到已显示列表。 */
+@Composable
+private fun QuickActionAddChip(
+    id: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            .clickable(onClick = onClick)
+            .padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = ChatQuickAction.iconOf(id),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = stringResource(ChatQuickAction.labelResOf(id)),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
+        )
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Filled.Add,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(14.dp)
+        )
+    }
 }

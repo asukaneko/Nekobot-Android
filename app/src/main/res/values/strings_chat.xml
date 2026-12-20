@@ -562,8 +562,9 @@
     <string name="chat_quick_bar_collapse">收起快捷工具栏</string>
     <string name="chat_quick_bar_expand">展开快捷工具栏</string>
     <string name="chat_quick_bar_editor_title">编辑快捷工具栏</string>
-    <string name="chat_quick_bar_editor_hint">拖动右侧手柄调整顺序，也可移除或添加按钮；「恢复默认」还原默认配置。</string>
+    <string name="chat_quick_bar_editor_hint">拖动手柄调整顺序，也可移除或添加按钮；「恢复默认」还原默认配置。</string>
     <string name="chat_quick_bar_section_shown">已显示</string>
+    <string name="chat_quick_bar_editor_empty_shown">还没有显示中的按钮，从下方添加</string>
     <string name="chat_quick_bar_section_available">可添加</string>
     <string name="chat_quick_bar_all_added">已全部添加</string>
     <string name="chat_quick_bar_reset_default">恢复默认</string>

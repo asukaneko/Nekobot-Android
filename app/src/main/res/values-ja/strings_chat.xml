@@ -555,8 +555,9 @@
     <string name="chat_quick_bar_collapse">クイックツールバーを閉じる</string>
     <string name="chat_quick_bar_expand">クイックツールバーを開く</string>
     <string name="chat_quick_bar_editor_title">クイックツールバーを編集</string>
-    <string name="chat_quick_bar_editor_hint">右側のハンドルをドラッグして並べ替え。削除・追加も可能です。「デフォルトに戻す」で初期状態に戻ります。</string>
+    <string name="chat_quick_bar_editor_hint">ハンドルをドラッグして並べ替え、削除・追加も可能です。「デフォルトに戻す」で初期状態に戻ります。</string>
     <string name="chat_quick_bar_section_shown">表示中</string>
+    <string name="chat_quick_bar_editor_empty_shown">表示中のボタンはありません。下から追加してください。</string>
     <string name="chat_quick_bar_section_available">追加できるボタン</string>
     <string name="chat_quick_bar_all_added">すべて追加済み</string>
     <string name="chat_quick_bar_reset_default">デフォルトに戻す</string>

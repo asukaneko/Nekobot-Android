@@ -555,8 +555,9 @@
     <string name="chat_quick_bar_collapse">빠른 도구 모음 접기</string>
     <string name="chat_quick_bar_expand">빠른 도구 모음 펼치기</string>
     <string name="chat_quick_bar_editor_title">빠른 도구 모음 편집</string>
-    <string name="chat_quick_bar_editor_hint">오른쪽 핸들을 드래그해 순서를 변경하고, 제거하거나 추가할 수 있습니다. 기본값으로 되돌리려면 재설정을 누르세요.</string>
+    <string name="chat_quick_bar_editor_hint">핸들을 드래그해 순서를 변경하고, 버튼을 제거하거나 추가할 수 있습니다. 재설정으로 기본값을 복원합니다.</string>
     <string name="chat_quick_bar_section_shown">표시 중</string>
+    <string name="chat_quick_bar_editor_empty_shown">표시 중인 버튼이 없습니다. 아래에서 추가하세요.</string>
     <string name="chat_quick_bar_section_available">추가 가능</string>
     <string name="chat_quick_bar_all_added">모두 추가됨</string>
     <string name="chat_quick_bar_reset_default">기본값</string>
