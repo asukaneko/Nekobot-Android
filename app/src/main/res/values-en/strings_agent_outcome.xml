@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_outcome_iteration_limit">[Tool turn limit reached] Current progress and tool records are saved; reply \"Continue\" to keep going.</string>
+    <string name="agent_outcome_stalled">[Stopped: no progress] The latest useful result is saved; adjust the request and reply \"Continue\".</string>
+    <string name="agent_outcome_empty">[No content returned] This turn did not produce a finished conclusion; retry or reply \"Continue\".</string>
+    <string name="agent_outcome_truncated">[Reply truncated] Current progress is saved; reply \"Continue\" to keep going.</string>
+    <string name="agent_outcome_budget_unknown">[Remaining budget unknown] The previous task budget cannot be verified, so it is paused instead of granting a new budget; adjust settings and retry.</string>
+</resources>

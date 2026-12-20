@@ -803,7 +803,17 @@ class AIPipeline {
                 ?: ""
             @Suppress("UNCHECKED_CAST")
             ctx.usage = (response["usage"] as? Map<String, Any>) ?: emptyMap()
+            if (ctx.metadata[AGENT_METADATA_DEGRADED] != true) {
+                ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.FINAL_RESPONSE.name
+                ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = true
+            }
             com.nekobot.app.data.local.LocalLogger.i(TAG, R.string.log_pipe_simple_call_done, ctx.finalContent.length)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (ctx.shouldStop()) {
+                markStopped(ctx)
+                return
+            }
+            throw e
         } catch (e: Exception) {
             if (ctx.shouldStop()) {
                 markStopped(ctx)
@@ -823,6 +833,27 @@ class AIPipeline {
         maxToolIterations: Int,
         progress: ProgressReporter
     ) {
+        val budgetLedger = callbacks.runBudgetLedger ?: AgentRunBudgetLedger(
+            budget = resolveAgentRunBudget().copy(
+                costEstimator = { input, output -> callbacks.estimateRunCostUsd(input, output) },
+                modelCostEstimator = { model, input, output ->
+                    callbacks.estimateRunCostUsd(model, input, output)
+                }
+            )
+        ).also { callbacks.runBudgetLedger = it }
+        budgetLedger.configureCostEstimators(
+            costEstimator = { input, output -> callbacks.estimateRunCostUsd(input, output) },
+            modelCostEstimator = { model, input, output -> callbacks.estimateRunCostUsd(model, input, output) }
+        )
+        if (budgetLedger.budgetUnknown) {
+            // 重启后旧账本余额无法确认：暂停并展示原因，不自动发放新额度。
+            ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.BUDGET_LIMIT.name
+            ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = false
+            ctx.metadata["budget_breach"] = AgentBudgetBreach.UNKNOWN.name
+            ctx.stoppedPrematurely = true
+            ctx.finalContent = com.nekobot.app.data.local.LocalLogger.str(R.string.agent_outcome_budget_unknown)
+            return
+        }
         val modelCall = callbacks.buildModelCall(ctx, tools)
         ctx.toolContext = callbacks.getWorkspaceContext(ctx)
         val preparedMessages = ctx.messages + ctx.toolCallHistory.orEmpty()
@@ -976,9 +1007,11 @@ class AIPipeline {
                 (ctx.metadata["max_context_tokens"] as? Int)?.takeIf { it > 0 } ?: 0
             },
             // 单轮运行预算（token / 墙钟 / 费用）：超限时带进度收尾，用户可回复「继续」接着跑。
-            budget = resolveAgentRunBudget().copy(
-                costEstimator = { input, output -> callbacks.estimateRunCostUsd(input, output) }
-            )
+            budget = resolveAgentRunBudget(),
+            budgetLedger = budgetLedger,
+            budgetReservation = { messages ->
+                callbacks.agentBudgetReservation(messages, estimateToolDefinitionsTokens(tools))
+            }
         )
 
         // Agent Hook：工具循环开始（agent.session.start）
@@ -987,6 +1020,10 @@ class AIPipeline {
         try {
             val executionResult = runToolLoopSession(session)
             val loopResult = executionResult.loopResult
+            val outcome = resolveAgentLoopOutcome(
+                loopResult.exitReason,
+                cancelledResumable = true
+            )
 
             // Agent Hook：工具循环结束（agent.session.end）
             callbacks.triggerAgentHook(
@@ -1020,27 +1057,59 @@ class AIPipeline {
                 loopResult.toolMessages,
                 executionResult.preparedMessages
             )
+            ctx.metadata[AGENT_METADATA_EXIT_REASON] = loopResult.exitReason.name
+            ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = outcome.completed
 
-            if (loopResult.budgetBreach != null) {
+            if (loopResult.exitReason == AgentLoopExitReason.BUDGET_LIMIT) {
                 // 预算收尾不是失败：保留预算文案与工具轨迹，标记元数据供诊断页/UI 区分。
-                ctx.metadata["budget_breach"] = loopResult.budgetBreach
+                ctx.metadata["budget_breach"] = loopResult.budgetBreach ?: AgentBudgetBreach.UNKNOWN.name
                 com.nekobot.app.data.local.LocalLogger.i(
                     TAG,
                     "Agent 运行预算收尾: ${loopResult.budgetBreach}, iterations=${loopResult.iterations}"
                 )
-                ctx.finalContent = loopResult.finalContent
-                return
-            }
-
-            if (loopResult.stopped) {
                 ctx.stoppedPrematurely = true
-                ctx.finalContent = "【生成已停止 - 工具调用记录已保存，回复「继续」可继续执行】"
+                ctx.finalContent = loopResult.finalContent.ifBlank {
+                    com.nekobot.app.data.local.LocalLogger.str(R.string.agent_outcome_budget_unknown)
+                }
                 return
             }
 
-            ctx.finalContent = resolveLoopFinalContent(loopResult)
+            if (outcome.completed) {
+                ctx.finalContent = resolveLoopFinalContent(loopResult)
+            } else if (outcome.failed) {
+                // 空回复/截断/过滤等：分类提示，不当成完成。
+                val message = if (loopResult.exitReason == AgentLoopExitReason.FILTERED) {
+                    loopResult.finalContent.ifBlank { agentOutcomeContent(loopResult.exitReason) }
+                } else {
+                    agentOutcomeContent(loopResult.exitReason)
+                }
+                ctx.error = message
+                ctx.finalContent = message
+            } else {
+                // 轮次上限、停滞、等待确认与主动取消：保存进度并暂停，不发送成功通知。
+                ctx.stoppedPrematurely = true
+                ctx.finalContent = when (loopResult.exitReason) {
+                    AgentLoopExitReason.CANCELLED ->
+                        "【生成已停止 - 工具调用记录已保存，回复「继续」可继续执行】"
+                    AgentLoopExitReason.ITERATION_LIMIT ->
+                        agentOutcomeContent(loopResult.exitReason)
+                    AgentLoopExitReason.STALLED ->
+                        loopResult.finalContent.ifBlank { agentOutcomeContent(loopResult.exitReason) }
+                    AgentLoopExitReason.WAITING_USER -> loopResult.finalContent
+                    else -> loopResult.finalContent.ifBlank { agentOutcomeContent(loopResult.exitReason) }
+                }
+                return
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (!ctx.shouldStop()) throw e
+            ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.CANCELLED.name
+            ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = false
+            ctx.stoppedPrematurely = true
+            ctx.finalContent = "【生成已停止 - 工具调用记录已保存，回复「继续」可继续执行】"
         } catch (e: ToolLoopModelError) {
             val errorStr = e.message ?: "工具循环执行失败"
+            ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.ERROR.name
+            ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = false
             com.nekobot.app.data.local.LocalLogger.e(TAG, R.string.log_pipe_tool_loop_failed, errorStr, throwable = e)
             // Agent Hook：循环内模型调用失败（agent.error）
             callbacks.triggerAgentHook(
@@ -1052,6 +1121,7 @@ class AIPipeline {
             // 首次模型调用失败（iteration==0）时回退到无工具对话
             if (e.iteration <= 0 && "400" in errorStr) {
                 com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_pipe_first_call_400_fallback)
+                markAgentDegradedFallback(ctx.metadata)
                 progress.onThinkingStart(ctx)
                 runSimple(ctx, callbacks)
                 return
@@ -1060,12 +1130,34 @@ class AIPipeline {
             ctx.finalContent = "工具循环执行失败: $errorStr"
         } catch (e: Exception) {
             val errorStr = e.message ?: "工具循环执行失败"
+            ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.ERROR.name
+            ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = false
             com.nekobot.app.data.local.LocalLogger.e(TAG, R.string.log_pipe_tool_loop_failed, errorStr, throwable = e)
             // Agent Hook：循环异常（agent.error）
             callbacks.triggerAgentHook(ctx, "agent.error", AgentHookPayload(error = errorStr))
             ctx.error = errorStr
             ctx.finalContent = "工具循环执行失败: $errorStr"
         }
+    }
+
+    /** 退出原因对应的简短用户可见提示（多语言资源缺失时回退为资源 id）。 */
+    private fun agentOutcomeContent(reason: AgentLoopExitReason): String = when (reason) {
+        AgentLoopExitReason.ITERATION_LIMIT ->
+            com.nekobot.app.data.local.LocalLogger.str(R.string.agent_outcome_iteration_limit)
+        AgentLoopExitReason.STALLED ->
+            com.nekobot.app.data.local.LocalLogger.str(R.string.agent_outcome_stalled)
+        AgentLoopExitReason.EMPTY_RESPONSE ->
+            com.nekobot.app.data.local.LocalLogger.str(R.string.agent_outcome_empty)
+        AgentLoopExitReason.TRUNCATED ->
+            com.nekobot.app.data.local.LocalLogger.str(R.string.agent_outcome_truncated)
+        AgentLoopExitReason.FILTERED -> "抱歉，我的回答触发了内容安全过滤，请换个话题试试。"
+        AgentLoopExitReason.BUDGET_LIMIT ->
+            com.nekobot.app.data.local.LocalLogger.str(R.string.agent_outcome_budget_unknown)
+        AgentLoopExitReason.WAITING_USER -> "⚠️ 当前工具调用需要确认后继续。"
+        AgentLoopExitReason.CANCELLED ->
+            "【生成已停止 - 工具调用记录已保存，回复「继续」可继续执行】"
+        AgentLoopExitReason.ERROR -> "工具循环执行失败"
+        AgentLoopExitReason.FINAL_RESPONSE -> ""
     }
 
     /** 运行流式模型调用 */
@@ -1129,6 +1221,10 @@ class AIPipeline {
 
         ctx.finalContent = fullContent.toString()
         ctx.finalReasoning = fullReasoning.toString()
+        if (ctx.error == null && !ctx.shouldStop() && ctx.metadata[AGENT_METADATA_DEGRADED] != true) {
+            ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.FINAL_RESPONSE.name
+            ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = true
+        }
         if (ctx.shouldStop()) {
             markStopped(ctx)
         }
@@ -1287,6 +1383,8 @@ class AIPipeline {
         ctx.stopped = true
         ctx.stoppedPrematurely = true
         ctx.error = null
+        ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.CANCELLED.name
+        ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = false
         ctx.finalContent = "【生成已停止 - 工具调用记录已保存，回复「继续」可继续执行】"
     }
 

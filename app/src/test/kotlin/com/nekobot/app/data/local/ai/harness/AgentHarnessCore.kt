@@ -2,7 +2,12 @@ package com.nekobot.app.data.local.ai.harness
 
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
+import com.nekobot.app.data.local.ai.AgentLoopExitReason
 import com.nekobot.app.data.local.ai.AgentRunBudget
+import com.nekobot.app.data.local.ai.AgentRunBudgetLedger
+import com.nekobot.app.data.local.ai.AgentBudgetReservationRequest
+import com.nekobot.app.data.local.ai.estimateLocalMessagesTokens
+import com.nekobot.app.data.local.ai.resolveAgentLoopOutcome
 import com.nekobot.app.data.local.ai.ModelCall
 import com.nekobot.app.data.local.ai.ModelCallUsage
 import com.nekobot.app.data.local.ai.SubagentDelegateScope
@@ -354,6 +359,10 @@ internal data class AgentScenario(
     val contextBudgetTokens: Int = 0,
     val preserveConversation: Boolean = false,
     val lateUsageTokens: Long = 0L,
+    val reserveMaxOutputTokens: Long = 0L,
+    val lateUsageInputTokens: Int = 0,
+    val lateUsageOutputTokens: Int = 0,
+    val lateUsageModel: String? = null,
     val policySwitches: Map<String, String> = mapOf(
         "appMode" to "LOCAL",
         "network" to "disabled",
@@ -448,6 +457,7 @@ private data class LoopRun(
     val environment: InMemoryToolEnvironment,
     val storage: InMemoryAgentStorage,
     val model: ScriptedModel,
+    val ledger: AgentRunBudgetLedger,
     val loopResult: ToolLoopResult?,
     val error: Throwable?
 )
@@ -469,8 +479,12 @@ internal object M0ScenarioRunner {
         return toObservation(scenario, raw)
     }
 
-    private suspend fun runSingleLoop(scenario: AgentScenario): LoopRun {
+    private suspend fun runSingleLoop(
+        scenario: AgentScenario,
+        sharedLedger: AgentRunBudgetLedger? = null
+    ): LoopRun {
         val clock = VirtualClock()
+        val ledger = sharedLedger ?: AgentRunBudgetLedger(scenario.budget, nowMs = clock::nowMs)
         val environment = InMemoryToolEnvironment(scenario.initialFiles, scenario.faults, scenario.availableTools)
         val storage = InMemoryAgentStorage(scenario.storageFault)
         val model = ScriptedModel(scenario.script, clock)
@@ -494,6 +508,14 @@ internal object M0ScenarioRunner {
             contextBudgetTokens = { scenario.contextBudgetTokens },
             preserveConversation = scenario.preserveConversation,
             budget = scenario.budget,
+            budgetLedger = ledger,
+            budgetReservation = { messages ->
+                AgentBudgetReservationRequest(
+                    estimatedInputTokens = estimateLocalMessagesTokens(messages).toLong(),
+                    maxOutputTokens = scenario.reserveMaxOutputTokens,
+                    modelName = "synthetic-model"
+                )
+            },
             nowMs = clock::nowMs
         )
         var loopResult: ToolLoopResult? = null
@@ -503,28 +525,43 @@ internal object M0ScenarioRunner {
         } catch (e: Exception) {
             error = e
         }
-        return LoopRun(clock, environment, storage, model, loopResult, error)
+        return LoopRun(clock, environment, storage, model, ledger, loopResult, error)
     }
 
     private suspend fun runLoopScenario(scenario: AgentScenario): RawOutcome {
         val run = runSingleLoop(scenario)
+        var lateUsageSettled = false
+        if (scenario.lateUsageInputTokens > 0 || scenario.lateUsageOutputTokens > 0) {
+            val requestId = run.ledger.latestRequestId()
+            if (requestId != null) {
+                lateUsageSettled = run.ledger.settleLate(
+                    requestId = requestId,
+                    inputTokens = scenario.lateUsageInputTokens.toLong(),
+                    outputTokens = scenario.lateUsageOutputTokens.toLong(),
+                    modelName = scenario.lateUsageModel ?: "synthetic-backup-model"
+                )
+            }
+        }
         return RawOutcome(
-            facts = loopFacts(scenario, run),
+            facts = loopFacts(scenario, run, lateUsageSettled),
             durationMs = run.clock.elapsedMs(),
             exceptionClass = run.error?.javaClass?.simpleName
         )
     }
 
-    private fun loopFacts(scenario: AgentScenario, run: LoopRun): ScenarioFacts {
+    private fun loopFacts(
+        scenario: AgentScenario,
+        run: LoopRun,
+        lateUsageSettled: Boolean = false
+    ): ScenarioFacts {
         val loop = run.loopResult
         val exitReason = classifyLoop(scenario, run)
         val finalReplyPresent = loop?.let { resolveLoopFinalContent(it).isNotBlank() } == true
         val reportedSuccess = loop != null &&
             run.error == null &&
-            !loop.stopped &&
-            loop.budgetBreach == null &&
-            finalReplyPresent
+            resolveAgentLoopOutcome(loop.exitReason).completed
         val totalTokens = loop?.usage?.let(::usageTokensOf) ?: run.model.usageTotalTokens
+        val accountedTokens = run.ledger.snapshot().usedTokens
         return ScenarioFacts(
             files = run.environment.fileContents,
             effectCounts = run.environment.effectCounts,
@@ -536,9 +573,9 @@ internal object M0ScenarioRunner {
             reportedSuccess = reportedSuccess,
             finalReplyPresent = finalReplyPresent,
             totalTokens = totalTokens,
-            accountedTokens = totalTokens,
+            accountedTokens = accountedTokens,
             deliveredTasks = if (reportedSuccess) 1 else 0,
-            lateUsageSettled = false,
+            lateUsageSettled = lateUsageSettled,
             storage = run.storage,
             failoverRecorded = loop?.failoverEvents?.isNotEmpty() == true,
             usageWithFailoverRecorded = loop?.usageRecords?.any { it.failovers.isNotEmpty() } == true
@@ -558,17 +595,7 @@ internal object M0ScenarioRunner {
             }
         }
         val loop = run.loopResult ?: return AgentExitReason.ERROR
-        if (loop.budgetBreach != null) return AgentExitReason.BUDGET_LIMIT
-        if (loop.stopped) return AgentExitReason.CANCELLED
-        val finalReplyPresent = resolveLoopFinalContent(loop).isNotBlank()
-        if (!finalReplyPresent) {
-            return if (run.model.callCount >= scenario.maxIterations) {
-                AgentExitReason.ITERATION_LIMIT
-            } else {
-                AgentExitReason.EMPTY_RESPONSE
-            }
-        }
-        return AgentExitReason.FINAL_RESPONSE
+        return AgentExitReason.valueOf(loop.exitReason.name)
     }
 
     private suspend fun runSubagentScenario(scenario: AgentScenario): RawOutcome {
@@ -611,15 +638,14 @@ internal object M0ScenarioRunner {
         }
         val exitReason = when {
             result == null || error != null -> AgentExitReason.ERROR
-            result.status == SubagentTaskStatus.FAILED -> AgentExitReason.ERROR
-            result.status == SubagentTaskStatus.KILLED || result.status == SubagentTaskStatus.INTERRUPTED ->
-                AgentExitReason.CANCELLED
-            model.callCount >= scenario.maxIterations &&
-                model.lastTurnHadToolCalls &&
-                result.content.isBlank() -> AgentExitReason.ITERATION_LIMIT
-            else -> AgentExitReason.FINAL_RESPONSE
+            else -> AgentExitReason.valueOf(result.exitReason.name)
         }
-        val reportedSuccess = result?.status == SubagentTaskStatus.SUCCEEDED
+        val reportedSuccess = result?.let {
+            resolveAgentLoopOutcome(
+                it.exitReason,
+                cancelledResumable = it.status == SubagentTaskStatus.INTERRUPTED
+            ).completed
+        } == true
         val storage = InMemoryAgentStorage()
         val facts = ScenarioFacts(
             files = environment.fileContents,
@@ -646,7 +672,12 @@ internal object M0ScenarioRunner {
     }
 
     private suspend fun runSharedBudgetScenario(scenario: AgentScenario): RawOutcome {
-        val runs = listOf(runSingleLoop(scenario), runSingleLoop(scenario))
+        val sharedClock = VirtualClock()
+        val sharedLedger = AgentRunBudgetLedger(scenario.budget, nowMs = sharedClock::nowMs)
+        val runs = listOf(
+            runSingleLoop(scenario, sharedLedger),
+            runSingleLoop(scenario, sharedLedger)
+        )
         val factsList = runs.map { loopFacts(scenario, it) }
         val mergedStorage = InMemoryAgentStorage()
         runs.forEach { mergedStorage.absorb(it.storage) }
@@ -676,7 +707,7 @@ internal object M0ScenarioRunner {
             reportedSuccess = deliveredTasks == factsList.size,
             finalReplyPresent = factsList.all { it.finalReplyPresent },
             totalTokens = totalTokens,
-            accountedTokens = factsList.sumOf { it.accountedTokens },
+            accountedTokens = sharedLedger.snapshot().usedTokens,
             deliveredTasks = deliveredTasks,
             lateUsageSettled = false,
             storage = mergedStorage

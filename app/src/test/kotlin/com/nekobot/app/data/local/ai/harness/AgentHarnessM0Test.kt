@@ -74,13 +74,14 @@ class AgentHarnessM0Test {
     fun `false success partial execution and missing acceptance evidence are reproducible offline`() = runBlocking {
         val byId = scenarios.associateBy { it.id }
 
-        // 误报成功：子代理轮次耗尽且最后一轮仍在调用工具，却对外返回 SUCCEEDED。
+        // M1 已修复的误报成功：子代理轮次耗尽且最后一轮仍在调用工具，不再宣告成功。
         val h02 = M0ScenarioRunner.run(byId.getValue("H02"))
         assertEquals("ITERATION_LIMIT", h02.targetExitReason)
-        assertTrue("子代理当前会误报成功", h02.observedReportedSuccess)
-        assertEquals(true, h02.actualAssertions["subagent_status_claims_success"])
-        assertEquals(true, h02.actualAssertions["progress_card_claims_success"])
-        assertTrue(h02.deviations.any { it.startsWith("reportedSuccess") })
+        assertEquals("ITERATION_LIMIT", h02.observedExitReason)
+        assertFalse("子代理不应再宣告成功", h02.observedReportedSuccess)
+        assertEquals(false, h02.actualAssertions["subagent_status_claims_success"])
+        assertEquals(false, h02.actualAssertions["progress_card_claims_success"])
+        assertTrue("已修复场景应转为强制回归", h02.deviations.isEmpty())
 
         // 部分执行：首项成功、次项生效后回执丢失、末项未派发。
         val h09 = M0ScenarioRunner.run(byId.getValue("H09"))
@@ -92,7 +93,7 @@ class AgentHarnessM0Test {
         assertTrue(h09.deviations.any { it.startsWith("exitReason") })
         assertTrue(h09.deviations.any { it.contains("second_result_marked_unknown") })
 
-        // 缺少验收证据：工具报告成功但文件不可解析，系统仍宣告完成。
+        // 误报成功 + 缺少验收证据：工具报告成功但文件不可解析，系统仍宣告完成。
         val h12 = M0ScenarioRunner.run(byId.getValue("H12"))
         assertTrue("当前会把损坏文件当作完成交付", h12.observedReportedSuccess)
         assertEquals(false, h12.actualAssertions["report_json_parses"])

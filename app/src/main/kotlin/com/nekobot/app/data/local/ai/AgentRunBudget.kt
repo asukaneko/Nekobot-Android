@@ -24,7 +24,13 @@ data class AgentRunBudget(
      * 默认返回 0，表示"这条链路没有价格信息"，费用上限因此不会被触发——
      * 宁可少一个保险，也不要因为猜价格而误停用户的正常任务。
      */
-    val costEstimator: (inputTokens: Long, outputTokens: Long) -> Double = { _, _ -> 0.0 }
+    val costEstimator: (inputTokens: Long, outputTokens: Long) -> Double = { _, _ -> 0.0 },
+    /**
+     * 按实际模型解析费用；返回 null 表示缺少该模型的价格（需标记估算不完整）。
+     *
+     * 未提供时兼容旧的 [costEstimator]（不知道模型，只能按当前激活模型估算）。
+     */
+    val modelCostEstimator: ((model: String?, inputTokens: Long, outputTokens: Long) -> Double?)? = null
 ) {
     val isUnlimited: Boolean get() = maxTokens <= 0L && maxDurationMs <= 0L && maxCostUsd <= 0.0
 
@@ -52,10 +58,31 @@ data class AgentRunBudget(
     companion object {
         val UNLIMITED = AgentRunBudget()
     }
+
+    /**
+     * 子任务预算只能进一步收紧：任何上限都不能放宽父/根任务的限制。
+     */
+    fun restrictTo(root: AgentRunBudget): AgentRunBudget = copy(
+        maxTokens = minLimit(root.maxTokens, maxTokens),
+        maxDurationMs = minLimit(root.maxDurationMs, maxDurationMs),
+        maxCostUsd = minLimit(root.maxCostUsd, maxCostUsd)
+    )
+
+    private fun minLimit(root: Long, child: Long): Long = when {
+        root <= 0L -> child.coerceAtLeast(0L)
+        child <= 0L -> root
+        else -> minOf(root, child)
+    }
+
+    private fun minLimit(root: Double, child: Double): Double = when {
+        root <= 0.0 -> child.coerceAtLeast(0.0)
+        child <= 0.0 -> root
+        else -> minOf(root, child)
+    }
 }
 
 /** 触发预算收尾的原因。 */
-enum class AgentBudgetBreach { TOKENS, DURATION, COST }
+enum class AgentBudgetBreach { TOKENS, DURATION, COST, UNKNOWN }
 
 /** 读取当前配置的运行预算（设置缺省时回落到默认值）。 */
 internal fun resolveAgentRunBudget(): AgentRunBudget = runCatching {
@@ -86,6 +113,7 @@ internal fun agentBudgetStopContent(
         AgentBudgetBreach.TOKENS -> "本轮已用约 $spentTokens tokens，达到设置的单轮预算"
         AgentBudgetBreach.DURATION -> "本轮已运行 ${formatBudgetDuration(elapsedMs)}，达到设置的单轮时限"
         AgentBudgetBreach.COST -> "本轮已产生约 ${formatBudgetCost(costUsd)}，达到设置的单轮费用上限"
+        AgentBudgetBreach.UNKNOWN -> "无法确认本轮任务的剩余预算，已暂停而不是自动发放新额度"
     }
     return "【已按预算收尾】$reason（共 $iteration 轮工具调用）。已完成的部分与工具记录都已保存，" +
         "未完成的部分需要继续时，回复「继续」即可接着执行；如需更长的预算，可在 Agent 设置里调整单轮上限。"

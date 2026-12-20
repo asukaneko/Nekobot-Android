@@ -28,7 +28,9 @@ data class SubagentRunResult(
     val error: String? = null,
     val status: SubagentTaskStatus = SubagentTaskStatus.SUCCEEDED,
     val modelName: String = "",
-    val toolCalls: Int = 0
+    val toolCalls: Int = 0,
+    /** 统一退出原因；M1 只保存在内存，M2 持久化。 */
+    val exitReason: AgentLoopExitReason = AgentLoopExitReason.ERROR
 )
 
 /**
@@ -102,7 +104,12 @@ internal object SubagentRunner {
         stoppedStatus: SubagentTaskStatus = SubagentTaskStatus.KILLED
     ): SubagentRunResult {
         if (shouldStop()) {
-            return SubagentRunResult("", error = "生成已停止", status = stoppedStatus)
+            return SubagentRunResult(
+                "",
+                error = "生成已停止",
+                status = stoppedStatus,
+                exitReason = AgentLoopExitReason.CANCELLED
+            )
         }
         // 独立上下文：轻量子代理系统提示 + 委派任务。
         val systemPrompt = buildSubagentSystemPrompt(language)
@@ -160,31 +167,44 @@ internal object SubagentRunner {
             pendingUserMessages = { SubagentTaskNoticeBus.drain(taskId).filter(String::isNotBlank) },
             persistPendingUserMessages = true,
             hooks = hooks,
-            contextBudgetTokens = { contextBudgetTokens }
+            contextBudgetTokens = { contextBudgetTokens },
+            budgetLedger = delegate.budgetLedger,
+            budgetReservation = delegate.budgetReservation
         )
         return try {
             val execution = runToolLoopSession(session)
             val loop = execution.loopResult
-            val content = resolveLoopFinalContent(loop)
-            if (loop.stopped) {
-                stepSink.finish(stoppedStatus)
-                onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-                SubagentRunResult(
-                    content = content,
-                    error = "子代理执行被取消（父会话停止）",
-                    status = stoppedStatus,
-                    modelName = loop.modelName,
-                    toolCalls = loop.iterations.coerceAtMost(maxToolIterations)
-                )
+            val outcome = resolveAgentLoopOutcome(
+                loop.exitReason,
+                cancelledResumable = stoppedStatus == SubagentTaskStatus.INTERRUPTED
+            )
+            val status = if (loop.exitReason == AgentLoopExitReason.CANCELLED) {
+                stoppedStatus
             } else {
-                stepSink.finish(SubagentTaskStatus.SUCCEEDED)
+                outcome.subagentStatus
+            }
+            if (outcome.completed) {
+                val content = resolveLoopFinalContent(loop)
+                stepSink.finish(status, loop.exitReason)
                 onProgress?.invoke(stepSink.header(), true, stepSink.steps())
                 SubagentRunResult(
                     content = content,
                     error = null,
-                    status = SubagentTaskStatus.SUCCEEDED,
+                    status = status,
                     modelName = loop.modelName,
-                    toolCalls = loop.iterations.coerceAtMost(maxToolIterations)
+                    toolCalls = loop.iterations.coerceAtMost(maxToolIterations),
+                    exitReason = loop.exitReason
+                )
+            } else {
+                stepSink.finish(status, loop.exitReason)
+                onProgress?.invoke(stepSink.header(), true, stepSink.steps())
+                SubagentRunResult(
+                    content = "",
+                    error = subagentExitError(loop.exitReason, loop.finalContent),
+                    status = status,
+                    modelName = loop.modelName,
+                    toolCalls = loop.iterations.coerceAtMost(maxToolIterations),
+                    exitReason = loop.exitReason
                 )
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -192,34 +212,59 @@ internal object SubagentRunner {
             // 不向上抛出——后台清理（通知路由/额度释放）仍要完整执行。
             LocalLogger.i(TAG, R.string.log_sub_terminated, e.message)
             val terminalStatus = if (shouldStop()) stoppedStatus else SubagentTaskStatus.KILLED
-            stepSink.finish(terminalStatus)
+            stepSink.finish(terminalStatus, AgentLoopExitReason.CANCELLED)
             onProgress?.invoke(stepSink.header(), true, stepSink.steps())
             SubagentRunResult(
                 content = "",
                 error = "子代理执行已终止",
-                status = terminalStatus
+                status = terminalStatus,
+                exitReason = AgentLoopExitReason.CANCELLED
             )
         } catch (e: ToolLoopModelError) {
             LocalLogger.w(TAG, R.string.log_sub_model_loop_failed, e.iteration, e.message)
-            stepSink.finish(SubagentTaskStatus.FAILED)
+            stepSink.finish(SubagentTaskStatus.FAILED, AgentLoopExitReason.ERROR)
             onProgress?.invoke(stepSink.header(), true, stepSink.steps())
             SubagentRunResult(
                 content = "",
                 error = e.message ?: "子代理模型调用失败",
-                status = SubagentTaskStatus.FAILED
+                status = SubagentTaskStatus.FAILED,
+                exitReason = AgentLoopExitReason.ERROR
             )
         } catch (e: Exception) {
             if (shouldStop()) {
-                stepSink.finish(stoppedStatus)
+                stepSink.finish(stoppedStatus, AgentLoopExitReason.CANCELLED)
                 onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-                SubagentRunResult("", error = "生成已停止", status = stoppedStatus)
+                SubagentRunResult(
+                    "",
+                    error = "生成已停止",
+                    status = stoppedStatus,
+                    exitReason = AgentLoopExitReason.CANCELLED
+                )
             } else {
                 LocalLogger.w(TAG, R.string.log_sub_execution_error, e.message)
-                stepSink.finish(SubagentTaskStatus.FAILED)
+                stepSink.finish(SubagentTaskStatus.FAILED, AgentLoopExitReason.ERROR)
                 onProgress?.invoke(stepSink.header(), true, stepSink.steps())
-                SubagentRunResult(content = "", error = e.message ?: "子代理执行失败", status = SubagentTaskStatus.FAILED)
+                SubagentRunResult(
+                    content = "",
+                    error = e.message ?: "子代理执行失败",
+                    status = SubagentTaskStatus.FAILED,
+                    exitReason = AgentLoopExitReason.ERROR
+                )
             }
         }
+    }
+
+    private fun subagentExitError(reason: AgentLoopExitReason, loopContent: String): String = when (reason) {
+        AgentLoopExitReason.ITERATION_LIMIT -> "达到子代理工具轮次上限，已保存进度；可恢复后继续。"
+        AgentLoopExitReason.STALLED -> loopContent.ifBlank { "检测到连续相同调用，已停止并保留最近有效结果。" }
+        AgentLoopExitReason.BUDGET_LIMIT -> loopContent.ifBlank { "达到根任务预算，已暂停并保留进度。" }
+        AgentLoopExitReason.WAITING_USER -> loopContent.ifBlank { "子代理等待用户确认后继续。" }
+        AgentLoopExitReason.EMPTY_RESPONSE -> "模型未返回内容。"
+        AgentLoopExitReason.TRUNCATED -> "模型输出被截断。"
+        AgentLoopExitReason.FILTERED -> loopContent.ifBlank { "内容被安全过滤。" }
+        AgentLoopExitReason.CANCELLED -> "子代理执行被取消（父会话停止）"
+        AgentLoopExitReason.ERROR -> "子代理执行失败"
+        AgentLoopExitReason.FINAL_RESPONSE -> ""
     }
 
     /**
@@ -278,6 +323,14 @@ internal object SubagentRunner {
 internal class SubagentDelegateScope(
     internal val buildModelCall: () -> ModelCall,
     internal val toolExecutor: suspend (Map<String, Any>, String, Int, List<Map<String, Any>>) -> Map<String, Any>,
+    /** 与父/根任务共享的预算账本；为空时子代理使用独立默认预算。 */
+    internal val budgetLedger: AgentRunBudgetLedger? = null,
+    /** 子代理模型调用前的预算预留估算。 */
+    internal val budgetReservation: (List<Map<String, Any>>) -> AgentBudgetReservationRequest = { messages ->
+        AgentBudgetReservationRequest(
+            estimatedInputTokens = estimateLocalMessagesTokens(messages).toLong()
+        )
+    },
     /** 返回非空字符串表示拦截本次子代理工具调用。 */
     internal val agentToolBeforeCall: (suspend (Map<String, Any>, Int) -> String?)? = null,
     internal val agentToolAfterCall: (suspend (Map<String, Any>, Map<String, Any>, Int) -> Unit)? = null
@@ -298,15 +351,13 @@ internal class SubagentProgressCollector(
     private var pendingToolName: String? = null
     private var pendingToolDetail: String? = null
     private var finalStatus: SubagentTaskStatus? = null
+    private var finalOutcome: AgentLoopOutcome? = null
     var complete: Boolean = false
         private set
 
     /** 当前头部文本：运行中或已完成 / 失败。 */
     fun header(): String = when {
-        finalStatus == SubagentTaskStatus.SUCCEEDED -> "✅ 子代理完成: $description"
-        finalStatus == SubagentTaskStatus.INTERRUPTED -> "⏸ 子代理已中断: $description"
-        finalStatus == SubagentTaskStatus.KILLED -> "⛔ 子代理已终止: $description"
-        finalStatus == SubagentTaskStatus.FAILED -> "❌ 子代理失败: $description"
+        finalOutcome != null -> "${agentOutcomeCardLabel(finalOutcome!!)}: $description"
         pendingToolName != null -> "子代理: $description · $pendingToolName"
         else -> "子代理: $description"
     }
@@ -358,9 +409,14 @@ internal class SubagentProgressCollector(
         pendingToolName = null
     }
 
-    fun finish(status: SubagentTaskStatus) {
+    fun finish(status: SubagentTaskStatus, exitReason: AgentLoopExitReason? = null) {
         complete = true
         finalStatus = status
+        finalOutcome = if (exitReason != null) {
+            resolveAgentLoopOutcome(exitReason, cancelledResumable = status == SubagentTaskStatus.INTERRUPTED)
+        } else {
+            status.toAgentLoopOutcome()
+        }
         for (i in _steps.indices) {
             if (_steps[i].status == "running" || _steps[i].status == "active") {
                 _steps[i] = _steps[i].copy(status = "done")
@@ -369,12 +425,7 @@ internal class SubagentProgressCollector(
         _steps.add(
             ThinkingStep(
                 type = "done",
-                name = when (status) {
-                    SubagentTaskStatus.SUCCEEDED -> "子代理完成"
-                    SubagentTaskStatus.INTERRUPTED -> "子代理已中断"
-                    SubagentTaskStatus.KILLED -> "子代理已终止"
-                    else -> "子代理失败"
-                },
+                name = agentOutcomeStatusText(finalOutcome!!),
                 status = "done"
             )
         )

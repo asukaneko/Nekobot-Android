@@ -322,11 +322,19 @@ internal object SubagentTaskNoticeBus {
 internal fun buildSubagentCompletionNotice(task: SubagentTask, addressedToParentTask: Boolean): String {
     val latest = SubagentTaskStore.get(task.id) ?: task
     val status = latest.status.name.lowercase()
-    val body = if (latest.status == SubagentTaskStatus.SUCCEEDED) {
-        val summary = latest.result.trim().take(2_000)
-        if (summary.isBlank()) "任务已完成，但没有返回内容。" else "结果摘要：\n$summary"
-    } else {
-        "失败原因：${latest.error?.take(500)?.takeIf { it.isNotBlank() } ?: "未知错误"}"
+    val outcome = latest.resolveAgentOutcome()
+    val body = when {
+        outcome.completed -> {
+            val summary = latest.result.trim().take(2_000)
+            if (summary.isBlank()) "任务已完成，但没有返回内容。" else "结果摘要：\n$summary"
+        }
+        outcome.resumable || outcome.paused -> {
+            // 暂停/等待/轮次或预算收尾：只能通知"已暂停可恢复"，不能冒充成功。
+            val reason = latest.error?.take(500)?.takeIf { it.isNotBlank() } ?: "进度已保存"
+            "已暂停（退出原因=${latest.agentExitReasonText()}）：$reason\n" +
+                "如需继续可用 subagent_resume(task_id=${latest.id}) 从检查点恢复。"
+        }
+        else -> "失败原因：${latest.error?.take(500)?.takeIf { it.isNotBlank() } ?: "未知错误"}"
     }
     val headline = if (addressedToParentTask) {
         "[系统通知] 你委派的后台子任务已结束：${latest.description}（task_id=${latest.id}，状态=$status）"

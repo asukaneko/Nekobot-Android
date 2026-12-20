@@ -395,6 +395,8 @@ data class ToolLoopResult(
     val finalContent: String = "",
     val finalReasoning: String = "",
     val toolMessages: List<Map<String, Any>> = emptyList(),
+    /** 唯一退出原因；所有返回与异常边界都必须显式给出，不再靠 stopped/正文猜测。 */
+    val exitReason: AgentLoopExitReason,
     val stopped: Boolean = false,
     val iterations: Int = 0,
     val consecutiveErrors: Int = 0,
@@ -460,8 +462,16 @@ data class ToolLoopSession(
     val toolTimeoutMs: (String) -> Long = { AgentToolLimits.toolTimeoutMs(it) },
     /** 本轮运行预算（token / 墙钟）。 */
     val budget: AgentRunBudget = AgentRunBudget.UNLIMITED,
+    /** 根任务共享预算账本；为空时由本轮按 [budget] 创建独立账本。 */
+    val budgetLedger: AgentRunBudgetLedger? = null,
+    /** 每次模型调用前的预算预留估算；默认按当前消息估算输入、输出预留为 0。 */
+    val budgetReservation: (List<Map<String, Any>>) -> AgentBudgetReservationRequest = { messages ->
+        AgentBudgetReservationRequest(
+            estimatedInputTokens = estimateLocalMessagesTokens(messages).toLong()
+        )
+    },
     /** 预算计时使用的时钟；离线场景注入虚拟时钟，生产默认读取系统时间。 */
-    val nowMs: () -> Long = { System.currentTimeMillis() }
+    val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
 )
 
 /** 准备好的聊天上下文 */
@@ -1139,6 +1149,27 @@ fun shouldStopToolLoop(
         consecutiveErrors >= maxConsecutiveErrors
 }
 
+/** 只有这些 finish_reason 才表示输出被异常截断。 */
+private val TRUNCATED_FINISH_REASONS = setOf(
+    "length",
+    "max_tokens",
+    "max_output_tokens",
+    "content_truncated"
+)
+
+/**
+ * 兼容旧版 `break` 结束标记：只剥离独立的标记行/单独标记，
+ * 普通正文自然以相同字符结尾时保持原文不动。
+ */
+internal fun stripLegacyBreakMarker(content: String): String {
+    val trimmed = content.trimEnd()
+    if (trimmed.equals("break", ignoreCase = true)) return ""
+    if (trimmed.endsWith("\nbreak", ignoreCase = true)) {
+        return trimmed.dropLast("break".length).trimEnd()
+    }
+    return content
+}
+
 /** 合并 usage 字典 */
 private fun mergeUsage(target: MutableMap<String, Any>, usage: Any?) {
     if (usage !is Map<*, *>) return
@@ -1195,9 +1226,18 @@ suspend fun runToolCallLoop(
     toolTimeoutMs: (String) -> Long = { AgentToolLimits.toolTimeoutMs(it) },
     /** 本轮运行预算（token / 墙钟）；超限时带进度收尾而不是硬中断。 */
     budget: AgentRunBudget = AgentRunBudget.UNLIMITED,
+    /** 根任务共享预算账本；为空时按 [budget] 创建本轮独立账本。 */
+    budgetLedger: AgentRunBudgetLedger? = null,
+    /** 调用前预留估算（输入 + 最大输出）；与推理上下文容量分开传参。 */
+    budgetReservation: (List<Map<String, Any>>) -> AgentBudgetReservationRequest = { messages ->
+        AgentBudgetReservationRequest(
+            estimatedInputTokens = estimateLocalMessagesTokens(messages).toLong()
+        )
+    },
     /** 时钟注入：单测用固定时钟验证超时判定。 */
-    nowMs: () -> Long = { System.currentTimeMillis() }
+    nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ): ToolLoopResult {
+    val ledger = budgetLedger ?: AgentRunBudgetLedger(budget, nowMs = nowMs)
     val toolMessages = initialMessages.map { it.toMutableMap() }.toMutableList()
     var finalContent = ""
     var finalReasoning = ""
@@ -1213,40 +1253,20 @@ suspend fun runToolCallLoop(
     // 本轮模型调用次数与累计耗时（毫秒）：与 usage 累计的输出 token 配对，用于 tok/s 统计
     var modelCallCount = 0
     var modelCallDurationMs = 0.0
-    val runStartedAtMs = nowMs()
     var budgetBreach: AgentBudgetBreach? = null
 
-    /**
-     * 本轮累计的输入 token。
-     *
-     * 服务商给了分项就用分项；只给 `total_tokens` 时全部按输入计（保守：输出单价更高，
-     * 高估输入不会让费用上限"看起来还没到"）。
-     */
-    fun inputTokensSpent(): Long {
-        (usageTotal["prompt_tokens"] as? Number)?.toLong()?.takeIf { it > 0 }?.let { return it }
-        (usageTotal["input_tokens"] as? Number)?.toLong()?.takeIf { it > 0 }?.let { return it }
-        (usageTotal["total_tokens"] as? Number)?.toLong()?.takeIf { it > 0 }?.let { return it }
-        return 0L
-    }
-
-    /** 本轮累计的输出 token。 */
-    fun outputTokensSpent(): Long {
-        (usageTotal["completion_tokens"] as? Number)?.toLong()?.takeIf { it > 0 }?.let { return it }
-        (usageTotal["output_tokens"] as? Number)?.toLong()?.takeIf { it > 0 }?.let { return it }
-        return 0L
-    }
-
     fun result(
+        exitReason: AgentLoopExitReason,
         finalContentArg: String? = null,
         toolMessagesArg: List<Map<String, Any>>? = null,
-        stopped: Boolean = false,
         iterations: Int = 0,
         consecutiveErrorsArg: Int? = null
     ): ToolLoopResult = ToolLoopResult(
         finalContent = finalContentArg ?: finalContent,
         finalReasoning = finalReasoning,
         toolMessages = toolMessagesArg ?: toolMessages.map { it.toMap() },
-        stopped = stopped,
+        exitReason = exitReason,
+        stopped = exitReason == AgentLoopExitReason.CANCELLED,
         iterations = iterations,
         consecutiveErrors = consecutiveErrorsArg ?: consecutiveErrors,
         usage = usageTotal.toMap(),
@@ -1266,20 +1286,18 @@ suspend fun runToolCallLoop(
      * 用户回复「继续」能接着跑，因此这里直接构造最终内容返回。
      */
     fun budgetStopOrNull(iteration: Int): ToolLoopResult? {
-        if (budget.isUnlimited) return null
-        val input = inputTokensSpent()
-        val output = outputTokensSpent()
-        val elapsed = (nowMs() - runStartedAtMs).coerceAtLeast(0L)
-        val breach = budget.breach(input, output, elapsed) ?: return null
+        val breach = ledger.checkBreach() ?: return null
         budgetBreach = breach
+        val snapshot = ledger.snapshot()
         return result(
+            exitReason = AgentLoopExitReason.BUDGET_LIMIT,
             finalContentArg = agentBudgetStopContent(
                 breach = breach,
-                inputTokens = input,
-                outputTokens = output,
-                elapsedMs = elapsed,
+                inputTokens = snapshot.usedTokens,
+                outputTokens = 0L,
+                elapsedMs = snapshot.elapsedMs,
                 iteration = iteration,
-                costUsd = budget.costUsd(input, output)
+                costUsd = snapshot.usedCostUsd
             ),
             iterations = iteration
         )
@@ -1326,9 +1344,10 @@ suspend fun runToolCallLoop(
             ?: toolTimeoutResult(toolName, limit)
     }
 
+    return ledger.withWorkLease {
     for (iteration in 0 until maxIterations) {
         if (shouldStop()) {
-            return result(stopped = true, iterations = iteration)
+            return result(AgentLoopExitReason.CANCELLED, iterations = iteration)
         }
 
         // 运行预算：每轮模型调用前先看成本边界，超限就带进度收尾。
@@ -1366,15 +1385,52 @@ suspend fun runToolCallLoop(
             com.nekobot.app.data.local.LocalLogger.i("AgentService", R.string.log_svc_context_trim, iteration, toolMessages.size, contextTrimNotice)
         }
 
+        // 调用前原子预留"估算输入 + 最大输出"：并发子任务不能同时消费同一笔余额。
+        val reservation = when (val decision = ledger.tryReserve(budgetReservation(toolMessages.map { it.toMap() }))) {
+            is AgentBudgetDecision.Allowed -> decision.reservation
+            is AgentBudgetDecision.Denied -> {
+                val breach = decision.outcome.breach
+                budgetBreach = breach
+                val snapshot = ledger.snapshot()
+                return result(
+                    exitReason = AgentLoopExitReason.BUDGET_LIMIT,
+                    finalContentArg = agentBudgetStopContent(
+                        breach = breach,
+                        inputTokens = snapshot.usedTokens,
+                        outputTokens = 0L,
+                        elapsedMs = snapshot.elapsedMs,
+                        iteration = iteration,
+                        costUsd = snapshot.usedCostUsd
+                    ),
+                    iterations = iteration
+                )
+            }
+        }
+
         val callStartNanos = System.nanoTime()
         var iterationDurationMs = 0.0
         val response = try {
-            modelCall(toolMessages.map { it.toMap() }, shouldStop())
+            AgentRunBudgetLedger.withActiveDispatch(ledger, reservation.requestId) {
+                modelCall(toolMessages.map { it.toMap() }, shouldStop())
+            }
         } catch (e: ToolLoopExit) {
-            return result(finalContentArg = e.finalContent, iterations = iteration + 1)
+            if (ledger.reservation(reservation.requestId)?.dispatched == true) ledger.settleUnknown(reservation.requestId)
+            else ledger.cancelUnsent(reservation.requestId)
+            return result(
+                AgentLoopExitReason.WAITING_USER,
+                finalContentArg = e.finalContent,
+                iterations = iteration + 1
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 取消异常必须继续传播；已发出的请求保留估算，未发出的释放预留。
+            if (ledger.reservation(reservation.requestId)?.dispatched == true) ledger.settleUnknown(reservation.requestId)
+            else ledger.cancelUnsent(reservation.requestId)
+            throw e
         } catch (e: Exception) {
+            if (ledger.reservation(reservation.requestId)?.dispatched == true) ledger.settleUnknown(reservation.requestId)
+            else ledger.cancelUnsent(reservation.requestId)
             if (shouldStop()) {
-                return result(stopped = true, iterations = iteration + 1)
+                return result(AgentLoopExitReason.CANCELLED, iterations = iteration + 1)
             }
             throw ToolLoopModelError(e, iteration)
         } finally {
@@ -1384,7 +1440,7 @@ suspend fun runToolCallLoop(
             modelCallCount += 1
         }
         if (shouldStop()) {
-            return result(stopped = true, iterations = iteration + 1)
+            return result(AgentLoopExitReason.CANCELLED, iterations = iteration + 1)
         }
 
         // 提取模型追踪信息
@@ -1395,6 +1451,28 @@ suspend fun runToolCallLoop(
         (response["_failover_events"] as? List<Map<String, Any>>)?.let { allFailoverEvents.addAll(it) }
 
         mergeUsage(usageTotal, response["usage"])
+
+        // 完成后按实际模型与用量结算；无用量时保留预估计入已用，等待迟到记录按编号替换。
+        val rawUsage = response["usage"] as? Map<*, *>
+        val usageKnown = rawUsage != null && rawUsage.keys.any { key ->
+            key in setOf("prompt_tokens", "input_tokens", "completion_tokens", "output_tokens", "total_tokens") &&
+                rawUsage[key] is Number
+        }
+        if (usageKnown) {
+            val reported = rawUsage.orEmpty()
+            val inputTokens = (reported["prompt_tokens"] as? Number)?.toLong()
+                ?: (reported["input_tokens"] as? Number)?.toLong()
+                ?: (reported["total_tokens"] as? Number)?.toLong()
+                ?: 0L
+            val outputTokens = (reported["completion_tokens"] as? Number)?.toLong()
+                ?: (reported["output_tokens"] as? Number)?.toLong()
+                ?: 0L
+            val settledModel = (response["_model_actual_name"] as? String)?.takeIf(String::isNotBlank)
+                ?: (response["_model_name"] as? String)
+            ledger.settle(reservation.requestId, inputTokens, outputTokens, settledModel)
+        } else {
+            ledger.settleUnknown(reservation.requestId)
+        }
 
         // 本轮（这一次模型调用）的用量与模型：随下面的 assistant 消息一起落库，
         // 之后按模型聚合写回助手消息，供消息详情展示用过哪些模型。
@@ -1462,7 +1540,7 @@ suspend fun runToolCallLoop(
             var callIndex = 0
             while (callIndex < toolCalls.size) {
                 if (shouldStop()) {
-                    return result(stopped = true, iterations = iteration + 1)
+                    return result(AgentLoopExitReason.CANCELLED, iterations = iteration + 1)
                 }
                 val batch = nextParallelToolBatch(toolCalls, callIndex)
                 if (batch.isEmpty()) break
@@ -1547,10 +1625,14 @@ suspend fun runToolCallLoop(
                 // 3) 结果处理串行执行：保证 tool 消息顺序与模型给出的 tool_calls 顺序一致。
                 for (outcome in outcomes) {
                     if (outcome.exitContent != null) {
-                        return result(finalContentArg = outcome.exitContent, iterations = iteration + 1)
+                        return result(
+                            AgentLoopExitReason.WAITING_USER,
+                            finalContentArg = outcome.exitContent,
+                            iterations = iteration + 1
+                        )
                     }
                     if (shouldStop()) {
-                        return result(stopped = true, iterations = iteration + 1)
+                        return result(AgentLoopExitReason.CANCELLED, iterations = iteration + 1)
                     }
                     val toolCall = outcome.toolCall
                     val toolResult = outcome.result
@@ -1589,10 +1671,13 @@ suspend fun runToolCallLoop(
             }
             hooks?.onCheckpoint?.invoke(iteration, toolMessages.map { it.toMap() })
             loopAbortMessage?.let { message ->
-                return result(finalContentArg = message, iterations = iteration + 1)
+                return result(AgentLoopExitReason.STALLED, finalContentArg = message, iterations = iteration + 1)
             }
             continue
         }
+
+        // 终态答复前先结算后的预算检查：本轮用量可能已越过上限。
+        budgetStopOrNull(iteration)?.let { return it }
 
         // 无工具调用，提取最终内容
         finalContent = (response["content"] as? String) ?: ""
@@ -1604,14 +1689,24 @@ suspend fun runToolCallLoop(
             if (finalContent.isEmpty()) {
                 finalContent = "抱歉，我的回答触发了内容安全过滤，请换个话题试试。"
             }
-            return result(iterations = iteration + 1)
+            return result(AgentLoopExitReason.FILTERED, iterations = iteration + 1)
+        }
+
+        // 输出截断：保留已有部分作为进度，但不得当作完整完成。
+        if (finishReason in TRUNCATED_FINISH_REASONS) {
+            return result(AgentLoopExitReason.TRUNCATED, iterations = iteration + 1)
         }
 
         if (shouldStopToolLoop(finalContent, finishReason, iteration, maxIterations, consecutiveErrors, maxConsecutiveErrors)) {
             if (finalContent.trimEnd().endsWith("break")) {
-                finalContent = finalContent.trimEnd().removeSuffix("break").trimEnd()
+                finalContent = stripLegacyBreakMarker(finalContent)
             }
-            return result(iterations = iteration + 1)
+            val reason = if (finalContent.isBlank()) {
+                AgentLoopExitReason.EMPTY_RESPONSE
+            } else {
+                AgentLoopExitReason.FINAL_RESPONSE
+            }
+            return result(reason, iterations = iteration + 1)
         }
 
         // 未停止，继续循环
@@ -1630,7 +1725,8 @@ suspend fun runToolCallLoop(
         }
     }
 
-    return result(iterations = maxIterations)
+    return result(AgentLoopExitReason.ITERATION_LIMIT, iterations = maxIterations)
+    }
 }
 
 /**
@@ -1653,6 +1749,8 @@ suspend fun runToolLoopSession(session: ToolLoopSession): ToolExecutionResult {
         inputOverheadTokens = session.inputOverheadTokens,
         toolTimeoutMs = session.toolTimeoutMs,
         budget = session.budget,
+        budgetLedger = session.budgetLedger,
+        budgetReservation = session.budgetReservation,
         nowMs = session.nowMs
     )
     return ToolExecutionResult(loopResult = loopResult, preparedMessages = preparedMessages)

@@ -8447,6 +8447,16 @@ class LocalRepository(
             isSessionToolEnabled = { toolName -> sessionToolRegistry.isToolEnabled(sessionId, toolName) },
             backgroundTaskScope = subagentScope
         )
+        // Agent 工具会话共享根任务预算账本：子/孙任务、重试与后台任务都从同一账本扣减。
+        // 同进程续跑复用原账本；重启后找不到旧账本时由账本标记"预算未知"，暂停而不发放新额度。
+        if (allowTools && session.sessionMode.equals("agent", ignoreCase = true)) {
+            val runBudget = com.nekobot.app.data.local.ai.resolveAgentRunBudget()
+            callbacks.runBudgetLedger = if (agentRunIdOverride != null) {
+                com.nekobot.app.data.local.ai.AgentRunBudgetRegistry.resume(agentRunIdOverride, runBudget)
+            } else {
+                com.nekobot.app.data.local.ai.AgentRunBudgetRegistry.start(agentRunId.orEmpty(), runBudget)
+            }
+        }
 
         // 5. 构建上下文（含会话级配置：剧情模式、禁用注入项、自动状态间隔等）
         val disabledKeys = session.disabledPromptKeys

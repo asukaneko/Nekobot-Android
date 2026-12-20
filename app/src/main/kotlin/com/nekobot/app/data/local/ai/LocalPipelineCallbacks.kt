@@ -1294,6 +1294,8 @@ internal class LocalPipelineCallbacks(
             val replyGuard = if (session.companionMode) CompanionReplyGuard(thinkingStream?.callbacks,
                 hold = recallRequest?.mustAnswer == true) else null
             val streamCallbacks = thinkingStream?.callbacks?.let { replyGuard?.callbacks ?: it }
+            // 预检已通过，即将真正发出模型请求：标记该请求的预算预留已发送。
+            markAgentBudgetRequestDispatched()
 
             // 优先走 coordinator（持久化健康状态 + token 限额 + 超时）；为空时回退到内存版
             val rawResult = try {
@@ -2270,6 +2272,39 @@ internal class LocalPipelineCallbacks(
         )
     }.getOrDefault(0.0)
 
+    /** 按实际模型（含故障转移后的备用模型）解析单价；缺少价格返回 null。 */
+    override fun estimateRunCostUsd(modelName: String?, inputTokens: Long, outputTokens: Long): Double? =
+        runCatching {
+            val name = modelName?.takeIf(String::isNotBlank)
+            val configured = name?.let { target ->
+                modelQueue.firstOrNull { it.model.equals(target, ignoreCase = true) || it.name == target }
+            } ?: activeModel.takeIf { name == null }
+            val prices = ModelPricingCatalog.resolveModelPrices(
+                modelName = name ?: activeModel.model.ifBlank { activeModel.name },
+                provider = configured?.provider,
+                inputPrice = configured?.inputPrice,
+                outputPrice = configured?.outputPrice,
+                cacheReadPrice = configured?.cacheReadPrice,
+                cacheWritePrice = configured?.cacheWritePrice
+            )
+            if (prices.inputPerMillion == null && prices.outputPerMillion == null) return@runCatching null
+            ModelPricingCatalog.estimateCostUsd(
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
+                prices = prices
+            )
+        }.getOrNull()
+
+    /** 推理上下文容量之外的运行预算预留：输入估算 + 当前模型最大输出。 */
+    override fun agentBudgetReservation(
+        messages: List<Map<String, Any>>,
+        inputOverheadTokens: Int
+    ): AgentBudgetReservationRequest = AgentBudgetReservationRequest(
+        estimatedInputTokens = estimateLocalMessagesTokens(messages).toLong() + inputOverheadTokens.coerceAtLeast(0),
+        maxOutputTokens = (activeModel.maxTokens ?: 4000).toLong().coerceAtLeast(0L),
+        modelName = activeModel.model.ifBlank { activeModel.name }
+    )
+
     // ---- 工具执行 ----
 
     override suspend fun executeTool(
@@ -2785,12 +2820,27 @@ internal class LocalPipelineCallbacks(
                     t.parentTaskId?.let { put("parent_task_id", it) }
                     t.sourceTaskId?.let { put("source_task_id", it) }
                     put("tool_calls", t.toolCalls)
+                    val outcome = t.resolveAgentOutcome()
                     if (t.isActive) {
                         put("activity", subagentActivityText(t))
-                    } else if (t.status == SubagentTaskStatus.FAILED) {
-                        put("error", (t.error ?: "子代理执行失败").take(200))
-                    } else if (t.status == SubagentTaskStatus.INTERRUPTED) {
-                        put("recovery", "原任务指令和已保存的模型上下文可恢复。若仍符合用户目标，请调用 subagent_resume(task_id)；结果未知的工具会先要求核查，不会自动重放。")
+                    } else {
+                        put("exit_reason", t.agentExitReasonText())
+                        if (outcome.failed) {
+                            put("error", (t.error ?: "子代理执行失败").take(200))
+                        }
+                        if (outcome.cancelled) {
+                            put("error", (t.error ?: "子代理已终止").take(200))
+                        }
+                        if (outcome.resumable || t.status == SubagentTaskStatus.INTERRUPTED) {
+                            put(
+                                "recovery",
+                                if (outcome.waitingForUser) {
+                                    "子代理正在等待用户确认/输入；完成确认后可调用 subagent_resume(task_id) 继续。"
+                                } else {
+                                    "原任务指令和已保存的模型上下文可恢复。若仍符合用户目标，请调用 subagent_resume(task_id)；结果未知的工具会先要求核查，不会自动重放。"
+                                }
+                            )
+                        }
                     }
                 }
             },
@@ -2834,6 +2884,7 @@ internal class LocalPipelineCallbacks(
                 "success" to false,
                 "task_id" to id,
                 "status" to "interrupted",
+                "exit_reason" to t.agentExitReasonText(),
                 "model" to t.modelUsed,
                 "tool_calls" to t.toolCalls,
                 "tool_call_records" to toolCalls,
@@ -2847,14 +2898,16 @@ internal class LocalPipelineCallbacks(
                 "error" to (t.error ?: "任务已中断")
             )
         }
+        val outcome = t.resolveAgentOutcome()
         return mapOf(
-            "success" to (t.status == SubagentTaskStatus.SUCCEEDED),
+            "success" to outcome.completed,
             "task_id" to id,
             "status" to t.status.name.lowercase(),
+            "exit_reason" to t.agentExitReasonText(),
             "model" to t.modelUsed,
             "tool_calls" to t.toolCalls,
             "tool_call_records" to toolCalls,
-            if (t.status == SubagentTaskStatus.SUCCEEDED) {
+            if (outcome.completed) {
                 "result" to t.result.take(AgentToolLimits.toolOutputChars())
             } else "error" to (t.error ?: "子代理执行失败")
         )
@@ -3081,6 +3134,7 @@ internal class LocalPipelineCallbacks(
         com.nekobot.app.ServiceContainer.appContext?.let { context ->
             runCatching { com.nekobot.app.service.AgentForegroundService.acquireBackgroundTask(context, session.id) }
         }
+        var cancelledByController = false
         val job = backgroundTaskScope.launch {
             try {
                 // 背景执行不沿用父线程的生成控制器停止信号；使用独立的停止守卫。
@@ -3109,15 +3163,31 @@ internal class LocalPipelineCallbacks(
                     result = result.content,
                     error = result.error,
                     modelUsed = result.modelName,
-                    toolCalls = task.toolCalls + result.toolCalls
+                    toolCalls = task.toolCalls + result.toolCalls,
+                    exitReason = result.exitReason
                 )
-                if (result.status == SubagentTaskStatus.SUCCEEDED) {
+                val outcome = resolveAgentLoopOutcome(
+                    result.exitReason,
+                    cancelledResumable = result.status == SubagentTaskStatus.INTERRUPTED
+                )
+                if (outcome.completed) {
                     SubagentTaskNoticeBus.acknowledgeConsumed(taskId)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
-                SubagentTaskStore.update(id = taskId, status = SubagentTaskStatus.KILLED, error = "已取消")
+                cancelledByController = true
+                SubagentTaskStore.update(
+                    id = taskId,
+                    status = SubagentTaskStatus.KILLED,
+                    error = "已取消",
+                    exitReason = AgentLoopExitReason.CANCELLED
+                )
             } catch (e: Exception) {
-                SubagentTaskStore.update(id = taskId, status = SubagentTaskStatus.FAILED, error = e.message)
+                SubagentTaskStore.update(
+                    id = taskId,
+                    status = SubagentTaskStatus.FAILED,
+                    error = e.message,
+                    exitReason = AgentLoopExitReason.ERROR
+                )
             } finally {
                 // 释放并发额度，并把完成情况通知给父级（父任务仍在运行→父任务队列；
                 // 否则→会话级通知，空闲会话会被唤醒）。
@@ -3130,7 +3200,8 @@ internal class LocalPipelineCallbacks(
                 runCatching {
                     val latest = SubagentTaskStore.get(task.id) ?: task
                     emitSubagentStatusCard(latest)
-                    if (latest.status != SubagentTaskStatus.INTERRUPTED) {
+                    // 显式暂停保持静默；轮次/预算收尾等 INTERRUPTED 仍需通知父级可恢复。
+                    if (!(cancelledByController && latest.status == SubagentTaskStatus.INTERRUPTED)) {
                         forwardUndeliveredSubagentTaskNotices(latest)
                         routeSubagentCompletionNotice(session.id, latest)
                     }
@@ -3186,10 +3257,15 @@ internal class LocalPipelineCallbacks(
                 result = result.content,
                 error = result.error,
                 modelUsed = result.modelName,
-                toolCalls = task.toolCalls + result.toolCalls
+                toolCalls = task.toolCalls + result.toolCalls,
+                exitReason = result.exitReason
             )
             emitSubagentStatusCard(SubagentTaskStore.get(taskId) ?: task)
-            if (result.status == SubagentTaskStatus.SUCCEEDED) {
+            val outcome = resolveAgentLoopOutcome(
+                result.exitReason,
+                cancelledResumable = result.status == SubagentTaskStatus.INTERRUPTED
+            )
+            if (outcome.completed) {
                 SubagentTaskNoticeBus.acknowledgeConsumed(taskId)
             }
             // 前台子代理同样可能委派过后台子任务：进入终态后把未消费的子任务通知向上转发。
@@ -3197,16 +3273,18 @@ internal class LocalPipelineCallbacks(
                 forwardUndeliveredSubagentTaskNotices(SubagentTaskStore.get(taskId) ?: task)
             }
             mapOf(
-                "success" to (result.status == SubagentTaskStatus.SUCCEEDED),
+                "success" to outcome.completed,
                 "task_id" to taskId,
                 "status" to result.status.name.lowercase(),
+                "exit_reason" to result.exitReason.name.lowercase(),
                 "model" to result.modelName,
                 "tool_calls" to result.toolCalls,
                 "result" to result.content.take(AgentToolLimits.toolOutputChars()),
-                "instruction" to when (result.status) {
-                    SubagentTaskStatus.INTERRUPTED -> "子代理已中断，原上下文已保存；如果当前目标仍需要完成，请调用 subagent_resume(task_id) 继续。"
-                    SubagentTaskStatus.SUCCEEDED -> "子代理执行完成。请基于 result 向用户汇报结论。"
-                    else -> "子代理未成功完成。请结合已保存的进度判断下一步。"
+                "instruction" to when {
+                    outcome.completed -> "子代理执行完成。请基于 result 向用户汇报结论。"
+                    outcome.resumable ->
+                        "子代理已暂停（${result.exitReason.name.lowercase()}），原上下文与进度已保存；如果当前目标仍需要完成，请调用 subagent_resume(task_id) 继续。"
+                    else -> "子代理未成功完成（${result.exitReason.name.lowercase()}）。请结合已保存的进度判断下一步。"
                 }
             )
         } finally {
@@ -3284,13 +3362,11 @@ internal class LocalPipelineCallbacks(
     /** 子代理终态更新后刷新原任务卡，避免恢复后的错误步骤继续主导图标。 */
     private fun emitSubagentStatusCard(task: SubagentTask) {
         val status = task.status
-        val label = when (status) {
-            SubagentTaskStatus.SUCCEEDED -> "✅ 子代理已完成"
-            SubagentTaskStatus.FAILED -> "⚠ 子代理执行失败"
-            SubagentTaskStatus.KILLED -> "⏹ 子代理已终止"
-            SubagentTaskStatus.INTERRUPTED -> "⏸ 子代理已中断"
-            SubagentTaskStatus.OUTPUTTING -> "子代理输出结果中"
-            SubagentTaskStatus.RUNNING -> "子代理执行中"
+        val outcome = task.resolveAgentOutcome()
+        val label = when {
+            status == SubagentTaskStatus.RUNNING -> "子代理执行中"
+            status == SubagentTaskStatus.OUTPUTTING -> "子代理输出结果中"
+            else -> agentOutcomeCardLabel(outcome)
         }
         val card = com.nekobot.app.data.model.ThinkingCard(
             id = task.id,
@@ -3379,6 +3455,7 @@ internal class LocalPipelineCallbacks(
                 putReasoningParams(this, reasoningEffort) { customReasoning }
             }
             val startedAt = System.currentTimeMillis()
+            markAgentBudgetRequestDispatched()
             val rawResult = try {
                 kotlinx.coroutines.runBlocking {
                     coordinator?.let { c ->
@@ -3464,7 +3541,14 @@ internal class LocalPipelineCallbacks(
             }
         // 子代理工具调用同样走 agent.tool.* Hook（payload.subagent = true 便于条件区分）
         val executor = hookExecutor
-            ?: return SubagentDelegateScope(buildModelCall = { modelCall }, toolExecutor = toolExecutor)
+            ?: return SubagentDelegateScope(
+                buildModelCall = { modelCall },
+                toolExecutor = toolExecutor,
+                budgetLedger = runBudgetLedger,
+                budgetReservation = { messages ->
+                    agentBudgetReservation(messages, estimateToolDefinitionsTokens(toolDefinitions))
+                }
+            )
         val agentToolBeforeHook: suspend (Map<String, Any>, Int) -> String? = { toolCall, iteration ->
             executor.triggerEvent(
                 eventType = "agent.tool.before_call",
@@ -3498,6 +3582,10 @@ internal class LocalPipelineCallbacks(
         return SubagentDelegateScope(
             buildModelCall = { modelCall },
             toolExecutor = toolExecutor,
+            budgetLedger = runBudgetLedger,
+            budgetReservation = { messages ->
+                agentBudgetReservation(messages, estimateToolDefinitionsTokens(toolDefinitions))
+            },
             agentToolBeforeCall = agentToolBeforeHook,
             agentToolAfterCall = agentToolAfterHook
         )

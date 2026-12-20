@@ -66,7 +66,13 @@ data class SubagentTask(
     val toolCallStates: Map<String, String> = emptyMap(),
     val executionGeneration: Int = 1,
     /** 重试任务指向其来源任务；普通委派为空。 */
-    val sourceTaskId: String? = null
+    val sourceTaskId: String? = null,
+    /**
+     * 退出原因（M1 内存字段；M2 再持久化）。
+     *
+     * 重启后为 null，只能按旧状态字段映射为"已中断"等兼容值，不能推断成功。
+     */
+    val exitReason: AgentLoopExitReason? = null
 ) {
     /** 前台与后台统一的 JSON 序列化，供工具返回给父模型。 */
     fun toJson(gson: Gson = Gson()): String = gson.toJson(this)
@@ -227,7 +233,8 @@ object SubagentTaskStore {
         error: String? = null,
         modelUsed: String? = null,
         toolCalls: Int? = null,
-        steps: List<ThinkingStep>? = null
+        steps: List<ThinkingStep>? = null,
+        exitReason: AgentLoopExitReason? = null
     ) = synchronized(lock) {
         val current = tasks[id] ?: return
         if (current.status == SubagentTaskStatus.INTERRUPTED && status != SubagentTaskStatus.INTERRUPTED) return
@@ -239,6 +246,7 @@ object SubagentTaskStore {
             modelUsed = modelUsed ?: current.modelUsed,
             toolCalls = toolCalls ?: current.toolCalls,
             steps = steps ?: current.steps,
+            exitReason = exitReason ?: current.exitReason,
             finishedAt = if (!terminal && (status == SubagentTaskStatus.SUCCEEDED ||
                     status == SubagentTaskStatus.FAILED ||
                     status == SubagentTaskStatus.KILLED)) {

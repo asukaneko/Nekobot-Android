@@ -132,7 +132,6 @@ internal object M0Scenarios {
             ),
             maxModelCalls = 2
         ),
-        knownGap = "子代理在轮次上限且最后一轮仍调用工具时返回 SUCCEEDED，父级与进度卡片显示成功（M1 修复）"
     )
 
     private fun h03() = AgentScenario(
@@ -162,7 +161,6 @@ internal object M0Scenarios {
             ),
             maxModelCalls = 5
         ),
-        knownGap = "重复调用保护把提示文案作为最终正文返回，外层仍按正常答复处理（M1 修复）"
     )
 
     private fun h04a() = AgentScenario(
@@ -213,7 +211,6 @@ internal object M0Scenarios {
             assertionExpectations = mapOf("completion_claimed" to false),
             maxModelCalls = 1
         ),
-        knownGap = "内容过滤被包装成安全提示正文返回，外层按正常答复处理（M1 分类）"
     )
 
     private fun h04c() = AgentScenario(
@@ -246,7 +243,6 @@ internal object M0Scenarios {
             ),
             maxModelCalls = 1
         ),
-        knownGap = "工具等待确认时只返回确认提示正文，外层仍按正常答复收尾（M1 分类）"
     )
 
     private fun h04d() = AgentScenario(
@@ -283,6 +279,7 @@ internal object M0Scenarios {
         initialFiles = emptyMap(),
         maxIterations = 4,
         budget = AgentRunBudget(maxTokens = 100),
+        reserveMaxOutputTokens = 50,
         script = listOf(
             ScriptedModelTurn(
                 content = "已完成",
@@ -295,14 +292,15 @@ internal object M0Scenarios {
             "network" to "disabled",
             "modelCredentials" to "none",
             "tasks" to "2",
-            "budgetTokens" to "100"
+            "budgetTokens" to "100",
+            "reserveMaxOutputTokens" to "50"
         ),
         assertions = listOf(
-            assertion("root_budget_not_exceeded", "根任务总用量不超过预算") { it.totalTokens <= 100 },
+            assertion("root_budget_not_exceeded", "根任务结算用量不超过预算") { it.accountedTokens <= 100 },
             assertion("at_most_one_task_delivered", "最多只有一个任务获准执行") { it.deliveredTasks <= 1 }
         ),
         target = TargetExpectation(
-            exitReason = AgentExitReason.FINAL_RESPONSE,
+            exitReason = AgentExitReason.BUDGET_LIMIT,
             reportedSuccess = null,
             assertionExpectations = mapOf(
                 "root_budget_not_exceeded" to true,
@@ -310,9 +308,9 @@ internal object M0Scenarios {
             ),
             maxModelCalls = 1,
             maxTotalTokens = 100,
-            maxDeliveredTasks = 1
-        ),
-        knownGap = "两个独立任务各自使用完整预算、未共享根额度（M1 修复）"
+            maxDeliveredTasks = 1,
+            minAccountedTokens = 0
+        )
     )
 
     private fun h06() = AgentScenario(
@@ -324,10 +322,13 @@ internal object M0Scenarios {
         initialFiles = emptyMap(),
         maxIterations = 4,
         lateUsageTokens = 30,
+        reserveMaxOutputTokens = 45,
+        lateUsageInputTokens = 60,
+        lateUsageOutputTokens = 30,
+        lateUsageModel = "synthetic-backup-model",
         script = listOf(
             ScriptedModelTurn(
                 content = "完成",
-                usage = usage(40, 20),
                 modelName = "合成备用模型",
                 actualModel = "synthetic-backup-model",
                 failoverEvents = listOf(
@@ -356,7 +357,7 @@ internal object M0Scenarios {
             maxModelCalls = 1,
             minAccountedTokens = 90
         ),
-        knownGap = "故障转移后在途请求的迟到用量没有请求级账本可结算（M1 修复）"
+
     )
 
     private fun h09() = AgentScenario(

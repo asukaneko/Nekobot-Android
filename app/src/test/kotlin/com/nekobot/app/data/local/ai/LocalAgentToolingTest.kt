@@ -197,6 +197,7 @@ class LocalAgentToolingTest {
     fun sendMessageToolContentBecomesVisibleReplyWhenModelEndsWithEmptyContent() {
         val result = ToolLoopResult(
             finalContent = "",
+            exitReason = AgentLoopExitReason.FINAL_RESPONSE,
             toolMessages = listOf(
                 mapOf(
                     "role" to "tool",
@@ -214,6 +215,7 @@ class LocalAgentToolingTest {
     fun directAgentContentTakesPriorityOverSendMessageFallback() {
         val result = ToolLoopResult(
             finalContent = "模型最终总结",
+            exitReason = AgentLoopExitReason.FINAL_RESPONSE,
             toolMessages = listOf(
                 mapOf(
                     "role" to "tool",

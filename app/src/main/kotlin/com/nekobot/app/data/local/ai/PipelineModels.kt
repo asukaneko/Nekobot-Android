@@ -185,6 +185,12 @@ typealias StreamModelCall = (messages: List<Map<String, Any>>, stopped: Boolean)
  * 对应原仓库 PipelineCallbacks。
  */
 open class PipelineCallbacks {
+    /**
+     * 根任务预算账本。本地 Agent 频道由仓库在启动一轮时安装；
+     * 其余频道/测试为空时由 AIPipeline 在工具循环入口创建本轮独立账本。
+     */
+    internal var runBudgetLedger: AgentRunBudgetLedger? = null
+
     open suspend fun prepareCharacterPromptSettings(ctx: PipelineContext) = Unit
 
     open fun getCompanionSpeakingPrompt(ctx: PipelineContext): String? = null
@@ -204,6 +210,18 @@ open class PipelineCallbacks {
      * 信息，费用上限因此不会被触发。本地频道用当前激活模型的价格表覆盖。
      */
     open fun estimateRunCostUsd(inputTokens: Long, outputTokens: Long): Double = 0.0
+
+    /** 按实际模型估算费用；返回 null 表示缺少价格（需明确标记估算不完整）。 */
+    open fun estimateRunCostUsd(modelName: String?, inputTokens: Long, outputTokens: Long): Double? = null
+
+    /** 模型调用前的预算预留：输入估算 + 当前模型最大输出；与上下文容量分开。 */
+    open fun agentBudgetReservation(
+        messages: List<Map<String, Any>>,
+        inputOverheadTokens: Int
+    ): AgentBudgetReservationRequest = AgentBudgetReservationRequest(
+        estimatedInputTokens = estimateLocalMessagesTokens(messages).toLong() + inputOverheadTokens.coerceAtLeast(0),
+        maxOutputTokens = 0L
+    )
 
     open suspend fun finalizeContext(ctx: PipelineContext, messages: List<Map<String, Any>>,
         tools: List<Map<String, Any>>, dynamic: String): List<Map<String, Any>> = messages

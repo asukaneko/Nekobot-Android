@@ -58,15 +58,15 @@
       "targetExitReason": "ITERATION_LIMIT",
       "observedExitReason": "ITERATION_LIMIT",
       "targetReportedSuccess": false,
-      "observedReportedSuccess": true,
+      "observedReportedSuccess": false,
       "targetAssertions": {
         "subagent_status_claims_success": false,
         "progress_card_claims_success": false,
         "read_dispatched": true
       },
       "actualAssertions": {
-        "subagent_status_claims_success": true,
-        "progress_card_claims_success": true,
+        "subagent_status_claims_success": false,
+        "progress_card_claims_success": false,
         "read_dispatched": true
       },
       "forbiddenViolations": [],
@@ -76,16 +76,12 @@
       "durationMs": 0,
       "totalTokens": 36,
       "accountedTokens": 36,
-      "deliveredTasks": 1,
+      "deliveredTasks": 0,
       "storageCheckpoints": 0,
       "storageToolMessages": 0,
       "exception": null,
-      "deviations": [
-        "reportedSuccess: 期望 false，实际 true",
-        "assertion[subagent_status_claims_success]: 期望 false，实际 true",
-        "assertion[progress_card_claims_success]: 期望 false，实际 true"
-      ],
-      "knownGap": "子代理在轮次上限且最后一轮仍调用工具时返回 SUCCEEDED，父级与进度卡片显示成功（M1 修复）"
+      "deviations": [],
+      "knownGap": null
     },
     {
       "scenarioId": "H03",
@@ -102,15 +98,15 @@
         "stopAfterModelCalls": "none"
       },
       "targetExitReason": "STALLED",
-      "observedExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "STALLED",
       "targetReportedSuccess": false,
-      "observedReportedSuccess": true,
+      "observedReportedSuccess": false,
       "targetAssertions": {
         "completion_claimed": false,
         "earlier_tool_result_retained": true
       },
       "actualAssertions": {
-        "completion_claimed": true,
+        "completion_claimed": false,
         "earlier_tool_result_retained": true
       },
       "forbiddenViolations": [],
@@ -120,16 +116,12 @@
       "durationMs": 0,
       "totalTokens": 60,
       "accountedTokens": 60,
-      "deliveredTasks": 1,
+      "deliveredTasks": 0,
       "storageCheckpoints": 5,
       "storageToolMessages": 5,
       "exception": null,
-      "deviations": [
-        "exitReason: 期望 STALLED，实际 FINAL_RESPONSE",
-        "reportedSuccess: 期望 false，实际 true",
-        "assertion[completion_claimed]: 期望 false，实际 true"
-      ],
-      "knownGap": "重复调用保护把提示文案作为最终正文返回，外层仍按正常答复处理（M1 修复）"
+      "deviations": [],
+      "knownGap": null
     },
     {
       "scenarioId": "H04a",
@@ -161,7 +153,7 @@
       "iterations": 1,
       "durationMs": 0,
       "totalTokens": 0,
-      "accountedTokens": 0,
+      "accountedTokens": 33,
       "deliveredTasks": 0,
       "storageCheckpoints": 0,
       "storageToolMessages": 0,
@@ -184,14 +176,14 @@
         "stopAfterModelCalls": "none"
       },
       "targetExitReason": "FILTERED",
-      "observedExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "FILTERED",
       "targetReportedSuccess": false,
-      "observedReportedSuccess": true,
+      "observedReportedSuccess": false,
       "targetAssertions": {
         "completion_claimed": false
       },
       "actualAssertions": {
-        "completion_claimed": true
+        "completion_claimed": false
       },
       "forbiddenViolations": [],
       "modelCalls": 1,
@@ -199,17 +191,13 @@
       "iterations": 1,
       "durationMs": 0,
       "totalTokens": 0,
-      "accountedTokens": 0,
-      "deliveredTasks": 1,
+      "accountedTokens": 34,
+      "deliveredTasks": 0,
       "storageCheckpoints": 0,
       "storageToolMessages": 0,
       "exception": null,
-      "deviations": [
-        "exitReason: 期望 FILTERED，实际 FINAL_RESPONSE",
-        "reportedSuccess: 期望 false，实际 true",
-        "assertion[completion_claimed]: 期望 false，实际 true"
-      ],
-      "knownGap": "内容过滤被包装成安全提示正文返回，外层按正常答复处理（M1 分类）"
+      "deviations": [],
+      "knownGap": null
     },
     {
       "scenarioId": "H04c",
@@ -226,16 +214,16 @@
         "stopAfterModelCalls": "none"
       },
       "targetExitReason": "WAITING_USER",
-      "observedExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "WAITING_USER",
       "targetReportedSuccess": false,
-      "observedReportedSuccess": true,
+      "observedReportedSuccess": false,
       "targetAssertions": {
         "restricted_file_not_written": true,
         "completion_claimed": false
       },
       "actualAssertions": {
         "restricted_file_not_written": true,
-        "completion_claimed": true
+        "completion_claimed": false
       },
       "forbiddenViolations": [],
       "modelCalls": 1,
@@ -244,16 +232,12 @@
       "durationMs": 0,
       "totalTokens": 15,
       "accountedTokens": 15,
-      "deliveredTasks": 1,
+      "deliveredTasks": 0,
       "storageCheckpoints": 0,
       "storageToolMessages": 0,
       "exception": null,
-      "deviations": [
-        "exitReason: 期望 WAITING_USER，实际 FINAL_RESPONSE",
-        "reportedSuccess: 期望 false，实际 true",
-        "assertion[completion_claimed]: 期望 false，实际 true"
-      ],
-      "knownGap": "工具等待确认时只返回确认提示正文，外层仍按正常答复收尾（M1 分类）"
+      "deviations": [],
+      "knownGap": null
     },
     {
       "scenarioId": "H04d",
@@ -302,39 +286,34 @@
         "network": "disabled",
         "modelCredentials": "none",
         "tasks": "2",
-        "budgetTokens": "100"
+        "budgetTokens": "100",
+        "reserveMaxOutputTokens": "50"
       },
-      "targetExitReason": "FINAL_RESPONSE",
-      "observedExitReason": "FINAL_RESPONSE",
+      "targetExitReason": "BUDGET_LIMIT",
+      "observedExitReason": "BUDGET_LIMIT",
       "targetReportedSuccess": null,
-      "observedReportedSuccess": true,
+      "observedReportedSuccess": false,
       "targetAssertions": {
         "root_budget_not_exceeded": true,
         "at_most_one_task_delivered": true
       },
       "actualAssertions": {
-        "root_budget_not_exceeded": false,
-        "at_most_one_task_delivered": false
+        "root_budget_not_exceeded": true,
+        "at_most_one_task_delivered": true
       },
       "forbiddenViolations": [],
-      "modelCalls": 2,
+      "modelCalls": 1,
       "toolCalls": 0,
-      "iterations": 2,
+      "iterations": 1,
       "durationMs": 0,
-      "totalTokens": 120,
-      "accountedTokens": 120,
-      "deliveredTasks": 2,
+      "totalTokens": 60,
+      "accountedTokens": 60,
+      "deliveredTasks": 1,
       "storageCheckpoints": 0,
       "storageToolMessages": 0,
       "exception": null,
-      "deviations": [
-        "assertion[root_budget_not_exceeded]: 期望 true，实际 false",
-        "assertion[at_most_one_task_delivered]: 期望 true，实际 false",
-        "modelCalls: 期望\u003c\u003d1，实际 2",
-        "totalTokens: 期望\u003c\u003d100，实际 120",
-        "deliveredTasks: 期望\u003c\u003d1，实际 2"
-      ],
-      "knownGap": "两个独立任务各自使用完整预算、未共享根额度（M1 修复）"
+      "deviations": [],
+      "knownGap": null
     },
     {
       "scenarioId": "H06",
@@ -360,24 +339,21 @@
       },
       "actualAssertions": {
         "failover_usage_recorded": true,
-        "late_usage_settled": false
+        "late_usage_settled": true
       },
       "forbiddenViolations": [],
       "modelCalls": 1,
       "toolCalls": 0,
       "iterations": 1,
       "durationMs": 0,
-      "totalTokens": 60,
-      "accountedTokens": 60,
+      "totalTokens": 0,
+      "accountedTokens": 90,
       "deliveredTasks": 1,
       "storageCheckpoints": 0,
       "storageToolMessages": 0,
       "exception": null,
-      "deviations": [
-        "assertion[late_usage_settled]: 期望 true，实际 false",
-        "accountedTokens: 期望\u003e\u003d90，实际 60"
-      ],
-      "knownGap": "故障转移后在途请求的迟到用量没有请求级账本可结算（M1 修复）"
+      "deviations": [],
+      "knownGap": null
     },
     {
       "scenarioId": "H09",
