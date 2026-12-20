@@ -484,6 +484,29 @@ private fun NekoDialogActionButton(
     }
 }
 
+/** 首次使用时居中显示主操作，横屏及大字号下可滚动。 */
+@Composable
+internal fun ActionEmptyState(
+    icon: ImageVector,
+    title: String,
+    action: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    hint: String? = null
+) {
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.Center
+    ) {
+        EmptyState(
+            title = title,
+            hint = hint,
+            icon = { Icon(icon, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary) },
+            action = { Button(onClick = onClick) { Text(action) } }
+        )
+    }
+}
+
 @Composable
 fun EmptyState(
     title: String,

@@ -66,6 +66,7 @@ import com.nekobot.app.R
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nekobot.app.data.local.PrefsManager
 import com.nekobot.app.ui.theme.LocalNekoTypeScale
 import com.nekobot.app.ui.theme.nekoAccentSoft
 import com.nekobot.app.ui.theme.accentWarning
@@ -89,6 +90,11 @@ import com.nekobot.app.ui.theme.nekoGreen
 /** 壳层文字尺寸：固定 sp × 用户字号系数（与主题 buildTypography 同源）。 */
 @Composable
 fun nekoTextSize(value: Float): TextUnit = (value * LocalNekoTypeScale.current).sp
+
+/** 以应用默认字号为基准，只在放大文字时提前切换到紧凑布局。 */
+@Composable
+internal fun compactLayoutWidth(base: Dp): Dp =
+    base * (LocalNekoTypeScale.current / PrefsManager.DEFAULT_FONT_SCALE).coerceAtLeast(1f)
 
 /** 一级页面大标题：30sp / 600 / 收紧字距。 */
 @Composable
