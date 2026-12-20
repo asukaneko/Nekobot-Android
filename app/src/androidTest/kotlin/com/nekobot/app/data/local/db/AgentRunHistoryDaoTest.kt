@@ -129,11 +129,16 @@ class AgentRunHistoryDaoTest {
         history.upsertOperationReceipt(LocalAgentOperationReceiptEntity(
             operationId = "operation-demo", rootRunId = "run-demo", sessionId = "session-demo",
             taskId = "run-demo", generation = 1, target = "合成目标", riskLevel = "low",
-            state = "unknown", createdAt = now, updatedAt = now
+            state = "unknown", toolName = "file_write", toolCallId = "call-demo",
+            stepIndex = 2, intentDigest = "demo-intent", createdAt = now, updatedAt = now
         ))
         assertEquals(1, history.evidenceForOperation("run-demo", "call-demo")?.let { 1 } ?: 0)
         assertEquals(1, history.budgetRecords("run-demo").size)
         assertEquals(1, history.unresolvedOperationReceipts("run-demo").size)
+        assertEquals("operation-demo", history.operationReceiptByToolCallGeneration("run-demo", "call-demo", 1)?.operationId)
+        assertEquals("file_write", history.operationReceipt("operation-demo")?.toolName)
+        assertEquals("demo-intent", history.operationReceipt("operation-demo")?.intentDigest)
+        assertEquals(2, history.operationReceipt("operation-demo")?.stepIndex)
 
         sessions.deleteById("session-demo")
         assertNull(history.evidence("evidence-demo"))

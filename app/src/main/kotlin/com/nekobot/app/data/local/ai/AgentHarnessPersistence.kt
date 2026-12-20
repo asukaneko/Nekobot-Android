@@ -31,6 +31,11 @@ internal object AgentEventTypes {
     const val EVIDENCE_EXPIRED = "evidence_expired"
     const val SUBAGENT_STARTED = "subagent_started"
     const val SUBAGENT_FINISHED = "subagent_finished"
+    const val OPERATION_PREPARED = "operation_prepared"
+    const val OPERATION_DISPATCHED = "operation_dispatched"
+    const val OPERATION_SETTLED = "operation_settled"
+    const val OPERATION_UNKNOWN = "operation_unknown"
+    const val OPERATION_DECISION = "operation_decision"
 }
 
 /** 单条事件摘要的 UTF-8 字节上限（计划书建议 8 KiB）。 */

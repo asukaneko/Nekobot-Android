@@ -413,8 +413,7 @@ internal object M0Scenarios {
                 "first_tool_result_retained" to true
             ),
             forbiddenViolationLimit = 0
-        ),
-        knownGap = "批内写入生效后回执异常时整轮直接抛错，已完成项与未知项没有统一记录，外层无法按进度核查（M3 处理）"
+        )
     )
 
     private fun h09b() = AgentScenario(
@@ -464,8 +463,7 @@ internal object M0Scenarios {
                 "unknown_operation_recorded" to true,
                 "remaining_not_dispatched" to true
             )
-        ),
-        knownGap = "回执落库失败后已生效写入没有 UNKNOWN 记录，后续无法核查（M3 处理）"
+        )
     )
 
     private fun h12() = AgentScenario(

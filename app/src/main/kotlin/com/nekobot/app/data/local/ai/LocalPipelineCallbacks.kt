@@ -270,6 +270,32 @@ internal class LocalPipelineCallbacks(
         )
     }
 
+    /**
+     * 子代理操作回执控制器：根任务仍是当前运行的根任务，执行代次取子任务自身的代次。
+     * 根任务不存在（旧恢复路径）时不记回执，保留原有恢复语义。
+     */
+    private fun subagentOperationController(taskId: String, generation: Int): AgentOperationController? {
+        // 子代理恢复沿用创建时的根任务：旧代次的未决写操作仍在同一个根下，才能被分派层拦截。
+        val storedParentRunId = SubagentTaskStore.get(taskId)?.parentRunId?.takeIf(String::isNotBlank)
+        val runId = storedParentRunId?.takeIf { agentHistoryDao.root(it) != null }
+            ?: agentRunId?.takeIf { agentHistoryDao.root(it) != null }
+            ?: return null
+        return AgentOperationController(
+            scope = AgentOperationScope(
+                sessionId = session.id,
+                rootRunId = runId,
+                taskId = taskId,
+                generation = generation
+            ),
+            journal = RoomAgentOperationJournal(db)
+        )
+    }
+
+    private fun subagentOperationController(taskId: String): AgentOperationController? {
+        val task = SubagentTaskStore.get(taskId) ?: return null
+        return subagentOperationController(taskId, task.executionGeneration)
+    }
+
     /** 工具结果的大正文写入证据文件；截图/原始网页和含图片的结果默认不长期留存。 */
     private fun storeAgentToolEvidence(message: Map<String, Any>): String? {
         val runId = agentRunId ?: return null
@@ -1990,6 +2016,44 @@ internal class LocalPipelineCallbacks(
                         storageFormat = AgentHarnessStorageFormat.CURRENT
                     )
                 )
+                // M3：写操作结果与工具轨迹在同一事务提交；任一步失败都不会留下"成功回执"。
+                if (role == "tool" && toolCallId != null) {
+                    val receipt = agentHistoryDao.operationReceiptByToolCallGeneration(
+                        runId,
+                        toolCallId,
+                        agentRunGeneration
+                    )
+                    if (receipt != null && receipt.state == AgentOperationStates.RUNNING) {
+                        val parsed = AgentOperationController.parseToolResultContent(message["content"])
+                        val state = if (parsed == null) {
+                            AgentOperationStates.UNKNOWN
+                        } else {
+                            AgentOperationController.operationStateOfResult(parsed)
+                        }
+                        val settledAt = System.currentTimeMillis()
+                        agentHistoryDao.upsertOperationReceipt(
+                            receipt.copy(
+                                state = state,
+                                resultRef = evidenceId ?: receipt.resultRef,
+                                updatedAt = settledAt
+                            )
+                        )
+                        agentEventLog.append(
+                            rootRunId = runId,
+                            sessionId = session.id,
+                            taskId = receipt.taskId,
+                            generation = agentRunGeneration,
+                            type = if (state == AgentOperationStates.UNKNOWN) {
+                                AgentEventTypes.OPERATION_UNKNOWN
+                            } else {
+                                AgentEventTypes.OPERATION_SETTLED
+                            },
+                            operationId = receipt.operationId,
+                            summary = "操作${if (state == AgentOperationStates.SUCCEEDED) "成功" else "结果"}：${receipt.toolName}",
+                            evidenceRefs = listOfNotNull(evidenceId)
+                        )
+                    }
+                }
                 agentEventLog.append(
                     rootRunId = runId,
                     sessionId = session.id,
@@ -3159,6 +3223,8 @@ internal class LocalPipelineCallbacks(
             if (task.runInBackground) SubagentConcurrency.release()
             return mapOf("success" to false, "task_id" to id, "error" to "任务状态已变化，请刷新任务列表。")
         }
+        // 旧执行代次遗留的 RUNNING 回执先转为未知，恢复后的模型不能直接重放同一写操作。
+        subagentOperationController(id, resumed.executionGeneration)?.recoverStale()
         val restoredMessages = buildSubagentResumeMessages(resumed)
         val remainingIterations = maxToolIterations - resumed.toolCalls
         if (resumed.runInBackground) {
@@ -3733,6 +3799,10 @@ internal class LocalPipelineCallbacks(
                 }
                 executeTool(name, callArgs, context)
             }
+        // 子代理的写操作回执绑定自身执行代次；旧代次回调不会覆盖新代次。
+        val operationController = ownerTaskId
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::subagentOperationController)
         // 子代理工具调用同样走 agent.tool.* Hook（payload.subagent = true 便于条件区分）
         val executor = hookExecutor
             ?: return SubagentDelegateScope(
@@ -3742,7 +3812,8 @@ internal class LocalPipelineCallbacks(
                 budgetReservation = { messages ->
                     agentBudgetReservation(messages, estimateToolDefinitionsTokens(toolDefinitions))
                 },
-                contextInputOverheadTokens = estimateToolDefinitionsTokens(toolDefinitions)
+                contextInputOverheadTokens = estimateToolDefinitionsTokens(toolDefinitions),
+                operationController = operationController
             )
         val agentToolBeforeHook: suspend (Map<String, Any>, Int) -> String? = { toolCall, iteration ->
             executor.triggerEvent(
@@ -3783,7 +3854,8 @@ internal class LocalPipelineCallbacks(
             },
             contextInputOverheadTokens = estimateToolDefinitionsTokens(toolDefinitions),
             agentToolBeforeCall = agentToolBeforeHook,
-            agentToolAfterCall = agentToolAfterHook
+            agentToolAfterCall = agentToolAfterHook,
+            operationController = operationController
         )
     }
 

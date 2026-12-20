@@ -1012,7 +1012,8 @@ class AIPipeline {
             budgetReservation = { messages ->
                 callbacks.agentBudgetReservation(messages, estimateToolDefinitionsTokens(tools))
             },
-            evidenceReference = { message -> callbacks.agentToolEvidenceReference(ctx, message) }
+            evidenceReference = { message -> callbacks.agentToolEvidenceReference(ctx, message) },
+            operationController = callbacks.runOperationController
         )
 
         // Agent Hook：工具循环开始（agent.session.start）

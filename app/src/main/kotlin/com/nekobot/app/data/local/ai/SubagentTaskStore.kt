@@ -576,8 +576,9 @@ object SubagentTaskStore {
         val payload = buildSubagentCompletionNotice(task, addressedToParentTask = parentTaskId != null)
         val currentDao = dao
         if (currentDao == null) {
-            if (parentTaskId != null) SubagentTaskNoticeBus.publish(parentTaskId, payload)
-            else AgentNoticeBus.publish(task.sessionId, payload)
+            // 无数据库的测试/降级路径也带稳定事件 id，重复恢复不会产生第二条通知。
+            if (parentTaskId != null) SubagentTaskNoticeBus.publishPersisted(parentTaskId, noticeId, payload)
+            else AgentNoticeBus.publishPersisted(task.sessionId, noticeId, payload)
             return
         }
         val inserted = io {

@@ -77,7 +77,7 @@ import com.nekobot.app.data.local.LocalLogger
         PortableImportCommitEntity::class,
         LocalWorkspaceSetEntity::class
     ],
-    version = 69,
+    version = 70,
     exportSchema = true
 )
 abstract class NekobotDatabase : RoomDatabase() {
@@ -1467,6 +1467,22 @@ abstract class NekobotDatabase : RoomDatabase() {
         }
 
         /**
+         * 70：Agent Harness M3，操作回执补齐工具名、协议调用编号、步骤、规范化意图摘要
+         * 与用户决定字段，并增加按意图/调用编号查询的索引。
+         */
+        val MIGRATION_69_70 = object : Migration(69, 70) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_agent_operation_receipts ADD COLUMN tool_name TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE local_agent_operation_receipts ADD COLUMN tool_call_id TEXT")
+                db.execSQL("ALTER TABLE local_agent_operation_receipts ADD COLUMN step_index INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE local_agent_operation_receipts ADD COLUMN intent_digest TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE local_agent_operation_receipts ADD COLUMN user_decision TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_operation_receipts_root_run_id_intent_digest_state` ON `local_agent_operation_receipts` (`root_run_id`, `intent_digest`, `state`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_agent_operation_receipts_root_run_id_tool_call_id` ON `local_agent_operation_receipts` (`root_run_id`, `tool_call_id`)")
+            }
+        }
+
+        /**
          * Direct upgrades to memory v2 must not run the historical 60→61 pruning.
          * Keep that released migration for its original destination, but preserve all
          * records here and classify history only after the v2 columns have been added.
@@ -1492,7 +1508,7 @@ abstract class NekobotDatabase : RoomDatabase() {
             MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40, MIGRATION_40_41,
             MIGRATION_41_42, MIGRATION_42_43, MIGRATION_43_44, MIGRATION_44_45,
             MIGRATION_45_46, MIGRATION_46_47, MIGRATION_47_48, MIGRATION_48_49,
-            MIGRATION_49_50, MIGRATION_50_51, MIGRATION_51_52, MIGRATION_52_53, MIGRATION_53_54, MIGRATION_54_55, MIGRATION_55_56, MIGRATION_56_57, MIGRATION_57_58, MIGRATION_58_59, MIGRATION_59_60, MIGRATION_60_61, MIGRATION_61_62, MIGRATION_62_63, MIGRATION_63_64, MIGRATION_64_65, MIGRATION_65_66, MIGRATION_66_67, MIGRATION_67_68, MIGRATION_68_69, MIGRATION_60_64
+            MIGRATION_49_50, MIGRATION_50_51, MIGRATION_51_52, MIGRATION_52_53, MIGRATION_53_54, MIGRATION_54_55, MIGRATION_55_56, MIGRATION_56_57, MIGRATION_57_58, MIGRATION_58_59, MIGRATION_59_60, MIGRATION_60_61, MIGRATION_61_62, MIGRATION_62_63, MIGRATION_63_64, MIGRATION_64_65, MIGRATION_65_66, MIGRATION_66_67, MIGRATION_67_68, MIGRATION_68_69, MIGRATION_69_70, MIGRATION_60_64
         )
 
         fun get(context: Context): NekobotDatabase =

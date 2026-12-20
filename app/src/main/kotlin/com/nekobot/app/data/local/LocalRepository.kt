@@ -31,7 +31,9 @@ import com.nekobot.app.data.local.ai.CharacterQueueModel
 import com.nekobot.app.data.local.ai.CharacterQueueSettings
 import com.nekobot.app.data.local.ai.AgentRunStage
 import com.nekobot.app.data.local.ai.AgentHarnessStorageFormat
+import com.nekobot.app.data.local.ai.AgentToolRecoveryState
 import com.nekobot.app.data.local.ai.RoomAgentRunHistoryWriter
+import com.nekobot.app.data.local.ai.repairIncompleteAgentToolTail
 import com.nekobot.app.data.local.ai.toPersistedRecord
 import com.nekobot.app.data.local.ai.AgentRunStatus
 import com.nekobot.app.data.local.ai.FailoverCoordinator
@@ -7395,12 +7397,22 @@ class LocalRepository(
         // 旧版本检查点（整轮 JSON）仍作兼容回退。
         val durableRows = agentToolMessageDao.listByRun(sessionId, run.runId)
             .mapNotNull { row -> decodeAgentToolMessageRow(row.payload)?.let { row.id to it } }
-        val durableValidCount = dropIncompleteAgentTail(durableRows.map { it.second }).size
-        if (durableValidCount < durableRows.size) {
-            // 末尾未完成的工具块不能进入上下文（协议非法），直接从轨迹里删除。
-            agentToolMessageDao.deleteFromIdForRun(sessionId, run.runId, durableRows[durableValidCount].first)
+        val rawDurableHistory = durableRows.map { it.second }
+        val durableHistory = if (db.agentRunHistoryDao().root(run.runId) != null) {
+            // M3：保留已完成项，按操作回执给缺失调用补齐结构化响应，而不是整块丢弃。
+            repairIncompleteAgentToolTail(rawDurableHistory) { callId ->
+                db.agentRunHistoryDao().operationReceiptByToolCall(run.runId, callId)?.let { receipt ->
+                    AgentToolRecoveryState(receipt.state, receipt.userDecision)
+                }
+            }
+        } else {
+            // 旧存储格式仍按原逻辑裁剪，缺失信息标记为未知。
+            val durableValidCount = dropIncompleteAgentTail(rawDurableHistory).size
+            if (durableValidCount < durableRows.size) {
+                agentToolMessageDao.deleteFromIdForRun(sessionId, run.runId, durableRows[durableValidCount].first)
+            }
+            durableRows.take(durableValidCount).map { it.second }
         }
-        val durableHistory = durableRows.take(durableValidCount).map { it.second }
         val legacyHistory = if (durableHistory.isEmpty()) {
             decodeToolCallHistory(run.checkpointHistory)
         } else {
@@ -7474,7 +7486,21 @@ class LocalRepository(
     }
 
     suspend fun discardAgentRun(sessionId: String) = withContext(Dispatchers.IO) {
-        val runId = agentRunDao.getBySession(sessionId)?.runId
+        val run = agentRunDao.getBySession(sessionId)
+        val runId = run?.runId
+        if (run != null && runId != null && db.agentRunHistoryDao().root(runId) != null) {
+            // 用户放弃恢复属于明确决定：未决写操作记录"放弃"，之后不再按未知操作拦截新任务。
+            val controller = com.nekobot.app.data.local.ai.AgentOperationController(
+                scope = com.nekobot.app.data.local.ai.AgentOperationScope(
+                    sessionId = sessionId,
+                    rootRunId = runId,
+                    taskId = runId,
+                    generation = run.recoveryGeneration
+                ),
+                journal = com.nekobot.app.data.local.ai.RoomAgentOperationJournal(db)
+            )
+            controller.unresolved().forEach { controller.recordUserDecision(it.operationId, "discard") }
+        }
         agentRunDao.deleteBySession(sessionId)
         if (runId != null) {
             agentToolMessageDao.deleteByRun(sessionId, runId)
@@ -8517,6 +8543,21 @@ class LocalRepository(
                     budget = runBudget,
                     journal = journalForRun
                 )
+            }
+            // M3：写操作回执。恢复时先把旧代次的 PREPARED 作废、RUNNING 标为未知，
+            // 让分派层拦截相同意图的自动重放。
+            if (hasRootRun && agentRunId != null) {
+                val operationController = com.nekobot.app.data.local.ai.AgentOperationController(
+                    scope = com.nekobot.app.data.local.ai.AgentOperationScope(
+                        sessionId = sessionId,
+                        rootRunId = agentRunId,
+                        taskId = agentRunId,
+                        generation = agentRunGeneration
+                    ),
+                    journal = com.nekobot.app.data.local.ai.RoomAgentOperationJournal(db)
+                )
+                operationController.recoverStale()
+                callbacks.runOperationController = operationController
             }
         }
 

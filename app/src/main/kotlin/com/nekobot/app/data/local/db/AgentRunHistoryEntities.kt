@@ -151,14 +151,19 @@ data class LocalAgentBudgetRecordEntity(
 )
 
 /**
- * 写操作回执（M3 使用）。M2 先落表，未决操作不能按普通缓存淘汰。
+ * 写操作回执（M2 落表，M3 接入执行与恢复）。
+ *
+ * 未决操作不能按普通缓存淘汰；逻辑操作编号由运行时分配，[intentDigest] 只保存
+ * 规范化参数的 SHA-256，不保存原始参数、路径或凭据。
  */
 @Entity(
     tableName = "local_agent_operation_receipts",
     indices = [
         Index("session_id"),
         Index(value = ["root_run_id", "task_id", "state"]),
-        Index(value = ["root_run_id", "generation"])
+        Index(value = ["root_run_id", "generation"]),
+        Index(value = ["root_run_id", "intent_digest", "state"]),
+        Index(value = ["root_run_id", "tool_call_id"])
     ],
     foreignKeys = [
         ForeignKey(
@@ -181,6 +186,11 @@ data class LocalAgentOperationReceiptEntity(
     /** pending / succeeded / failed / unknown / needs_review / cancelled。 */
     val state: String,
     @ColumnInfo(name = "result_ref") val resultRef: String? = null,
+    @ColumnInfo(name = "tool_name", defaultValue = "") val toolName: String = "",
+    @ColumnInfo(name = "tool_call_id") val toolCallId: String? = null,
+    @ColumnInfo(name = "step_index", defaultValue = "0") val stepIndex: Int = 0,
+    @ColumnInfo(name = "intent_digest", defaultValue = "") val intentDigest: String = "",
+    @ColumnInfo(name = "user_decision") val userDecision: String? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long
 )

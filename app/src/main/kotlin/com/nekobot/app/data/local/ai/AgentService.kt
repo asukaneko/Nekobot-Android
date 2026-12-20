@@ -90,7 +90,11 @@ internal fun nextParallelToolBatch(
 private data class ToolCallOutcome(
     val toolCall: Map<String, Any>,
     val result: Map<String, Any>,
-    val exitContent: String?
+    val exitContent: String?,
+    /** 写操作回执编号；只读工具或预检拦截为空。 */
+    val operationId: String? = null,
+    /** 结果未知/被回执拦截：本轮应暂停并补齐剩余调用的结构化响应。 */
+    val operationPaused: Boolean = false
 )
 
 /**
@@ -473,7 +477,9 @@ data class ToolLoopSession(
     /** 预算计时使用的时钟；离线场景注入虚拟时钟，生产默认读取系统时间。 */
     val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     /** 工具结果被上下文裁剪时，按工具调用编号查回已保存的证据引用。 */
-    val evidenceReference: ((Map<String, Any>) -> String?)? = null
+    val evidenceReference: ((Map<String, Any>) -> String?)? = null,
+    /** 写操作回执控制器（M3）；只读工具不会产生回执。 */
+    val operationController: AgentOperationController? = null
 )
 
 /** 准备好的聊天上下文 */
@@ -1055,6 +1061,89 @@ internal fun dropIncompleteAgentTail(history: List<Map<String, Any>>): List<Map<
     return working
 }
 
+/** 恢复协议时按回执判断缺失工具响应的语义。 */
+internal data class AgentToolRecoveryState(
+    val state: String?,
+    val userDecision: String? = null
+)
+
+/**
+ * 为末尾未完成的工具调用补齐结构化响应（M3）。
+ *
+ * 与 [dropIncompleteAgentTail] 的区别：已完成项保留，缺失项按操作回执区分为
+ * 尚未执行、结果未知或用户已拒绝；不伪造成功，也不删除已有结果。
+ */
+internal fun repairIncompleteAgentToolTail(
+    history: List<Map<String, Any>>,
+    recoveryFor: (toolCallId: String) -> AgentToolRecoveryState?
+): List<Map<String, Any>> {
+    if (history.isEmpty()) return history
+    val working = history.map { it.toMap() }.toMutableList()
+    val assistantIndex = working.indexOfLast { message ->
+        message["role"] == "assistant" &&
+            (message["tool_calls"] as? List<*>)?.isNotEmpty() == true
+    }
+    if (assistantIndex < 0) return working
+    val toolCalls = (working[assistantIndex]["tool_calls"] as? List<*>).orEmpty()
+    val callIds = toolCalls.mapNotNull { raw ->
+        val call = raw as? Map<*, *> ?: return@mapNotNull null
+        (call["id"] as? String)?.takeIf(String::isNotBlank)
+    }
+    if (callIds.isEmpty()) return working
+    val present = working.drop(assistantIndex + 1)
+        .filter { it["role"] == "tool" }
+        .mapNotNull { (it["tool_call_id"] as? String)?.takeIf(String::isNotBlank) }
+        .toSet()
+    val missing = callIds.filter { it !in present }
+    if (missing.isEmpty()) return working
+
+    missing.forEach { callId ->
+        val rawCall = toolCalls.firstOrNull { raw ->
+            (raw as? Map<*, *>)?.get("id")?.toString() == callId
+        } as? Map<*, *>
+        val toolName = (rawCall?.get("name") as? String)
+            ?: ((rawCall?.get("function") as? Map<*, *>)?.get("name") as? String)
+            ?: ""
+        val recovery = recoveryFor(callId)
+        val result = when {
+            recovery?.userDecision in setOf("discard", "skip", "reject", "deny") -> mapOf(
+                "success" to false,
+                "recovery" to "rejected",
+                "message" to "该操作已被用户拒绝，未执行。"
+            )
+            recovery?.state == AgentOperationStates.SUCCEEDED -> mapOf(
+                "success" to true,
+                "recovery" to "completed",
+                "message" to "该操作已确认成功，但本轮未保存结果正文；不要重复执行，请按需读取实际状态。"
+            )
+            recovery?.state in setOf(
+                AgentOperationStates.RUNNING,
+                AgentOperationStates.UNKNOWN,
+                AgentOperationStates.WAITING_USER,
+                AgentOperationStates.NEEDS_REVIEW
+            ) -> mapOf(
+                "success" to false,
+                "recovery" to "result_unknown",
+                "message" to "该操作可能已生效，但结果未确认；请先只读核查实际状态，不要直接重放。"
+            )
+            else -> mapOf(
+                "success" to false,
+                "recovery" to "not_started",
+                "message" to "该调用尚未执行，没有产生副作用；请根据当前目标决定是否需要重新调用。"
+            )
+        }
+        working.add(
+            mapOf(
+                "role" to "tool",
+                "tool_call_id" to callId,
+                "name" to toolName,
+                "content" to buildToolMessageContent(result)
+            )
+        )
+    }
+    return working
+}
+
 /**
  * 只提取本轮新产生的工具调用历史。
  *
@@ -1251,7 +1340,9 @@ suspend fun runToolCallLoop(
     /** 时钟注入：单测用固定时钟验证超时判定。 */
     nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     /** 裁剪旧工具结果时返回证据编号；只读引用，不重跑写操作。 */
-    evidenceReference: ((Map<String, Any>) -> String?)? = null
+    evidenceReference: ((Map<String, Any>) -> String?)? = null,
+    /** 写操作回执控制器（M3）：执行前落库、未知拦截与批内补齐。 */
+    operationController: AgentOperationController? = null
 ): ToolLoopResult {
     val ledger = budgetLedger ?: AgentRunBudgetLedger(budget, nowMs = nowMs)
     val toolMessages = initialMessages.map { it.toMutableMap() }.toMutableList()
@@ -1358,6 +1449,94 @@ suspend fun runToolCallLoop(
         if (limit <= 0L) return toolExecutor(toolCall, thinking, iteration, snapshot)
         return withTimeoutOrNull(limit) { toolExecutor(toolCall, thinking, iteration, snapshot) }
             ?: toolTimeoutResult(toolName, limit)
+    }
+
+    /**
+     * 执行单个工具调用，并在写操作前后维护回执。
+     *
+     * - 预检/守卫拦截：不落回执、不记为已执行；
+     * - 写操作：先写 PREPARED，授权与预算通过后转 RUNNING，再调用外部工具；
+     * - 工具抛错或超时：回执转 UNKNOWN，本轮暂停，避免下轮模型自动重放。
+     */
+    suspend fun executeToolCallOutcome(
+        toolCall: Map<String, Any>,
+        loopGuardMessage: String?,
+        validationMessage: String?,
+        iteration: Int,
+        thinking: String,
+        snapshot: List<Map<String, Any>>
+    ): ToolCallOutcome {
+        if (loopGuardMessage != null || validationMessage != null) {
+            return ToolCallOutcome(
+                toolCall,
+                mapOf(
+                    "success" to false,
+                    "error" to (loopGuardMessage ?: validationMessage.orEmpty())
+                ),
+                exitContent = null
+            )
+        }
+        var operationId: String? = null
+        when (val admission = operationController?.prepare(toolCall, iteration)) {
+            null, AgentOperationPreparation.ReadOnly -> Unit
+            is AgentOperationPreparation.Execute -> {
+                operationId = admission.record.operationId
+                if (operationController?.markRunning(operationId) != true) {
+                    operationController?.markNotExecuted(operationId)
+                    return ToolCallOutcome(
+                        toolCall,
+                        mapOf(
+                            "success" to false,
+                            "recovery" to "not_started",
+                            "message" to "操作未能进入执行状态，尚未分派。"
+                        ),
+                        exitContent = null,
+                        operationId = operationId,
+                        operationPaused = true
+                    )
+                }
+            }
+            is AgentOperationPreparation.Blocked -> {
+                return ToolCallOutcome(
+                    toolCall,
+                    mapOf(
+                        "success" to false,
+                        "recovery" to "result_unknown",
+                        "message" to admission.message
+                    ),
+                    exitContent = null,
+                    operationPaused = true
+                )
+            }
+        }
+
+        var exitContent: String? = null
+        val value = try {
+            executeToolWithDispatchTimeout(toolCall, thinking, iteration, snapshot)
+        } catch (e: ToolLoopExit) {
+            exitContent = e.finalContent
+            emptyMap()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (operationId != null) {
+                operationController?.markUnknown(operationId, "运行被停止，已分派操作的结果未确认")
+            }
+            throw e
+        } catch (e: Exception) {
+            if (operationId == null) throw e
+            operationController?.markUnknown(operationId, "工具执行异常：${e.message.orEmpty().take(160)}")
+            return ToolCallOutcome(
+                toolCall,
+                mapOf(
+                    "success" to false,
+                    "recovery" to "result_unknown",
+                    "message" to "操作可能已生效，但结果尚未确认；任务已暂停，需先核查实际状态。"
+                ),
+                exitContent = null,
+                operationId = operationId,
+                operationPaused = true
+            )
+        }
+        return ToolCallOutcome(toolCall, value, exitContent, operationId)
     }
 
     return ledger.withWorkLease {
@@ -1594,54 +1773,35 @@ suspend fun runToolCallLoop(
                     coroutineScope {
                         prepared.map { (toolCall, loopGuardMessage, validationMessage) ->
                             async(Dispatchers.IO) {
-                                if (loopGuardMessage != null || validationMessage != null) {
-                                    return@async ToolCallOutcome(
-                                        toolCall,
-                                        mapOf(
-                                            "success" to false,
-                                            "error" to (loopGuardMessage ?: validationMessage.orEmpty())
-                                        ),
-                                        null
-                                    )
-                                }
-                                var exitContent: String? = null
-                                val value = try {
-                                    executeToolWithDispatchTimeout(toolCall, thinkingContent, iteration, snapshot)
-                                } catch (e: ToolLoopExit) {
-                                    exitContent = e.finalContent
-                                    emptyMap()
-                                }
-                                ToolCallOutcome(toolCall, value, exitContent)
+                                executeToolCallOutcome(
+                                    toolCall,
+                                    loopGuardMessage,
+                                    validationMessage,
+                                    iteration,
+                                    thinkingContent,
+                                    snapshot
+                                )
                             }
                         }.map { it.await() }
                     }
                 } else {
                     prepared.map { (toolCall, loopGuardMessage, validationMessage) ->
-                        if (loopGuardMessage != null || validationMessage != null) {
-                            ToolCallOutcome(
-                                toolCall,
-                                mapOf(
-                                    "success" to false,
-                                    "error" to (loopGuardMessage ?: validationMessage.orEmpty())
-                                ),
-                                null
-                            )
-                        } else {
-                            var exitContent: String? = null
-                            val value = try {
-                                executeToolWithDispatchTimeout(toolCall, thinkingContent, iteration, snapshot)
-                            } catch (e: ToolLoopExit) {
-                                exitContent = e.finalContent
-                                emptyMap()
-                            }
-                            ToolCallOutcome(toolCall, value, exitContent)
-                        }
+                        executeToolCallOutcome(
+                            toolCall,
+                            loopGuardMessage,
+                            validationMessage,
+                            iteration,
+                            thinkingContent,
+                            snapshot
+                        )
                     }
                 }
 
                 // 3) 结果处理串行执行：保证 tool 消息顺序与模型给出的 tool_calls 顺序一致。
-                for (outcome in outcomes) {
+                for ((outcomeIndex, outcome) in outcomes.withIndex()) {
                     if (outcome.exitContent != null) {
+                        // 等待确认时操作尚未真正分派，不记为已执行，也不能变成未知写操作。
+                        outcome.operationId?.let { operationController?.markNotExecuted(it) }
                         return result(
                             AgentLoopExitReason.WAITING_USER,
                             finalContentArg = outcome.exitContent,
@@ -1649,6 +1809,9 @@ suspend fun runToolCallLoop(
                         )
                     }
                     if (shouldStop()) {
+                        outcome.operationId?.let {
+                            operationController?.markUnknown(it, "运行停止前已分派，结果未提交")
+                        }
                         return result(AgentLoopExitReason.CANCELLED, iterations = iteration + 1)
                     }
                     val toolCall = outcome.toolCall
@@ -1681,7 +1844,55 @@ suspend fun runToolCallLoop(
                         )
                     }
 
-                    appendMessage(toolHistoryMessage.toMutableMap())
+                    try {
+                        appendMessage(toolHistoryMessage.toMutableMap())
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (outcome.operationId == null) throw e
+                        // 外部已生效但结果/回执没有提交：转为未知并停止本轮，剩余调用不得继续派发。
+                        operationController?.markUnknown(outcome.operationId, "工具结果回执写入失败")
+                        return result(
+                            AgentLoopExitReason.WAITING_USER,
+                            finalContentArg = "有操作的结果回执未能保存，已暂停执行。请先核查实际状态后再继续。",
+                            iterations = iteration + 1
+                        )
+                    }
+                    if (outcome.operationId != null && !outcome.operationPaused) {
+                        // 生产环境已在 persistAgentToolMessage 的同一事务中结算；这里是幂等补结算。
+                        operationController?.settleMessage(outcome.operationId, toolHistoryMessage)
+                    }
+                    if (outcome.operationPaused) {
+                        // 给同批尚未执行的调用补齐结构化协议响应，区分"尚未执行"与"结果未知"。
+                        for (restIndex in (callIndex + outcomeIndex + 1) until toolCalls.size) {
+                            val rest = toolCalls[restIndex]
+                            val restMessage = mapOf(
+                                "role" to "tool",
+                                "tool_call_id" to (rest["id"] as? String ?: ""),
+                                "name" to (rest["name"] as? String ?: ""),
+                                "content" to buildToolMessageContent(
+                                    mapOf(
+                                        "success" to false,
+                                        "recovery" to "not_started",
+                                        "message" to "前一个操作结果未知或未确认；此调用尚未执行。"
+                                    )
+                                )
+                            )
+                            try {
+                                appendMessage(restMessage.toMutableMap())
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // 存储仍不可用时不强求补齐；恢复时会按回执重新生成结构化响应。
+                                break
+                            }
+                        }
+                        return result(
+                            AgentLoopExitReason.WAITING_USER,
+                            finalContentArg = "有操作的结果未知或尚未执行，任务已暂停。请先核查实际状态，再决定是否继续。",
+                            iterations = iteration + 1
+                        )
+                    }
                 }
 
                 callIndex += batch.size
@@ -1769,7 +1980,8 @@ suspend fun runToolLoopSession(session: ToolLoopSession): ToolExecutionResult {
         budgetLedger = session.budgetLedger,
         budgetReservation = session.budgetReservation,
         nowMs = session.nowMs,
-        evidenceReference = session.evidenceReference
+        evidenceReference = session.evidenceReference,
+        operationController = session.operationController
     )
     return ToolExecutionResult(loopResult = loopResult, preparedMessages = preparedMessages)
 }

@@ -191,6 +191,12 @@ open class PipelineCallbacks {
      */
     internal var runBudgetLedger: AgentRunBudgetLedger? = null
 
+    /**
+     * 写操作回执控制器。本地 Agent 频道在启动一轮时安装；为空时工具循环
+     * 不记操作回执（兼容旧恢复路径与其它频道）。
+     */
+    internal var runOperationController: AgentOperationController? = null
+
     open suspend fun prepareCharacterPromptSettings(ctx: PipelineContext) = Unit
 
     open fun getCompanionSpeakingPrompt(ctx: PipelineContext): String? = null

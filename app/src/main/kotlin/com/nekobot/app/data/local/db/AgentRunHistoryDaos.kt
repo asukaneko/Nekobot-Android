@@ -115,6 +115,15 @@ interface AgentRunHistoryDao {
     @Query("SELECT * FROM local_agent_operation_receipts WHERE root_run_id = :rootRunId ORDER BY created_at ASC")
     fun operationReceipts(rootRunId: String): List<LocalAgentOperationReceiptEntity>
 
-    @Query("SELECT * FROM local_agent_operation_receipts WHERE root_run_id = :rootRunId AND state IN ('pending', 'unknown', 'needs_review') ORDER BY created_at ASC")
+    @Query("SELECT * FROM local_agent_operation_receipts WHERE root_run_id = :rootRunId AND state IN ('prepared', 'running', 'pending', 'unknown', 'waiting_user', 'needs_review') ORDER BY created_at ASC")
     fun unresolvedOperationReceipts(rootRunId: String): List<LocalAgentOperationReceiptEntity>
+
+    @Query("SELECT * FROM local_agent_operation_receipts WHERE root_run_id = :rootRunId AND tool_call_id = :toolCallId ORDER BY created_at DESC LIMIT 1")
+    fun operationReceiptByToolCall(rootRunId: String, toolCallId: String): LocalAgentOperationReceiptEntity?
+
+    @Query("SELECT * FROM local_agent_operation_receipts WHERE root_run_id = :rootRunId AND tool_call_id = :toolCallId AND generation = :generation ORDER BY created_at DESC LIMIT 1")
+    fun operationReceiptByToolCallGeneration(rootRunId: String, toolCallId: String, generation: Int): LocalAgentOperationReceiptEntity?
+
+    @Query("SELECT * FROM local_agent_operation_receipts WHERE root_run_id = :rootRunId AND intent_digest = :intentDigest AND state IN ('prepared', 'running', 'pending', 'unknown', 'waiting_user', 'needs_review') ORDER BY created_at ASC")
+    fun unresolvedOperationReceiptsByIntent(rootRunId: String, intentDigest: String): List<LocalAgentOperationReceiptEntity>
 }

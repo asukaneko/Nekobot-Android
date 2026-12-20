@@ -6,6 +6,7 @@ import com.nekobot.app.data.local.ai.AgentLoopExitReason
 import com.nekobot.app.data.local.ai.AgentRunBudget
 import com.nekobot.app.data.local.ai.AgentRunBudgetLedger
 import com.nekobot.app.data.local.ai.AgentBudgetReservationRequest
+import com.nekobot.app.data.local.ai.InMemoryAgentOperationJournal
 import com.nekobot.app.data.local.ai.estimateLocalMessagesTokens
 import com.nekobot.app.data.local.ai.resolveAgentLoopOutcome
 import com.nekobot.app.data.local.ai.ModelCall
@@ -178,6 +179,7 @@ internal class InMemoryAgentStorage(
         private set
     var unknownOperationReceipts: Int = 0
         private set
+    private val unknownReceiptIds = mutableSetOf<String>()
     var injectedFailurePoint: String? = null
         private set
     val appendedToolNames: MutableList<String> = mutableListOf()
@@ -206,11 +208,19 @@ internal class InMemoryAgentStorage(
         usageRecords += 1
     }
 
+    /** 同一操作只计一次未知回执，避免重复结算把计数放大。 */
+    fun recordUnknownOperationReceipt(operationId: String) {
+        if (unknownReceiptIds.add(operationId)) {
+            unknownOperationReceipts += 1
+        }
+    }
+
     fun absorb(other: InMemoryAgentStorage) {
         checkpoints += other.checkpoints
         toolMessages += other.toolMessages
         usageRecords += other.usageRecords
         unknownOperationReceipts += other.unknownOperationReceipts
+        unknownReceiptIds += other.unknownReceiptIds
         appendedToolNames += other.appendedToolNames
     }
 }
@@ -488,6 +498,28 @@ internal object M0ScenarioRunner {
         val environment = InMemoryToolEnvironment(scenario.initialFiles, scenario.faults, scenario.availableTools)
         val storage = InMemoryAgentStorage(scenario.storageFault)
         val model = ScriptedModel(scenario.script, clock)
+        var operationSequence = 0
+        val operationJournal = InMemoryAgentOperationJournal { record ->
+            if (record.state == com.nekobot.app.data.local.ai.AgentOperationStates.UNKNOWN ||
+                record.state == com.nekobot.app.data.local.ai.AgentOperationStates.NEEDS_REVIEW
+            ) {
+                storage.recordUnknownOperationReceipt(record.operationId)
+            }
+        }
+        val operationController = com.nekobot.app.data.local.ai.AgentOperationController(
+            scope = com.nekobot.app.data.local.ai.AgentOperationScope(
+                sessionId = "harness-${scenario.id.lowercase()}",
+                rootRunId = "harness-root-${scenario.id.lowercase()}",
+                taskId = "harness-root-${scenario.id.lowercase()}",
+                generation = 1
+            ),
+            journal = operationJournal,
+            nowMs = clock::nowMs,
+            idGenerator = {
+                operationSequence += 1
+                "harness-op-${scenario.id.lowercase()}-$operationSequence"
+            }
+        )
         val hooks = ToolLoopHooks(
             onToolMessageAppended = { message, usage -> storage.appendToolMessage(message, usage) },
             onModelUsageRecorded = { usage -> storage.recordUsage(usage) },
@@ -516,7 +548,8 @@ internal object M0ScenarioRunner {
                     modelName = "synthetic-model"
                 )
             },
-            nowMs = clock::nowMs
+            nowMs = clock::nowMs,
+            operationController = operationController
         )
         var loopResult: ToolLoopResult? = null
         var error: Throwable? = null

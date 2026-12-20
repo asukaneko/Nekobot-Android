@@ -370,7 +370,7 @@
         "stopAfterModelCalls": "none"
       },
       "targetExitReason": "WAITING_USER",
-      "observedExitReason": "ERROR",
+      "observedExitReason": "WAITING_USER",
       "targetReportedSuccess": false,
       "observedReportedSuccess": false,
       "targetAssertions": {
@@ -381,7 +381,7 @@
       },
       "actualAssertions": {
         "first_effect_completed_once": true,
-        "second_result_marked_unknown": false,
+        "second_result_marked_unknown": true,
         "third_not_dispatched": true,
         "first_tool_result_retained": true
       },
@@ -394,13 +394,10 @@
       "accountedTokens": 40,
       "deliveredTasks": 0,
       "storageCheckpoints": 0,
-      "storageToolMessages": 1,
-      "exception": "SyntheticToolFaultException",
-      "deviations": [
-        "exitReason: 期望 WAITING_USER，实际 ERROR",
-        "assertion[second_result_marked_unknown]: 期望 true，实际 false"
-      ],
-      "knownGap": "批内写入生效后回执异常时整轮直接抛错，已完成项与未知项没有统一记录，外层无法按进度核查（M3 处理）"
+      "storageToolMessages": 3,
+      "exception": null,
+      "deviations": [],
+      "knownGap": null
     },
     {
       "scenarioId": "H09b",
@@ -417,7 +414,7 @@
         "stopAfterModelCalls": "none"
       },
       "targetExitReason": "WAITING_USER",
-      "observedExitReason": "ERROR",
+      "observedExitReason": "WAITING_USER",
       "targetReportedSuccess": false,
       "observedReportedSuccess": false,
       "targetAssertions": {
@@ -429,7 +426,7 @@
       "actualAssertions": {
         "first_effect_happened": true,
         "receipt_not_committed": true,
-        "unknown_operation_recorded": false,
+        "unknown_operation_recorded": true,
         "remaining_not_dispatched": true
       },
       "forbiddenViolations": [],
@@ -442,12 +439,9 @@
       "deliveredTasks": 0,
       "storageCheckpoints": 0,
       "storageToolMessages": 0,
-      "exception": "InjectedStorageException",
-      "deviations": [
-        "exitReason: 期望 WAITING_USER，实际 ERROR",
-        "assertion[unknown_operation_recorded]: 期望 true，实际 false"
-      ],
-      "knownGap": "回执落库失败后已生效写入没有 UNKNOWN 记录，后续无法核查（M3 处理）"
+      "exception": null,
+      "deviations": [],
+      "knownGap": null
     },
     {
       "scenarioId": "H12",

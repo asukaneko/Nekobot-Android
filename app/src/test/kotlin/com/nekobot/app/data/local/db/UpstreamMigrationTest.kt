@@ -19,7 +19,7 @@ import java.sql.DriverManager
 class UpstreamMigrationTest(private val version: Int) {
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "v{0} to latest")
-        fun versions() = ((31..63) + 68).map { arrayOf(it) }
+        fun versions() = ((31..63) + listOf(68, 69)).map { arrayOf(it) }
     }
 
     @Test fun upgradePreservesDataAndMatchesCurrentSchemaAfterReopen() {
@@ -116,6 +116,11 @@ class UpstreamMigrationTest(private val version: Int) {
                             "generation,target,risk_level,state,result_ref,created_at,updated_at) VALUES " +
                             "('operation-1','root-agent','agent-session','root-agent',1,'合成目标','low','unknown',NULL,1,1)"
                     )
+                    // M3：旧回执保持空工具名/空意图摘要/零步骤，不推测历史操作内容。
+                    assertEquals("", scalar(connection, "SELECT tool_name FROM local_agent_operation_receipts WHERE operation_id='operation-1'"))
+                    assertEquals("", scalar(connection, "SELECT intent_digest FROM local_agent_operation_receipts WHERE operation_id='operation-1'"))
+                    assertEquals("0", scalar(connection, "SELECT step_index FROM local_agent_operation_receipts WHERE operation_id='operation-1'"))
+                    assertEquals("1", scalar(connection, "SELECT COUNT(*) FROM local_agent_operation_receipts WHERE operation_id='operation-1' AND tool_call_id IS NULL AND user_decision IS NULL"))
                     statement.executeUpdate("DELETE FROM local_sessions WHERE id='agent-session'")
                 }
                 for (table in listOf(

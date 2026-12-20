@@ -85,13 +85,19 @@ class AgentHarnessM0Test {
 
         // 部分执行：首项成功、次项生效后回执丢失、末项未派发。
         val h09 = M0ScenarioRunner.run(byId.getValue("H09"))
-        assertEquals("ERROR", h09.observedExitReason)
+        assertEquals("WAITING_USER", h09.observedExitReason)
         assertEquals(true, h09.actualAssertions["first_effect_completed_once"])
-        assertEquals(false, h09.actualAssertions["second_result_marked_unknown"])
+        assertEquals(true, h09.actualAssertions["second_result_marked_unknown"])
         assertEquals(true, h09.actualAssertions["third_not_dispatched"])
         assertEquals(true, h09.actualAssertions["first_tool_result_retained"])
-        assertTrue(h09.deviations.any { it.startsWith("exitReason") })
-        assertTrue(h09.deviations.any { it.contains("second_result_marked_unknown") })
+        assertTrue("M3 已修复的批内部分执行应转为强制回归", h09.deviations.isEmpty())
+
+        // 回执落库失败：外部已生效但回执未提交，必须暂停并把该操作标为未知。
+        val h09b = M0ScenarioRunner.run(byId.getValue("H09b"))
+        assertEquals("WAITING_USER", h09b.observedExitReason)
+        assertEquals(true, h09b.actualAssertions["unknown_operation_recorded"])
+        assertEquals(true, h09b.actualAssertions["remaining_not_dispatched"])
+        assertTrue("M3 已修复的回执丢失窗口应转为强制回归", h09b.deviations.isEmpty())
 
         // 误报成功 + 缺少验收证据：工具报告成功但文件不可解析，系统仍宣告完成。
         val h12 = M0ScenarioRunner.run(byId.getValue("H12"))
