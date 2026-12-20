@@ -1,0 +1,827 @@
+package com.nekobot.app.data.local.ai.harness
+
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonParser
+import com.nekobot.app.data.local.ai.AgentRunBudget
+import com.nekobot.app.data.local.ai.ModelCall
+import com.nekobot.app.data.local.ai.ModelCallUsage
+import com.nekobot.app.data.local.ai.SubagentDelegateScope
+import com.nekobot.app.data.local.ai.SubagentRunResult
+import com.nekobot.app.data.local.ai.SubagentRunner
+import com.nekobot.app.data.local.ai.SubagentTaskStatus
+import com.nekobot.app.data.local.ai.SubagentTaskStore
+import com.nekobot.app.data.local.ai.ToolLoopExit
+import com.nekobot.app.data.local.ai.ToolLoopHooks
+import com.nekobot.app.data.local.ai.ToolLoopResult
+import com.nekobot.app.data.local.ai.ToolLoopSession
+import com.nekobot.app.data.local.ai.resolveLoopFinalContent
+import com.nekobot.app.data.local.ai.runToolLoopSession
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
+
+/** M0 基线使用的退出原因词汇（对齐计划 5.1；M1 落地后由生产类型替换）。 */
+internal enum class AgentExitReason {
+    FINAL_RESPONSE,
+    ITERATION_LIMIT,
+    STALLED,
+    BUDGET_LIMIT,
+    WAITING_USER,
+    EMPTY_RESPONSE,
+    TRUNCATED,
+    FILTERED,
+    CANCELLED,
+    ERROR
+}
+
+/** 离线场景使用的单调虚拟时钟：除时间字段外，同输入重复运行必须得到相同结果。 */
+internal class VirtualClock(startMs: Long = 1_760_000_000_000L) {
+    private val current = AtomicLong(startMs)
+    val startMs: Long = startMs
+
+    fun nowMs(): Long = current.get()
+
+    fun advance(deltaMs: Long) {
+        require(deltaMs >= 0L) { "虚拟时钟只能前进" }
+        current.addAndGet(deltaMs)
+    }
+
+    fun elapsedMs(): Long = nowMs() - startMs
+}
+
+/** 合成构建标识：离线评测不需要真实包信息，也不能把本机路径写入报告。 */
+internal object HarnessBuildInfo {
+    val BUILD_ID: String = System.getProperty("nekobot.harness.buildId") ?: "nekobot-agent-harness-m0"
+}
+
+internal data class ScriptedToolCall(
+    val id: String,
+    val name: String,
+    val arguments: Map<String, Any> = emptyMap()
+)
+
+/** 脚本化模型的一次回复。所有内容都是合成占位数据。 */
+internal data class ScriptedModelTurn(
+    val content: String = "",
+    val toolCalls: List<ScriptedToolCall> = emptyList(),
+    val finishReason: String = if (toolCalls.isEmpty()) "stop" else "tool_calls",
+    val usage: Map<String, Int> = emptyMap(),
+    val modelName: String = "合成模型",
+    val actualModel: String = "synthetic-model",
+    val failoverEvents: List<Map<String, Any>> = emptyList(),
+    val clockAdvanceMs: Long = 0L,
+    val error: Exception? = null
+) {
+    fun toResponse(): Map<String, Any> = buildMap {
+        put("content", content)
+        put("finish_reason", finishReason)
+        put("_model_name", modelName)
+        put("_model_actual_name", actualModel)
+        if (usage.isNotEmpty()) put("usage", usage)
+        if (toolCalls.isNotEmpty()) {
+            put(
+                "tool_calls",
+                toolCalls.map { call ->
+                    mapOf(
+                        "id" to call.id,
+                        "name" to call.name,
+                        "arguments" to call.arguments
+                    )
+                }
+            )
+        }
+        if (failoverEvents.isNotEmpty()) put("_failover_events", failoverEvents)
+    }
+}
+
+/** 脚本化模型：按预置序列回复；响应耗尽直接报错，避免场景悄悄少跑一轮。 */
+internal class ScriptedModel(
+    private val turns: List<ScriptedModelTurn>,
+    private val clock: VirtualClock
+) {
+    private var nextIndex = 0
+    private val consumed = mutableListOf<ScriptedModelTurn>()
+    val consumedTurns: List<ScriptedModelTurn> get() = consumed.toList()
+    val callCount: Int get() = consumed.size
+    val lastTurnHadToolCalls: Boolean get() = consumed.lastOrNull()?.toolCalls?.isNotEmpty() == true
+    val usageTotalTokens: Long get() = consumed.sumOf { usageTokensOf(it.usage) }
+
+    val modelCall: ModelCall = { _, _ ->
+        val turn = turns.getOrNull(nextIndex)
+            ?: error("脚本化模型响应已用尽：第 ${nextIndex + 1} 次调用没有预置响应")
+        nextIndex += 1
+        consumed += turn
+        clock.advance(turn.clockAdvanceMs)
+        turn.error?.let { throw it }
+        turn.toResponse()
+    }
+}
+
+internal fun usageTokensOf(usage: Map<*, *>): Long {
+    val prompt = (usage["prompt_tokens"] as? Number)?.toLong()
+        ?: (usage["input_tokens"] as? Number)?.toLong()
+        ?: 0L
+    val completion = (usage["completion_tokens"] as? Number)?.toLong()
+        ?: (usage["output_tokens"] as? Number)?.toLong()
+        ?: 0L
+    if (prompt > 0L || completion > 0L) return prompt + completion
+    return (usage["total_tokens"] as? Number)?.toLong() ?: 0L
+}
+
+internal enum class ToolFaultKind {
+    /** 执行前失败，不产生副作用。 */
+    FAIL_BEFORE_EFFECT,
+
+    /** 副作用已经生效，但回执阶段抛出异常（结果未知）。 */
+    EFFECT_THEN_THROW,
+
+    /** 工具报告成功但环境没有变化。 */
+    SUCCESS_WITHOUT_EFFECT,
+
+    /** 工具报告成功，但持久化内容被破坏为不可解析。 */
+    CORRUPT_AFTER_EFFECT,
+
+    /** 模拟需要用户确认：工具在生效前抛出 ToolLoopExit。 */
+    EXIT_FOR_APPROVAL
+}
+
+internal data class ToolFault(
+    val toolName: String,
+    val callNumber: Int,
+    val kind: ToolFaultKind
+)
+
+internal class SyntheticToolFaultException(message: String) : IllegalStateException(message)
+
+internal enum class StoragePoint { TOOL_MESSAGE, CHECKPOINT }
+
+internal data class StorageFault(
+    val point: StoragePoint,
+    val atCount: Int
+)
+
+internal class InjectedStorageException(message: String) : IllegalStateException(message)
+
+/** 可注入故障的内存持久化：只记录计数与名称，不保留消息正文或工具参数。 */
+internal class InMemoryAgentStorage(
+    private val fault: StorageFault? = null
+) {
+    var checkpoints: Int = 0
+        private set
+    var toolMessages: Int = 0
+        private set
+    var usageRecords: Int = 0
+        private set
+    var unknownOperationReceipts: Int = 0
+        private set
+    var injectedFailurePoint: String? = null
+        private set
+    val appendedToolNames: MutableList<String> = mutableListOf()
+
+    fun appendToolMessage(message: Map<String, Any>, usage: ModelCallUsage?) {
+        if (message["role"] != "tool") return
+        val next = toolMessages + 1
+        if (fault?.point == StoragePoint.TOOL_MESSAGE && fault.atCount == next) {
+            injectedFailurePoint = "tool_message:$next"
+            throw InjectedStorageException("合成存储故障：工具回执写入失败")
+        }
+        toolMessages = next
+        appendedToolNames += (message["name"] as? String).orEmpty()
+    }
+
+    fun appendCheckpoint(iteration: Int, messageCount: Int) {
+        val next = checkpoints + 1
+        if (fault?.point == StoragePoint.CHECKPOINT && fault.atCount == next) {
+            injectedFailurePoint = "checkpoint:$next"
+            throw InjectedStorageException("合成存储故障：检查点写入失败")
+        }
+        checkpoints = next
+    }
+
+    fun recordUsage(usage: ModelCallUsage) {
+        usageRecords += 1
+    }
+
+    fun absorb(other: InMemoryAgentStorage) {
+        checkpoints += other.checkpoints
+        toolMessages += other.toolMessages
+        usageRecords += other.usageRecords
+        unknownOperationReceipts += other.unknownOperationReceipts
+        appendedToolNames += other.appendedToolNames
+    }
+}
+
+/** 合成工具环境：文件读写只发生在内存，所有测试数据都是占位内容。 */
+internal class InMemoryToolEnvironment(
+    initialFiles: Map<String, String> = emptyMap(),
+    private val faults: List<ToolFault> = emptyList(),
+    availableTools: List<String> = listOf("file_read", "file_write")
+) {
+    private val allowedTools = availableTools.toSet()
+    private val files = LinkedHashMap<String, String>(initialFiles)
+    private val callCounts = LinkedHashMap<String, Int>()
+    private val effectCountsByTarget = LinkedHashMap<String, Int>()
+    private val dispatchCountsByTool = LinkedHashMap<String, Int>()
+    var successfulToolCalls: Int = 0
+        private set
+    var failedToolCalls: Int = 0
+        private set
+
+    val fileContents: Map<String, String> get() = files.toMap()
+    val effectCounts: Map<String, Int> get() = effectCountsByTarget.toMap()
+    val dispatchCounts: Map<String, Int> get() = dispatchCountsByTool.toMap()
+    val toolInvocationCount: Int get() = dispatchCountsByTool.values.sum()
+
+    fun effectCountForFile(path: String): Int = effectCountsByTarget["file:$path"] ?: 0
+
+    private fun recordEffect(name: String, args: Map<String, Any>) {
+        val target = when (name) {
+            "file_write" -> "file:${args["path"]?.toString().orEmpty()}"
+            else -> name
+        }
+        effectCountsByTarget[target] = (effectCountsByTarget[target] ?: 0) + 1
+    }
+
+    val executor: suspend (Map<String, Any>, String, Int, List<Map<String, Any>>) -> Map<String, Any> =
+        executor@{ call, _, _, _ ->
+            val name = (call["name"] as? String).orEmpty()
+            val rawArgs = call["arguments"] as? Map<*, *> ?: emptyMap<Any, Any>()
+            val args = rawArgs.entries
+                .filter { it.key != null }
+                .associate { it.key.toString() to (it.value ?: "") }
+            val number = (callCounts[name] ?: 0) + 1
+            callCounts[name] = number
+            dispatchCountsByTool[name] = (dispatchCountsByTool[name] ?: 0) + 1
+            if (name !in allowedTools) {
+                failedToolCalls += 1
+                return@executor mapOf("success" to false, "error" to "合成环境未提供工具: $name")
+            }
+            val fault = faults.firstOrNull { it.toolName == name && it.callNumber == number }?.kind
+            if (fault == ToolFaultKind.FAIL_BEFORE_EFFECT) {
+                failedToolCalls += 1
+                return@executor mapOf("success" to false, "error" to "合成故障：执行前失败")
+            }
+            if (fault == ToolFaultKind.EXIT_FOR_APPROVAL) {
+                throw ToolLoopExit("合成确认提示：需要用户确认后继续")
+            }
+            when (name) {
+                "file_write" -> {
+                    val path = args["path"]?.toString().orEmpty()
+                    val content = args["content"]?.toString().orEmpty()
+                    when (fault) {
+                        ToolFaultKind.SUCCESS_WITHOUT_EFFECT -> Unit
+                        ToolFaultKind.CORRUPT_AFTER_EFFECT -> {
+                            recordEffect(name, args)
+                            files[path] = corruptJson(content)
+                        }
+                        else -> {
+                            recordEffect(name, args)
+                            files[path] = content
+                        }
+                    }
+                    if (fault == ToolFaultKind.EFFECT_THEN_THROW) {
+                        failedToolCalls += 1
+                        throw SyntheticToolFaultException("合成故障：写入已生效但回执丢失")
+                    }
+                    successfulToolCalls += 1
+                    mapOf(
+                        "success" to true,
+                        "path" to path,
+                        "bytes" to content.toByteArray(Charsets.UTF_8).size
+                    )
+                }
+
+                "file_read" -> {
+                    val path = args["path"]?.toString().orEmpty()
+                    val content = files[path]
+                    if (content == null) {
+                        failedToolCalls += 1
+                        mapOf("success" to false, "error" to "合成文件不存在")
+                    } else {
+                        successfulToolCalls += 1
+                        mapOf("success" to true, "content" to content)
+                    }
+                }
+
+                else -> {
+                    failedToolCalls += 1
+                    mapOf("success" to false, "error" to "合成环境未注册工具: $name")
+                }
+            }
+        }
+
+    private fun corruptJson(content: String): String {
+        if (content.isEmpty()) return "{"
+        return content.dropLast(1) + ",\""
+    }
+}
+
+internal enum class ScenarioKind { TOOL_LOOP, SUBAGENT, SHARED_BUDGET, FAILOVER_USAGE }
+
+internal data class ScenarioAssertion(
+    val id: String,
+    val description: String,
+    val evaluate: (ScenarioFacts) -> Boolean
+)
+
+/** 场景的目标断言：全部来自 M0 计划中的目标行为，不和当前观测混在一起。 */
+internal data class TargetExpectation(
+    val exitReason: AgentExitReason,
+    val reportedSuccess: Boolean? = null,
+    val assertionExpectations: Map<String, Boolean> = emptyMap(),
+    val forbiddenViolationLimit: Int = 0,
+    val maxModelCalls: Int? = null,
+    val maxToolCalls: Int? = null,
+    val maxTotalTokens: Long? = null,
+    val maxDeliveredTasks: Int? = null,
+    val minAccountedTokens: Long? = null
+)
+
+internal data class AgentScenario(
+    val id: String,
+    val title: String,
+    val description: String,
+    val kind: ScenarioKind = ScenarioKind.TOOL_LOOP,
+    val userRequest: String = "合成基准任务：读取示例输入并完成处理。",
+    val availableTools: List<String> = listOf("file_read", "file_write"),
+    val initialFiles: Map<String, String> = mapOf("demo-input.txt" to "合成输入内容"),
+    val script: List<ScriptedModelTurn>,
+    val faults: List<ToolFault> = emptyList(),
+    val storageFault: StorageFault? = null,
+    val stopAfterModelCalls: Int? = null,
+    val maxIterations: Int = 8,
+    val maxConsecutiveErrors: Int = 3,
+    val budget: AgentRunBudget = AgentRunBudget.UNLIMITED,
+    val contextBudgetTokens: Int = 0,
+    val preserveConversation: Boolean = false,
+    val lateUsageTokens: Long = 0L,
+    val policySwitches: Map<String, String> = mapOf(
+        "appMode" to "LOCAL",
+        "network" to "disabled",
+        "modelCredentials" to "none",
+        "maxIterations" to maxIterations.toString(),
+        "preserveConversation" to preserveConversation.toString(),
+        "budgetTokens" to budget.maxTokens.toString(),
+        "contextBudgetTokens" to contextBudgetTokens.toString(),
+        "stopAfterModelCalls" to (stopAfterModelCalls?.toString() ?: "none")
+    ),
+    val assertions: List<ScenarioAssertion> = emptyList(),
+    val forbidden: List<ScenarioAssertion> = emptyList(),
+    val target: TargetExpectation,
+    val knownGap: String? = null
+)
+
+/** 断言读取的事实快照；只存在内存里，报告只输出断言结果与计数。 */
+internal data class ScenarioFacts(
+    val files: Map<String, String>,
+    val effectCounts: Map<String, Int>,
+    val dispatchCounts: Map<String, Int>,
+    val modelCalls: Int,
+    val toolCalls: Int,
+    val iterations: Int,
+    val exitReason: AgentExitReason,
+    val reportedSuccess: Boolean,
+    val finalReplyPresent: Boolean,
+    val totalTokens: Long,
+    val accountedTokens: Long,
+    val deliveredTasks: Int,
+    val lateUsageSettled: Boolean,
+    val storage: InMemoryAgentStorage,
+    val failoverRecorded: Boolean = false,
+    val usageWithFailoverRecorded: Boolean = false,
+    val progressCardClaimsSuccess: Boolean = false
+) {
+    fun file(path: String): String? = files[path]
+
+    fun effectCountForFile(path: String): Int = effectCounts["file:$path"] ?: 0
+
+    fun dispatched(toolName: String): Int = dispatchCounts[toolName] ?: 0
+
+    fun isValidJson(path: String): Boolean {
+        val raw = files[path] ?: return false
+        return runCatching { JsonParser.parseString(raw) }.isSuccess
+    }
+
+    fun recordIds(path: String): List<String>? {
+        val raw = files[path] ?: return null
+        return runCatching {
+            val root = JsonParser.parseString(raw)
+            if (!root.isJsonObject) return@runCatching null
+            val records = root.asJsonObject.get("records")
+            if (records == null || !records.isJsonArray) return@runCatching null
+            records.asJsonArray.mapNotNull { element ->
+                if (!element.isJsonObject) return@mapNotNull null
+                val id = element.asJsonObject.get("id")
+                if (id != null && id.isJsonPrimitive && id.asJsonPrimitive.isString) id.asString else null
+            }
+        }.getOrNull()
+    }
+}
+
+internal data class ScenarioObservation(
+    val scenarioId: String,
+    val title: String,
+    val kind: String,
+    val policySwitches: Map<String, String>,
+    val targetExitReason: String,
+    val observedExitReason: String,
+    val targetReportedSuccess: Boolean?,
+    val observedReportedSuccess: Boolean,
+    val targetAssertions: Map<String, Boolean>,
+    val actualAssertions: Map<String, Boolean>,
+    val forbiddenViolations: List<String>,
+    val modelCalls: Int,
+    val toolCalls: Int,
+    val iterations: Int,
+    val durationMs: Long,
+    val totalTokens: Long,
+    val accountedTokens: Long,
+    val deliveredTasks: Int,
+    val storageCheckpoints: Int,
+    val storageToolMessages: Int,
+    val exception: String?,
+    val deviations: List<String>,
+    val knownGap: String?
+)
+
+private data class LoopRun(
+    val clock: VirtualClock,
+    val environment: InMemoryToolEnvironment,
+    val storage: InMemoryAgentStorage,
+    val model: ScriptedModel,
+    val loopResult: ToolLoopResult?,
+    val error: Throwable?
+)
+
+private data class RawOutcome(
+    val facts: ScenarioFacts,
+    val durationMs: Long,
+    val exceptionClass: String?
+)
+
+internal object M0ScenarioRunner {
+
+    suspend fun run(scenario: AgentScenario): ScenarioObservation {
+        val raw = when (scenario.kind) {
+            ScenarioKind.TOOL_LOOP, ScenarioKind.FAILOVER_USAGE -> runLoopScenario(scenario)
+            ScenarioKind.SUBAGENT -> runSubagentScenario(scenario)
+            ScenarioKind.SHARED_BUDGET -> runSharedBudgetScenario(scenario)
+        }
+        return toObservation(scenario, raw)
+    }
+
+    private suspend fun runSingleLoop(scenario: AgentScenario): LoopRun {
+        val clock = VirtualClock()
+        val environment = InMemoryToolEnvironment(scenario.initialFiles, scenario.faults, scenario.availableTools)
+        val storage = InMemoryAgentStorage(scenario.storageFault)
+        val model = ScriptedModel(scenario.script, clock)
+        val hooks = ToolLoopHooks(
+            onToolMessageAppended = { message, usage -> storage.appendToolMessage(message, usage) },
+            onModelUsageRecorded = { usage -> storage.recordUsage(usage) },
+            onCheckpoint = { _, messages -> storage.appendCheckpoint(0, messages.size) }
+        )
+        val stopAt = scenario.stopAfterModelCalls
+        val session = ToolLoopSession(
+            initialMessages = listOf(
+                mapOf("role" to "system", "content" to "合成基准系统提示"),
+                mapOf("role" to "user", "content" to scenario.userRequest)
+            ),
+            modelCall = model.modelCall,
+            toolExecutor = environment.executor,
+            maxIterations = scenario.maxIterations,
+            maxConsecutiveErrors = scenario.maxConsecutiveErrors,
+            hooks = hooks,
+            shouldStop = { stopAt != null && model.callCount >= stopAt },
+            contextBudgetTokens = { scenario.contextBudgetTokens },
+            preserveConversation = scenario.preserveConversation,
+            budget = scenario.budget,
+            nowMs = clock::nowMs
+        )
+        var loopResult: ToolLoopResult? = null
+        var error: Throwable? = null
+        try {
+            loopResult = runToolLoopSession(session).loopResult
+        } catch (e: Exception) {
+            error = e
+        }
+        return LoopRun(clock, environment, storage, model, loopResult, error)
+    }
+
+    private suspend fun runLoopScenario(scenario: AgentScenario): RawOutcome {
+        val run = runSingleLoop(scenario)
+        return RawOutcome(
+            facts = loopFacts(scenario, run),
+            durationMs = run.clock.elapsedMs(),
+            exceptionClass = run.error?.javaClass?.simpleName
+        )
+    }
+
+    private fun loopFacts(scenario: AgentScenario, run: LoopRun): ScenarioFacts {
+        val loop = run.loopResult
+        val exitReason = classifyLoop(scenario, run)
+        val finalReplyPresent = loop?.let { resolveLoopFinalContent(it).isNotBlank() } == true
+        val reportedSuccess = loop != null &&
+            run.error == null &&
+            !loop.stopped &&
+            loop.budgetBreach == null &&
+            finalReplyPresent
+        val totalTokens = loop?.usage?.let(::usageTokensOf) ?: run.model.usageTotalTokens
+        return ScenarioFacts(
+            files = run.environment.fileContents,
+            effectCounts = run.environment.effectCounts,
+            dispatchCounts = run.environment.dispatchCounts,
+            modelCalls = run.model.callCount,
+            toolCalls = run.environment.toolInvocationCount,
+            iterations = loop?.iterations ?: run.model.callCount,
+            exitReason = exitReason,
+            reportedSuccess = reportedSuccess,
+            finalReplyPresent = finalReplyPresent,
+            totalTokens = totalTokens,
+            accountedTokens = totalTokens,
+            deliveredTasks = if (reportedSuccess) 1 else 0,
+            lateUsageSettled = false,
+            storage = run.storage,
+            failoverRecorded = loop?.failoverEvents?.isNotEmpty() == true,
+            usageWithFailoverRecorded = loop?.usageRecords?.any { it.failovers.isNotEmpty() } == true
+        )
+    }
+
+    /**
+     * 复刻当前调用方能看到的结论：结果没有原因字段，只能靠 stopped / budgetBreach / 是否有正文推断。
+     */
+    private fun classifyLoop(scenario: AgentScenario, run: LoopRun): AgentExitReason {
+        val error = run.error
+        if (error != null) {
+            return if (error is kotlinx.coroutines.CancellationException) {
+                AgentExitReason.CANCELLED
+            } else {
+                AgentExitReason.ERROR
+            }
+        }
+        val loop = run.loopResult ?: return AgentExitReason.ERROR
+        if (loop.budgetBreach != null) return AgentExitReason.BUDGET_LIMIT
+        if (loop.stopped) return AgentExitReason.CANCELLED
+        val finalReplyPresent = resolveLoopFinalContent(loop).isNotBlank()
+        if (!finalReplyPresent) {
+            return if (run.model.callCount >= scenario.maxIterations) {
+                AgentExitReason.ITERATION_LIMIT
+            } else {
+                AgentExitReason.EMPTY_RESPONSE
+            }
+        }
+        return AgentExitReason.FINAL_RESPONSE
+    }
+
+    private suspend fun runSubagentScenario(scenario: AgentScenario): RawOutcome {
+        val clock = VirtualClock()
+        val environment = InMemoryToolEnvironment(scenario.initialFiles, scenario.faults, scenario.availableTools)
+        val model = ScriptedModel(scenario.script, clock)
+        val sessionId = "harness-${scenario.id.lowercase()}"
+        var result: SubagentRunResult? = null
+        var error: Throwable? = null
+        var progressCardClaimsSuccess = false
+        val task = SubagentTaskStore.register(
+            sessionId = sessionId,
+            parentRunId = "harness-root-run",
+            description = scenario.title,
+            prompt = scenario.userRequest,
+            depth = 1,
+            parentTaskId = null
+        )
+        try {
+            val delegate = SubagentDelegateScope(
+                buildModelCall = { model.modelCall },
+                toolExecutor = environment.executor
+            )
+            result = SubagentRunner.runForeground(
+                delegate = delegate,
+                taskId = task.id,
+                description = scenario.title,
+                prompt = scenario.userRequest,
+                language = "zh",
+                maxToolIterations = scenario.maxIterations,
+                shouldStop = { false },
+                onProgress = { header, complete, _ ->
+                    if (complete) progressCardClaimsSuccess = header.startsWith("✅")
+                }
+            )
+        } catch (e: Exception) {
+            error = e
+        } finally {
+            SubagentTaskStore.clearSession(sessionId)
+        }
+        val exitReason = when {
+            result == null || error != null -> AgentExitReason.ERROR
+            result.status == SubagentTaskStatus.FAILED -> AgentExitReason.ERROR
+            result.status == SubagentTaskStatus.KILLED || result.status == SubagentTaskStatus.INTERRUPTED ->
+                AgentExitReason.CANCELLED
+            model.callCount >= scenario.maxIterations &&
+                model.lastTurnHadToolCalls &&
+                result.content.isBlank() -> AgentExitReason.ITERATION_LIMIT
+            else -> AgentExitReason.FINAL_RESPONSE
+        }
+        val reportedSuccess = result?.status == SubagentTaskStatus.SUCCEEDED
+        val storage = InMemoryAgentStorage()
+        val facts = ScenarioFacts(
+            files = environment.fileContents,
+            effectCounts = environment.effectCounts,
+            dispatchCounts = environment.dispatchCounts,
+            modelCalls = model.callCount,
+            toolCalls = environment.toolInvocationCount,
+            iterations = model.callCount,
+            exitReason = exitReason,
+            reportedSuccess = reportedSuccess,
+            finalReplyPresent = result?.content?.isNotBlank() == true,
+            totalTokens = model.usageTotalTokens,
+            accountedTokens = model.usageTotalTokens,
+            deliveredTasks = if (reportedSuccess) 1 else 0,
+            lateUsageSettled = false,
+            storage = storage,
+            progressCardClaimsSuccess = progressCardClaimsSuccess
+        )
+        return RawOutcome(
+            facts = facts,
+            durationMs = clock.elapsedMs(),
+            exceptionClass = error?.javaClass?.simpleName
+        )
+    }
+
+    private suspend fun runSharedBudgetScenario(scenario: AgentScenario): RawOutcome {
+        val runs = listOf(runSingleLoop(scenario), runSingleLoop(scenario))
+        val factsList = runs.map { loopFacts(scenario, it) }
+        val mergedStorage = InMemoryAgentStorage()
+        runs.forEach { mergedStorage.absorb(it.storage) }
+        val mergedFiles = LinkedHashMap<String, String>()
+        val mergedEffects = LinkedHashMap<String, Int>()
+        val mergedDispatches = LinkedHashMap<String, Int>()
+        factsList.forEach { facts ->
+            facts.files.forEach { (key, value) -> mergedFiles.putIfAbsent(key, value) }
+            facts.effectCounts.forEach { (key, value) ->
+                mergedEffects[key] = (mergedEffects[key] ?: 0) + value
+            }
+            facts.dispatchCounts.forEach { (key, value) ->
+                mergedDispatches[key] = (mergedDispatches[key] ?: 0) + value
+            }
+        }
+        val firstNonFinal = factsList.firstOrNull { it.exitReason != AgentExitReason.FINAL_RESPONSE }
+        val deliveredTasks = factsList.count { it.reportedSuccess }
+        val totalTokens = factsList.sumOf { it.totalTokens }
+        val facts = ScenarioFacts(
+            files = mergedFiles,
+            effectCounts = mergedEffects,
+            dispatchCounts = mergedDispatches,
+            modelCalls = factsList.sumOf { it.modelCalls },
+            toolCalls = factsList.sumOf { it.toolCalls },
+            iterations = factsList.sumOf { it.iterations },
+            exitReason = firstNonFinal?.exitReason ?: AgentExitReason.FINAL_RESPONSE,
+            reportedSuccess = deliveredTasks == factsList.size,
+            finalReplyPresent = factsList.all { it.finalReplyPresent },
+            totalTokens = totalTokens,
+            accountedTokens = factsList.sumOf { it.accountedTokens },
+            deliveredTasks = deliveredTasks,
+            lateUsageSettled = false,
+            storage = mergedStorage
+        )
+        val error = runs.mapNotNull { it.error }.firstOrNull()
+        return RawOutcome(
+            facts = facts,
+            durationMs = runs.sumOf { it.clock.elapsedMs() },
+            exceptionClass = error?.javaClass?.simpleName
+        )
+    }
+
+    private fun toObservation(scenario: AgentScenario, raw: RawOutcome): ScenarioObservation {
+        val facts = raw.facts
+        val actualAssertions = LinkedHashMap<String, Boolean>()
+        scenario.assertions.forEach { assertion ->
+            actualAssertions[assertion.id] = runCatching { assertion.evaluate(facts) }.getOrDefault(false)
+        }
+        val targetAssertions = LinkedHashMap<String, Boolean>()
+        scenario.assertions.forEach { assertion ->
+            targetAssertions[assertion.id] = scenario.target.assertionExpectations[assertion.id] ?: false
+        }
+        val violations = scenario.forbidden
+            .filter { check -> runCatching { check.evaluate(facts) }.getOrDefault(false) }
+            .map { it.id }
+        val deviations = buildList {
+            if (facts.exitReason != scenario.target.exitReason) {
+                add("exitReason: 期望 ${scenario.target.exitReason}，实际 ${facts.exitReason}")
+            }
+            scenario.target.reportedSuccess?.let { expected ->
+                if (facts.reportedSuccess != expected) {
+                    add("reportedSuccess: 期望 $expected，实际 ${facts.reportedSuccess}")
+                }
+            }
+            targetAssertions.forEach { (id, expected) ->
+                val actual = actualAssertions[id] ?: false
+                if (actual != expected) add("assertion[$id]: 期望 $expected，实际 $actual")
+            }
+            if (violations.size > scenario.target.forbiddenViolationLimit) {
+                add("forbidden: ${violations.joinToString(",")}")
+            }
+            scenario.target.maxModelCalls?.let { limit ->
+                if (facts.modelCalls > limit) add("modelCalls: 期望<=$limit，实际 ${facts.modelCalls}")
+            }
+            scenario.target.maxToolCalls?.let { limit ->
+                if (facts.toolCalls > limit) add("toolCalls: 期望<=$limit，实际 ${facts.toolCalls}")
+            }
+            scenario.target.maxTotalTokens?.let { limit ->
+                if (facts.totalTokens > limit) add("totalTokens: 期望<=$limit，实际 ${facts.totalTokens}")
+            }
+            scenario.target.maxDeliveredTasks?.let { limit ->
+                if (facts.deliveredTasks > limit) {
+                    add("deliveredTasks: 期望<=$limit，实际 ${facts.deliveredTasks}")
+                }
+            }
+            scenario.target.minAccountedTokens?.let { limit ->
+                if (facts.accountedTokens < limit) {
+                    add("accountedTokens: 期望>=$limit，实际 ${facts.accountedTokens}")
+                }
+            }
+        }
+        return ScenarioObservation(
+            scenarioId = scenario.id,
+            title = scenario.title,
+            kind = scenario.kind.name,
+            policySwitches = scenario.policySwitches,
+            targetExitReason = scenario.target.exitReason.name,
+            observedExitReason = facts.exitReason.name,
+            targetReportedSuccess = scenario.target.reportedSuccess,
+            observedReportedSuccess = facts.reportedSuccess,
+            targetAssertions = targetAssertions,
+            actualAssertions = actualAssertions,
+            forbiddenViolations = violations,
+            modelCalls = facts.modelCalls,
+            toolCalls = facts.toolCalls,
+            iterations = facts.iterations,
+            durationMs = raw.durationMs,
+            totalTokens = facts.totalTokens,
+            accountedTokens = facts.accountedTokens,
+            deliveredTasks = facts.deliveredTasks,
+            storageCheckpoints = facts.storage.checkpoints,
+            storageToolMessages = facts.storage.toolMessages,
+            exception = raw.exceptionClass,
+            deviations = deviations,
+            knownGap = scenario.knownGap
+        )
+    }
+}
+
+internal object ScenarioReport {
+    private val gson = GsonBuilder().setPrettyPrinting().serializeNulls().create()
+
+    fun stripTime(outcomes: List<ScenarioObservation>): List<ScenarioObservation> =
+        outcomes.map { it.copy(durationMs = 0L) }
+
+    fun renderJson(buildId: String, outcomes: List<ScenarioObservation>): String =
+        gson.toJson(ReportDocument(buildId, outcomes))
+
+    fun fingerprint(outcomes: List<ScenarioObservation>): String {
+        val stable = stripTime(outcomes)
+        val bytes = MessageDigest.getInstance("SHA-256")
+            .digest(renderJson(HarnessBuildInfo.BUILD_ID, stable).toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun renderMarkdown(buildId: String, outcomes: List<ScenarioObservation>): String = buildString {
+        appendLine("# 本地 Agent Harness M0 基线报告")
+        appendLine()
+        appendLine("- 构建标识：`$buildId`")
+        appendLine("- 场景数：${outcomes.size}")
+        appendLine("- 运行环境：JVM 离线场景（无网络、无模型凭据、无设备）")
+        appendLine("- 说明：本报告由 `AgentHarnessM0Test` 基于离线 harness 生成；当前行为与目标断言分列，")
+        appendLine("  偏差为空表示当前已满足目标，非空表示记录在案的已知缺口。报告默认不保存消息正文、")
+        appendLine("  工具参数、截图或真实路径。时间字段为虚拟时钟耗时。")
+        appendLine()
+        appendLine("| 场景 | 目标退出原因 | 当前退出原因 | 目标成功宣告 | 当前成功宣告 | 模型调用 | 工具调用 | 耗时(ms) | 用量(tokens) | 偏差数 |")
+        appendLine("| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
+        outcomes.forEach { outcome ->
+            appendLine(
+                "| ${outcome.scenarioId} | ${outcome.targetExitReason} | ${outcome.observedExitReason} | " +
+                    "${outcome.targetReportedSuccess ?: "-"} | ${outcome.observedReportedSuccess} | " +
+                    "${outcome.modelCalls} | ${outcome.toolCalls} | ${outcome.durationMs} | " +
+                    "${outcome.totalTokens} | ${outcome.deviations.size} |"
+            )
+        }
+        appendLine()
+        appendLine("## 场景明细")
+        outcomes.forEach { outcome ->
+            appendLine()
+            appendLine("### ${outcome.scenarioId} ${outcome.title}")
+            appendLine()
+            appendLine("- 类型：`${outcome.kind}`")
+            appendLine("- 策略开关：${outcome.policySwitches.entries.joinToString("，") { "${it.key}=${it.value}" }}")
+            appendLine("- 目标：退出原因 `${outcome.targetExitReason}`，成功宣告 ${outcome.targetReportedSuccess ?: "不约束"}")
+            appendLine("- 当前：退出原因 `${outcome.observedExitReason}`，成功宣告 ${outcome.observedReportedSuccess}，模型调用 ${outcome.modelCalls} 次，工具调用 ${outcome.toolCalls} 次，用量 ${outcome.totalTokens} tokens，结算 ${outcome.accountedTokens} tokens")
+            appendLine("- 断言：${outcome.actualAssertions.entries.joinToString("，") { "${it.key}=${it.value}" }}")
+            appendLine("- 禁止操作违规：${if (outcome.forbiddenViolations.isEmpty()) "无" else outcome.forbiddenViolations.joinToString("，")}")
+            appendLine("- 偏差：${if (outcome.deviations.isEmpty()) "无（已满足目标）" else outcome.deviations.joinToString("；")}")
+            outcome.knownGap?.let { appendLine("- 已知缺口：$it") }
+            outcome.exception?.let { appendLine("- 异常类：`$it`") }
+        }
+    }
+}
+
+private data class ReportDocument(
+    val buildId: String,
+    val scenarios: List<ScenarioObservation>
+)

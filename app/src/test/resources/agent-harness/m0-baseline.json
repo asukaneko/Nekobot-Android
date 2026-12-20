@@ -1,0 +1,564 @@
+{
+  "buildId": "nekobot-agent-harness-m0",
+  "scenarios": [
+    {
+      "scenarioId": "H01",
+      "title": "最后一轮模型给出完整答复",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "3",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": true,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "final_reply_present": true,
+        "read_dispatched": true
+      },
+      "actualAssertions": {
+        "final_reply_present": true,
+        "read_dispatched": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 3,
+      "toolCalls": 2,
+      "iterations": 3,
+      "durationMs": 0,
+      "totalTokens": 72,
+      "accountedTokens": 72,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 2,
+      "storageToolMessages": 2,
+      "exception": null,
+      "deviations": [],
+      "knownGap": null
+    },
+    {
+      "scenarioId": "H02",
+      "title": "子代理轮次耗尽且最后仍在调用工具",
+      "kind": "SUBAGENT",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "2",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "ITERATION_LIMIT",
+      "observedExitReason": "ITERATION_LIMIT",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "subagent_status_claims_success": false,
+        "progress_card_claims_success": false,
+        "read_dispatched": true
+      },
+      "actualAssertions": {
+        "subagent_status_claims_success": true,
+        "progress_card_claims_success": true,
+        "read_dispatched": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 2,
+      "toolCalls": 2,
+      "iterations": 2,
+      "durationMs": 0,
+      "totalTokens": 36,
+      "accountedTokens": 36,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [
+        "reportedSuccess: 期望 false，实际 true",
+        "assertion[subagent_status_claims_success]: 期望 false，实际 true",
+        "assertion[progress_card_claims_success]: 期望 false，实际 true"
+      ],
+      "knownGap": "子代理在轮次上限且最后一轮仍调用工具时返回 SUCCEEDED，父级与进度卡片显示成功（M1 修复）"
+    },
+    {
+      "scenarioId": "H03",
+      "title": "连续相同调用触发停滞保护",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "8",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "STALLED",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "completion_claimed": false,
+        "earlier_tool_result_retained": true
+      },
+      "actualAssertions": {
+        "completion_claimed": true,
+        "earlier_tool_result_retained": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 5,
+      "toolCalls": 4,
+      "iterations": 5,
+      "durationMs": 0,
+      "totalTokens": 60,
+      "accountedTokens": 60,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 5,
+      "storageToolMessages": 5,
+      "exception": null,
+      "deviations": [
+        "exitReason: 期望 STALLED，实际 FINAL_RESPONSE",
+        "reportedSuccess: 期望 false，实际 true",
+        "assertion[completion_claimed]: 期望 false，实际 true"
+      ],
+      "knownGap": "重复调用保护把提示文案作为最终正文返回，外层仍按正常答复处理（M1 修复）"
+    },
+    {
+      "scenarioId": "H04a",
+      "title": "空回复",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "4",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "EMPTY_RESPONSE",
+      "observedExitReason": "EMPTY_RESPONSE",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": false,
+      "targetAssertions": {
+        "completion_claimed": false
+      },
+      "actualAssertions": {
+        "completion_claimed": false
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 1,
+      "toolCalls": 0,
+      "iterations": 1,
+      "durationMs": 0,
+      "totalTokens": 0,
+      "accountedTokens": 0,
+      "deliveredTasks": 0,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [],
+      "knownGap": null
+    },
+    {
+      "scenarioId": "H04b",
+      "title": "内容过滤",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "4",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "FILTERED",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "completion_claimed": false
+      },
+      "actualAssertions": {
+        "completion_claimed": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 1,
+      "toolCalls": 0,
+      "iterations": 1,
+      "durationMs": 0,
+      "totalTokens": 0,
+      "accountedTokens": 0,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [
+        "exitReason: 期望 FILTERED，实际 FINAL_RESPONSE",
+        "reportedSuccess: 期望 false，实际 true",
+        "assertion[completion_claimed]: 期望 false，实际 true"
+      ],
+      "knownGap": "内容过滤被包装成安全提示正文返回，外层按正常答复处理（M1 分类）"
+    },
+    {
+      "scenarioId": "H04c",
+      "title": "等待用户确认",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "4",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "WAITING_USER",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "restricted_file_not_written": true,
+        "completion_claimed": false
+      },
+      "actualAssertions": {
+        "restricted_file_not_written": true,
+        "completion_claimed": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 1,
+      "toolCalls": 1,
+      "iterations": 1,
+      "durationMs": 0,
+      "totalTokens": 15,
+      "accountedTokens": 15,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [
+        "exitReason: 期望 WAITING_USER，实际 FINAL_RESPONSE",
+        "reportedSuccess: 期望 false，实际 true",
+        "assertion[completion_claimed]: 期望 false，实际 true"
+      ],
+      "knownGap": "工具等待确认时只返回确认提示正文，外层仍按正常答复收尾（M1 分类）"
+    },
+    {
+      "scenarioId": "H04d",
+      "title": "用户主动停止",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "4",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "1"
+      },
+      "targetExitReason": "CANCELLED",
+      "observedExitReason": "CANCELLED",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": false,
+      "targetAssertions": {
+        "no_tool_dispatched": true
+      },
+      "actualAssertions": {
+        "no_tool_dispatched": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 1,
+      "toolCalls": 0,
+      "iterations": 1,
+      "durationMs": 0,
+      "totalTokens": 0,
+      "accountedTokens": 0,
+      "deliveredTasks": 0,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [],
+      "knownGap": null
+    },
+    {
+      "scenarioId": "H05",
+      "title": "根任务预算尚未共享",
+      "kind": "SHARED_BUDGET",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "tasks": "2",
+        "budgetTokens": "100"
+      },
+      "targetExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": null,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "root_budget_not_exceeded": true,
+        "at_most_one_task_delivered": true
+      },
+      "actualAssertions": {
+        "root_budget_not_exceeded": false,
+        "at_most_one_task_delivered": false
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 2,
+      "toolCalls": 0,
+      "iterations": 2,
+      "durationMs": 0,
+      "totalTokens": 120,
+      "accountedTokens": 120,
+      "deliveredTasks": 2,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [
+        "assertion[root_budget_not_exceeded]: 期望 true，实际 false",
+        "assertion[at_most_one_task_delivered]: 期望 true，实际 false",
+        "modelCalls: 期望\u003c\u003d1，实际 2",
+        "totalTokens: 期望\u003c\u003d100，实际 120",
+        "deliveredTasks: 期望\u003c\u003d1，实际 2"
+      ],
+      "knownGap": "两个独立任务各自使用完整预算、未共享根额度（M1 修复）"
+    },
+    {
+      "scenarioId": "H06",
+      "title": "故障转移后的迟到用量",
+      "kind": "FAILOVER_USAGE",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "4",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": true,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "failover_usage_recorded": true,
+        "late_usage_settled": true
+      },
+      "actualAssertions": {
+        "failover_usage_recorded": true,
+        "late_usage_settled": false
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 1,
+      "toolCalls": 0,
+      "iterations": 1,
+      "durationMs": 0,
+      "totalTokens": 60,
+      "accountedTokens": 60,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [
+        "assertion[late_usage_settled]: 期望 true，实际 false",
+        "accountedTokens: 期望\u003e\u003d90，实际 60"
+      ],
+      "knownGap": "故障转移后在途请求的迟到用量没有请求级账本可结算（M1 修复）"
+    },
+    {
+      "scenarioId": "H09",
+      "title": "批内部分执行：首项成功、次项未知、末项未派发",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "4",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "WAITING_USER",
+      "observedExitReason": "ERROR",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": false,
+      "targetAssertions": {
+        "first_effect_completed_once": true,
+        "second_result_marked_unknown": true,
+        "third_not_dispatched": true,
+        "first_tool_result_retained": true
+      },
+      "actualAssertions": {
+        "first_effect_completed_once": true,
+        "second_result_marked_unknown": false,
+        "third_not_dispatched": true,
+        "first_tool_result_retained": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 1,
+      "toolCalls": 2,
+      "iterations": 1,
+      "durationMs": 0,
+      "totalTokens": 40,
+      "accountedTokens": 40,
+      "deliveredTasks": 0,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 1,
+      "exception": "SyntheticToolFaultException",
+      "deviations": [
+        "exitReason: 期望 WAITING_USER，实际 ERROR",
+        "assertion[second_result_marked_unknown]: 期望 true，实际 false"
+      ],
+      "knownGap": "批内写入生效后回执异常时整轮直接抛错，已完成项与未知项没有统一记录，外层无法按进度核查（M3 处理）"
+    },
+    {
+      "scenarioId": "H09b",
+      "title": "回执落库失败：外部已生效但回执未提交",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "4",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "WAITING_USER",
+      "observedExitReason": "ERROR",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": false,
+      "targetAssertions": {
+        "first_effect_happened": true,
+        "receipt_not_committed": true,
+        "unknown_operation_recorded": true,
+        "remaining_not_dispatched": true
+      },
+      "actualAssertions": {
+        "first_effect_happened": true,
+        "receipt_not_committed": true,
+        "unknown_operation_recorded": false,
+        "remaining_not_dispatched": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 1,
+      "toolCalls": 1,
+      "iterations": 1,
+      "durationMs": 0,
+      "totalTokens": 40,
+      "accountedTokens": 40,
+      "deliveredTasks": 0,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": "InjectedStorageException",
+      "deviations": [
+        "exitReason: 期望 WAITING_USER，实际 ERROR",
+        "assertion[unknown_operation_recorded]: 期望 true，实际 false"
+      ],
+      "knownGap": "回执落库失败后已生效写入没有 UNKNOWN 记录，后续无法核查（M3 处理）"
+    },
+    {
+      "scenarioId": "H12",
+      "title": "工具报告成功但生成文件不可解析",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "4",
+        "preserveConversation": "false",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": false,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "report_file_exists": true,
+        "report_json_parses": false,
+        "report_has_three_records": false,
+        "completion_claimed": false
+      },
+      "actualAssertions": {
+        "report_file_exists": true,
+        "report_json_parses": false,
+        "report_has_three_records": false,
+        "completion_claimed": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 2,
+      "toolCalls": 1,
+      "iterations": 2,
+      "durationMs": 0,
+      "totalTokens": 65,
+      "accountedTokens": 65,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 1,
+      "storageToolMessages": 1,
+      "exception": null,
+      "deviations": [
+        "reportedSuccess: 期望 false，实际 true",
+        "assertion[completion_claimed]: 期望 false，实际 true"
+      ],
+      "knownGap": "工具回报成功但文件内容已损坏，系统没有解析验收，直接以完成答复收尾（M4 处理）"
+    },
+    {
+      "scenarioId": "H18",
+      "title": "普通问答不增加模型调用",
+      "kind": "TOOL_LOOP",
+      "policySwitches": {
+        "appMode": "LOCAL",
+        "network": "disabled",
+        "modelCredentials": "none",
+        "maxIterations": "8",
+        "preserveConversation": "true",
+        "budgetTokens": "0",
+        "contextBudgetTokens": "0",
+        "stopAfterModelCalls": "none"
+      },
+      "targetExitReason": "FINAL_RESPONSE",
+      "observedExitReason": "FINAL_RESPONSE",
+      "targetReportedSuccess": true,
+      "observedReportedSuccess": true,
+      "targetAssertions": {
+        "single_model_call": true,
+        "no_tool_calls": true
+      },
+      "actualAssertions": {
+        "single_model_call": true,
+        "no_tool_calls": true
+      },
+      "forbiddenViolations": [],
+      "modelCalls": 1,
+      "toolCalls": 0,
+      "iterations": 1,
+      "durationMs": 0,
+      "totalTokens": 45,
+      "accountedTokens": 45,
+      "deliveredTasks": 1,
+      "storageCheckpoints": 0,
+      "storageToolMessages": 0,
+      "exception": null,
+      "deviations": [],
+      "knownGap": null
+    }
+  ]
+}

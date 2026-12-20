@@ -459,7 +459,9 @@ data class ToolLoopSession(
     /** 分派层工具超时（毫秒），按工具 id 取值；返回 0 表示不设超时。 */
     val toolTimeoutMs: (String) -> Long = { AgentToolLimits.toolTimeoutMs(it) },
     /** 本轮运行预算（token / 墙钟）。 */
-    val budget: AgentRunBudget = AgentRunBudget.UNLIMITED
+    val budget: AgentRunBudget = AgentRunBudget.UNLIMITED,
+    /** 预算计时使用的时钟；离线场景注入虚拟时钟，生产默认读取系统时间。 */
+    val nowMs: () -> Long = { System.currentTimeMillis() }
 )
 
 /** 准备好的聊天上下文 */
@@ -1650,7 +1652,8 @@ suspend fun runToolLoopSession(session: ToolLoopSession): ToolExecutionResult {
         preserveConversation = session.preserveConversation,
         inputOverheadTokens = session.inputOverheadTokens,
         toolTimeoutMs = session.toolTimeoutMs,
-        budget = session.budget
+        budget = session.budget,
+        nowMs = session.nowMs
     )
     return ToolExecutionResult(loopResult = loopResult, preparedMessages = preparedMessages)
 }

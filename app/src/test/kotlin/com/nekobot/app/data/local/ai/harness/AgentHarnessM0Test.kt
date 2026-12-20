@@ -1,0 +1,140 @@
+package com.nekobot.app.data.local.ai.harness
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * M0 离线评测基线入口。
+ *
+ * 全部场景只经过 JVM 内的脚本化模型、内存工具环境与虚拟时钟，不联网、不需要模型凭据或设备。
+ * 当前行为与目标断言分开记录：已修复的场景必须满足目标；仍有已知缺口的场景记录偏差，
+ * 一旦行为变化导致缺口消失，测试会要求把它转为强制回归，不允许长期跳过。
+ */
+class AgentHarnessM0Test {
+
+    private val scenarios = M0Scenarios.all()
+
+    @Test
+    fun `catalog covers the M0 baseline scenarios and declarations are complete`() {
+        assertEquals(
+            listOf("H01", "H02", "H03", "H04a", "H04b", "H04c", "H04d", "H05", "H06", "H09", "H09b", "H12", "H18"),
+            scenarios.map { it.id }
+        )
+        scenarios.forEach { scenario ->
+            assertTrue("${scenario.id} 至少要有一个环境断言", scenario.assertions.isNotEmpty())
+            assertEquals(
+                "${scenario.id} 的断言与目标声明必须一一对应",
+                scenario.assertions.map { it.id }.toSet(),
+                scenario.target.assertionExpectations.keys
+            )
+            val allAssertionIds = scenario.assertions.map { it.id } + scenario.forbidden.map { it.id }
+            assertEquals("${scenario.id} 断言 id 不能重复", allAssertionIds.size, allAssertionIds.toSet().size)
+            assertTrue(
+                "${scenario.id} 需要声明目标退出原因/成功宣告/断言中的至少一项",
+                scenario.target.reportedSuccess != null ||
+                    scenario.target.assertionExpectations.isNotEmpty() ||
+                    scenario.target.maxModelCalls != null ||
+                    scenario.target.maxDeliveredTasks != null
+            )
+        }
+    }
+
+    @Test
+    fun `fixed input produces identical results across three consecutive runs except time fields`() = runBlocking {
+        val runs = (1..3).map { scenarios.map { M0ScenarioRunner.run(it) } }
+        val stable = runs.map(ScenarioReport::stripTime)
+        assertEquals(stable[0], stable[1])
+        assertEquals(stable[0], stable[2])
+    }
+
+    @Test
+    fun `each scenario meets its target or keeps the declared known gap`() = runBlocking {
+        scenarios.forEach { scenario ->
+            val outcome = M0ScenarioRunner.run(scenario)
+            if (scenario.knownGap == null) {
+                assertTrue(
+                    "${scenario.id} 应满足目标断言但仍有偏差：${outcome.deviations}",
+                    outcome.deviations.isEmpty()
+                )
+            } else {
+                assertTrue(
+                    "${scenario.id} 的已知缺口已不再复现，请转为强制回归并移除 knownGap",
+                    outcome.deviations.isNotEmpty()
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `false success partial execution and missing acceptance evidence are reproducible offline`() = runBlocking {
+        val byId = scenarios.associateBy { it.id }
+
+        // 误报成功：子代理轮次耗尽且最后一轮仍在调用工具，却对外返回 SUCCEEDED。
+        val h02 = M0ScenarioRunner.run(byId.getValue("H02"))
+        assertEquals("ITERATION_LIMIT", h02.targetExitReason)
+        assertTrue("子代理当前会误报成功", h02.observedReportedSuccess)
+        assertEquals(true, h02.actualAssertions["subagent_status_claims_success"])
+        assertEquals(true, h02.actualAssertions["progress_card_claims_success"])
+        assertTrue(h02.deviations.any { it.startsWith("reportedSuccess") })
+
+        // 部分执行：首项成功、次项生效后回执丢失、末项未派发。
+        val h09 = M0ScenarioRunner.run(byId.getValue("H09"))
+        assertEquals("ERROR", h09.observedExitReason)
+        assertEquals(true, h09.actualAssertions["first_effect_completed_once"])
+        assertEquals(false, h09.actualAssertions["second_result_marked_unknown"])
+        assertEquals(true, h09.actualAssertions["third_not_dispatched"])
+        assertEquals(true, h09.actualAssertions["first_tool_result_retained"])
+        assertTrue(h09.deviations.any { it.startsWith("exitReason") })
+        assertTrue(h09.deviations.any { it.contains("second_result_marked_unknown") })
+
+        // 缺少验收证据：工具报告成功但文件不可解析，系统仍宣告完成。
+        val h12 = M0ScenarioRunner.run(byId.getValue("H12"))
+        assertTrue("当前会把损坏文件当作完成交付", h12.observedReportedSuccess)
+        assertEquals(false, h12.actualAssertions["report_json_parses"])
+        assertEquals(false, h12.actualAssertions["report_has_three_records"])
+        assertEquals(true, h12.actualAssertions["completion_claimed"])
+        assertEquals(false, h12.targetReportedSuccess)
+    }
+
+    @Test
+    fun `rendered report matches the checked in baseline snapshot`() = runBlocking {
+        val outcomes = ScenarioReport.stripTime(scenarios.map { M0ScenarioRunner.run(it) })
+        val resource = javaClass.getResource("/agent-harness/m0-baseline.json")
+        assertNotNull("缺少基线快照 app/src/test/resources/agent-harness/m0-baseline.json", resource)
+        val expected = resource!!.readText().trim()
+        val actual = ScenarioReport.renderJson(HarnessBuildInfo.BUILD_ID, outcomes).trim()
+        assertEquals(
+            "基线快照与当前行为不一致；若是有意修复缺口，请同步更新快照并转为强制回归。\n$actual",
+            expected,
+            actual
+        )
+    }
+
+    @Test
+    fun `report artifacts exclude message bodies tool arguments and screenshots`() = runBlocking {
+        val outcomes = scenarios.map { M0ScenarioRunner.run(it) }
+        val dir = File(System.getProperty("agentHarness.reportDir") ?: "build/reports/agent-harness")
+        dir.mkdirs()
+        val json = ScenarioReport.renderJson(HarnessBuildInfo.BUILD_ID, outcomes)
+        val markdown = ScenarioReport.renderMarkdown(HarnessBuildInfo.BUILD_ID, outcomes)
+        File(dir, "m0-baseline.json").writeText(json)
+        File(dir, "m0-baseline.md").writeText(markdown)
+
+        M0Scenarios.reportMustNotContain(scenarios).forEach { marker ->
+            assertFalse("JSON 基线报告不应保存合成正文或工具参数：$marker", json.contains(marker))
+            assertFalse("Markdown 基线报告不应保存合成正文或工具参数：$marker", markdown.contains(marker))
+        }
+        assertTrue(json.contains("\"buildId\""))
+        assertTrue(json.contains("\"scenarioId\""))
+        assertTrue(json.contains("\"observedExitReason\""))
+        assertTrue(json.contains("\"modelCalls\""))
+        assertTrue(json.contains("\"toolCalls\""))
+        assertTrue(json.contains("\"durationMs\""))
+        assertTrue(json.contains("\"totalTokens\""))
+    }
+}
