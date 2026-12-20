@@ -28,4 +28,5 @@
     <string name="model_setup_expanded">펼쳐짐</string>
     <string name="model_setup_collapsed">접힘</string>
     <string name="model_setup_not_found">모델을 찾을 수 없습니다. 목록에서 다시 시도하세요.</string>
+    <string name="model_setup_progress">%1$d / %2$d단계</string>
 </resources>

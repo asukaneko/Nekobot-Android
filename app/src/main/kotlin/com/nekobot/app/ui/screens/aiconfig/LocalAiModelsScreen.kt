@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewModelScope
 import com.nekobot.app.R
+import com.nekobot.app.ui.components.ActionEmptyState
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.local.db.LocalAiModelEntity
 import com.nekobot.app.data.model.ApiKey
@@ -407,6 +408,10 @@ fun LocalAiModelsScreen(onBack: () -> Unit, onEditModel: (String?) -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val addModel = {
+        vm.clearError()
+        onEditModel(null)
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -418,10 +423,7 @@ fun LocalAiModelsScreen(onBack: () -> Unit, onEditModel: (String?) -> Unit) {
                 },
                 actions = {
                     ModelPricingCatalogRefreshAction()
-                    IconButton(onClick = {
-                        vm.clearError()
-                        onEditModel(null)
-                    }) {
+                    if (models.isNotEmpty()) IconButton(onClick = addModel) {
                         Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.common_add), tint = MaterialTheme.colorScheme.onSurface)
                     }
                 },
@@ -439,20 +441,17 @@ fun LocalAiModelsScreen(onBack: () -> Unit, onEditModel: (String?) -> Unit) {
                 .padding(padding)
                 .padding(16.dp)
         ) {
-            Text(textResources.getString(R.string.single_role_manage_providers_and_models_here_characters_can_select_and_reorde),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(12.dp))
             if (models.isEmpty()) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(Icons.Filled.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(56.dp))
-                    Spacer(Modifier.height(12.dp))
-                    Text(stringResource(R.string.localai_empty_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                ActionEmptyState(
+                    icon = Icons.Filled.Memory,
+                    title = stringResource(R.string.localai_empty_hint),
+                    action = stringResource(R.string.localai_new_model),
+                    onClick = addModel
+                )
             } else {
+                Text(textResources.getString(R.string.single_role_manage_providers_and_models_here_characters_can_select_and_reorde),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
                 LocalModelPurposeFilter(
                     options = purposeOptions,
                     counts = purposeCounts,

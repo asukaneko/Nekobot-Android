@@ -136,7 +136,7 @@
     <string name="localai_image_generation_test_success">Image generation endpoint responded successfully (%1$d image results)</string>
     <string name="localai_test_exception">Error: %1$s</string>
     <string name="localai_local_logs">Local Logs</string>
-    <string name="localai_empty_hint">No AI models. Tap + at the top right to add one.</string>
+    <string name="localai_empty_hint">No AI models yet</string>
     <string name="localai_delete_title">Delete Model</string>
     <string name="localai_delete_message">Delete \"%1$s\"?</string>
     <string name="localai_test_title">Test %1$s</string>

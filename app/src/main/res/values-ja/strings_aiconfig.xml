@@ -136,7 +136,7 @@
     <string name="localai_image_generation_test_success">画像生成 API の応答に成功しました（画像データ %1$d 件）</string>
     <string name="localai_test_exception">エラー: %1$s</string>
     <string name="localai_local_logs">ローカルログ</string>
-    <string name="localai_empty_hint">AI モデルがありません。右上の + をタップして追加してください。</string>
+    <string name="localai_empty_hint">AI モデルがありません</string>
     <string name="localai_delete_title">モデルを削除</string>
     <string name="localai_delete_message">\"%1$s\" を削除しますか？</string>
     <string name="localai_test_title">テスト %1$s</string>

@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nekobot.app.R
+import com.nekobot.app.ui.components.compactLayoutWidth
 
 /** 创建与编辑共用完整页面，底部操作始终可见。 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,10 +97,17 @@ internal fun AiModelEditorLayout(
             }
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            val compact = maxWidth < compactLayoutWidth(380.dp)
             Column(Modifier.widthIn(max = 760.dp).fillMaxSize().verticalScroll(scroll)
                 .padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (compact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.model_setup_progress, step + 1, labels.size),
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        LinearProgressIndicator(progress = { (step + 1f) / labels.size }, modifier = Modifier.fillMaxWidth())
+                    }
+                } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     labels.forEachIndexed { index, title ->
                         Surface(onClick = { focus.clearFocus(); onStep(index) }, enabled = !busy && index <= step,
                             modifier = Modifier.weight(1f).semantics { selected = index == step },

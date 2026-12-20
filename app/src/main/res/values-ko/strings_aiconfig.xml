@@ -136,7 +136,7 @@
     <string name="localai_image_generation_test_success">이미지 생성 API 응답 성공 (%1$d개 이미지 데이터)</string>
     <string name="localai_test_exception">오류: %1$s</string>
     <string name="localai_local_logs">로컬 로그</string>
-    <string name="localai_empty_hint">AI 모델이 없어요. 오른쪽 위 +를 눌러 추가해 주세요.</string>
+    <string name="localai_empty_hint">아직 AI 모델이 없어요</string>
     <string name="localai_delete_title">모델 삭제</string>
     <string name="localai_delete_message">\"%1$s\"을(를) 삭제할까요?</string>
     <string name="localai_test_title">%1$s 테스트</string>

@@ -147,7 +147,7 @@
     <string name="localai_image_generation_test_success">圖片生成介面回應成功，返回 %1$d 筆圖片資料</string>
     <string name="localai_test_exception">異常: %1$s</string>
     <string name="localai_local_logs">本地日誌</string>
-    <string name="localai_empty_hint">暫無 AI 模型，點擊右上角 + 新增</string>
+    <string name="localai_empty_hint">暫無 AI 模型</string>
     <string name="localai_delete_title">刪除模型</string>
     <string name="localai_delete_message">確定刪除「%1$s」嗎？</string>
     <string name="localai_test_title">測試 %1$s</string>

@@ -28,4 +28,5 @@
     <string name="model_setup_expanded">已展開</string>
     <string name="model_setup_collapsed">已收合</string>
     <string name="model_setup_not_found">模型不存在，請返回清單重試</string>
+    <string name="model_setup_progress">第 %1$d 步 / 共 %2$d 步</string>
 </resources>
