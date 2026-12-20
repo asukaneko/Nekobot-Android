@@ -5,16 +5,13 @@
     <string name="home_mode_all_sessions">全部</string>
     <string name="home_mode_card_tap">點擊卡片進入</string>
 
-    <!-- 首次進入首頁的功能引導（文字 + 箭頭浮層） -->
-    <string name="home_guide_top_title">頂欄、底欄都沒變</string>
-    <string name="home_guide_top_desc">搜尋與全部會話入口還在原來的位置。</string>
-    <string name="home_guide_cards_title">首頁新增三張模式卡</string>
-    <string name="home_guide_cards_desc">角色聊天 / Agent / 日常陪伴，左右滑動切換，點卡片進入。</string>
-    <string name="home_guide_choose_title">用哪個作為首頁？</string>
-    <string name="home_guide_choose_modes">用模式卡片</string>
-    <string name="home_guide_choose_sessions">用原來的會話頁</string>
-    <string name="home_guide_note">之後可在「進階選項」隨時切換</string>
-    <string name="home_guide_skip">稍後再選</string>
+    <string name="home_guide_choose_title">選擇首頁版面</string>
+    <string name="home_guide_choose_modes">模式卡片</string>
+    <string name="home_guide_choose_sessions">對話列表</string>
+    <string name="home_guide_cards_desc">左右滑動，選擇角色聊天、Agent 或日常陪伴。</string>
+    <string name="home_guide_sessions_desc">直接查看最近的對話，點開就能繼續聊。</string>
+    <string name="home_guide_note">可在「進階選項」中隨時切換</string>
+    <string name="home_guide_skip">略過</string>
 
     <!-- 模式卡 -->
     <string name="home_mode_card_action_all">全部</string>

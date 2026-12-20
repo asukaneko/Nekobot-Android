@@ -162,7 +162,7 @@ import com.nekobot.app.ui.components.WorkspaceSetGroupHeader
 import com.nekobot.app.ui.adaptive.listItemSemantics
 import com.nekobot.app.ui.adaptive.rememberShouldUseTwoPane
 import com.nekobot.app.ui.screens.chat.ModernChatScreen
-import com.nekobot.app.ui.screens.home.HomeFeatureGuideOverlay
+import com.nekobot.app.ui.screens.home.HomeStyleDialog
 import kotlinx.coroutines.launch
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -626,8 +626,6 @@ fun SessionsScreen(
     // 列表底部需要给底部导航栏留出避让高度（随窗口宽度变化）
     val bottomBarClearance = rememberBottomBarClearance()
 
-    // 首页内容 + 首屏引导浮层共用一层 Box：引导盖在页面上，不弹窗
-    Box(modifier = Modifier.fillMaxSize()) {
     TwoPaneSessionsWrapper(
         useTwoPane = useTwoPane,
         selectedSessionId = selectedSessionId,
@@ -1202,17 +1200,14 @@ fun SessionsScreen(
     } // 结束 SessionDashboardPager
     } // 结束 TwoPaneSessionsWrapper
 
-    // 首次进入首页（新用户 / 升级后的老用户）：用文字 + 箭头指出新首页的变化，
-    // 并在底部让用户选「模式卡片」还是「原来的会话页」
     if (asHome && !homeStyleChosen) {
-        HomeFeatureGuideOverlay(
+        HomeStyleDialog(
+            initial = homeStyle,
             onChoose = chooseHomeStyle,
-            // 稍后再选：保持当前形态，不再重复打扰
-            onDismiss = { ServiceContainer.prefs.homeStyleChosen = true },
-            bottomClearance = bottomBarClearance
+            // 跳过则保留当前布局，不再重复提示。
+            onDismiss = { ServiceContainer.prefs.homeStyleChosen = true }
         )
     }
-    } // 结束首页内容 + 引导浮层
 
     // 多选模式下返回键先退出多选，不直接返回上一页
     BackHandler(enabled = selectionMode) { exitSelection() }

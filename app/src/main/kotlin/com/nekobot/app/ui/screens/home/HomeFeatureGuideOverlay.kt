@@ -1,212 +1,185 @@
 package com.nekobot.app.ui.screens.home
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.nekobot.app.R
 import com.nekobot.app.data.local.HomeStyle
-import com.nekobot.app.ui.components.GlassCard
-import com.nekobot.app.ui.components.NekoPrimaryAction
-import com.nekobot.app.ui.components.NekoSecondaryAction
-import com.nekobot.app.ui.components.nekoCaptionStyle
-import com.nekobot.app.ui.components.nekoRowSubtitleStyle
-import com.nekobot.app.ui.components.nekoRowTitleStyle
 
-/**
- * 首页功能引导（非弹窗）：一层深色遮罩盖住首页，遮罩之上只放两块实心说明卡。
- *
- * - 上图卡带向上箭头，指向顶栏：说明「搜索、全部会话、底栏」没变；
- * - 下图卡带向下箭头，指向三张模式卡：说明新增的三个模式；
- * - 最底部是一整块选择面板，只承载「用哪一版做首页」这一件事。
- *
- * 只出现一次：选择或点「稍后再选」后写入
- * [com.nekobot.app.data.local.PrefsManager.homeStyleChosen]。
- */
+/** 先对比两种布局，确认后才切换首页。 */
 @Composable
-fun HomeFeatureGuideOverlay(
-    onChoose: (HomeStyle) -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-    /** 底部导航栏的避让高度：引导内容不能压在导航栏上。 */
-    bottomClearance: Dp = 0.dp
-) {
-    // 引导期间返回键只收起引导，不退出页面
-    BackHandler(onBack = onDismiss)
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            // 深色遮罩：让底下的页面退成剪影，说明卡才读得清
-            .background(Color.Black.copy(alpha = 0.68f))
-            .blockGuideTouches()
+internal fun HomeStyleDialog(initial: HomeStyle, onChoose: (HomeStyle) -> Unit, onDismiss: () -> Unit) {
+    var selected by rememberSaveable { mutableStateOf(initial) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomClearance + 12.dp)
+        Surface(
+            modifier = Modifier.padding(16.dp).widthIn(max = 460.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface
         ) {
-            // 让开顶栏，箭头紧贴在顶栏下方
-            Spacer(Modifier.height(48.dp))
-            GuideCallout(
-                arrowUp = true,
-                title = stringResource(R.string.home_guide_top_title),
-                desc = stringResource(R.string.home_guide_top_desc)
-            )
-            Spacer(Modifier.weight(0.38f))
-            // 指向三张模式卡
-            GuideCallout(
-                arrowUp = false,
-                title = stringResource(R.string.home_guide_cards_title),
-                desc = stringResource(R.string.home_guide_cards_desc)
-            )
-            Spacer(Modifier.weight(0.62f))
-            GuideChoice(onChoose = onChoose, onDismiss = onDismiss)
-        }
-    }
-}
-
-/** 一条说明：箭头 + 实心文本卡，箭头朝向它要指的那块界面。 */
-@Composable
-private fun GuideCallout(
-    arrowUp: Boolean,
-    title: String,
-    desc: String
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        if (arrowUp) GuideArrow(pointsUp = true)
-        GlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(10.dp, RoundedCornerShape(16.dp), clip = false),
-            cornerRadius = 16,
-            borderWidth = 1,
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp)
-        ) {
-            Text(
-                text = title,
-                style = nekoRowTitleStyle(),
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = desc,
-                style = nekoRowSubtitleStyle(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (!arrowUp) GuideArrow(pointsUp = false)
-    }
-}
-
-@Composable
-private fun GuideArrow(pointsUp: Boolean) {
-    Icon(
-        imageVector = if (pointsUp) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.size(30.dp)
-    )
-}
-
-/** 底部选择面板：整块实心卡，避免按钮和页面内容叠在一起。 */
-@Composable
-private fun GuideChoice(
-    onChoose: (HomeStyle) -> Unit,
-    onDismiss: () -> Unit
-) {
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(12.dp, RoundedCornerShape(18.dp), clip = false),
-        cornerRadius = 18,
-        borderWidth = 1,
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.home_guide_choose_title),
-                style = nekoRowTitleStyle(),
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
-            NekoPrimaryAction(
-                text = stringResource(R.string.home_guide_choose_modes),
-                onClick = { onChoose(HomeStyle.MODE_CARDS) }
-            )
-            NekoSecondaryAction(
-                text = stringResource(R.string.home_guide_choose_sessions),
-                onClick = { onChoose(HomeStyle.SESSIONS) }
-            )
-            Text(
-                text = stringResource(R.string.home_guide_note),
-                style = nekoCaptionStyle(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
-            TextButton(onClick = onDismiss) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(stringResource(R.string.home_guide_choose_title), style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    listOf(HomeStyle.MODE_CARDS, HomeStyle.SESSIONS).forEach { style ->
+                        HomeStyleOption(
+                            style = style,
+                            selected = selected == style,
+                            onSelect = { selected = style },
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
                 Text(
-                    text = stringResource(R.string.home_guide_skip),
-                    style = nekoCaptionStyle(),
+                    stringResource(R.string.home_guide_note),
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.home_guide_skip))
+                    }
+                    Button(onClick = { onChoose(selected) }, modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.common_confirm))
+                    }
+                }
             }
         }
     }
 }
 
-/**
- * 吃掉浮层范围内的所有指针事件：
- * 下层的会话列表不会滚动，首页的横向翻页也不会被误触发；
- * 浮层内部的按钮属于子节点，先一步拿到事件，仍然可以正常点击。
- */
-private fun Modifier.blockGuideTouches(): Modifier = pointerInput(Unit) {
-    awaitPointerEventScope {
-        while (true) {
-            awaitPointerEvent().changes.forEach { it.consume() }
+@Composable
+private fun HomeStyleOption(style: HomeStyle, selected: Boolean, onSelect: () -> Unit, modifier: Modifier) {
+    val cards = style == HomeStyle.MODE_CARDS
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier.clip(shape)
+            .background(if (selected) lerp(colors.surface, colors.primary, 0.07f) else colors.surface)
+            .border(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
+            .selectable(selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        HomeStylePreview(cards)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(if (cards) R.string.home_guide_choose_modes else R.string.home_guide_choose_sessions),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = null, modifier = Modifier.size(19.dp),
+                tint = if (selected) colors.primary else colors.onSurfaceVariant
+            )
+        }
+        Text(
+            stringResource(if (cards) R.string.home_guide_cards_desc else R.string.home_guide_sessions_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
+        )
+    }
+}
+
+/** 按同一比例绘制首页缩略图，跟随主题色，不读取用户头像和聊天内容。 */
+@Composable
+private fun HomeStylePreview(cards: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val page = lerp(colors.surface, colors.onSurface, 0.055f)
+    val ink = colors.onSurface
+    val accent = colors.primary
+    val person = rememberVectorPainter(Icons.Default.Person)
+    val robot = rememberVectorPainter(Icons.Default.SmartToy)
+    val chat = rememberVectorPainter(Icons.Default.ChatBubble)
+    val search = rememberVectorPainter(Icons.Default.Search)
+    val heart = rememberVectorPainter(Icons.Default.Favorite)
+    val add = rememberVectorPainter(Icons.Default.Add)
+    Canvas(Modifier.fillMaxWidth().aspectRatio(0.83f).clip(RoundedCornerShape(11.dp)).background(page)) {
+        val unit = size.width / 120f
+        fun bar(x: Float, y: Float, w: Float, h: Float, color: Color, r: Float = h / 2) {
+            drawRoundRect(color, Offset(x * unit, y * unit), Size(w * unit, h * unit), CornerRadius(r * unit))
+        }
+        fun glyph(painter: Painter, x: Float, y: Float, side: Float, color: Color) {
+            translate(x * unit, y * unit) {
+                with(painter) { draw(Size(side * unit, side * unit), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(color)) }
+            }
+        }
+        bar(10f, 10f, 26f, 6f, ink)
+        glyph(if (cards) chat else add, 84f, 8f, 10f, ink)
+        glyph(search, 100f, 7f, 12f, ink)
+        if (cards) {
+            bar(8f, 24f, 104f, 29f, colors.surface, 7f)
+            bar(13f, 28f, 10f, 10f, accent.copy(alpha = 0.25f))
+            glyph(person, 14f, 29f, 8f, accent)
+            bar(27f, 31f, 38f, 4f, ink.copy(alpha = 0.62f))
+            bar(13f, 41f, 94f, 8f, accent)
+            bar(38f, 64f, 77f, 60f, Color(0xFF1C262B), 9f)
+            bar(14f, 60f, 84f, 69f, ink.copy(alpha = 0.09f), 10f)
+            bar(14f, 57f, 84f, 69f, lerp(colors.surface, accent, 0.12f), 10f)
+            bar(21f, 64f, 70f, 39f, accent.copy(alpha = 0.15f), 6f)
+            glyph(person, 39f, 68f, 34f, accent)
+            bar(22f, 108f, 33f, 4f, ink)
+            bar(22f, 116f, 44f, 3f, ink.copy(alpha = 0.48f))
+            bar(72f, 110f, 18f, 8f, accent)
+            bar(48f, 134f, 11f, 4f, accent)
+            bar(62f, 134f, 4f, 4f, ink.copy(alpha = 0.24f))
+            bar(69f, 134f, 4f, 4f, ink.copy(alpha = 0.24f))
+        } else {
+            bar(8f, 24f, 104f, 12f, ink.copy(alpha = 0.09f))
+            bar(9f, 25f, 26f, 10f, colors.surface)
+            repeat(4) { bar(16f + it * 25f, 29f, 12f, 2f, ink.copy(alpha = 0.52f)) }
+            listOf(person, robot, heart, person).forEachIndexed { i, icon ->
+                val y = 41f + i * 25f
+                val tint = when (i) {
+                    1 -> Color(0xFF35886F)
+                    3 -> Color(0xFF537FB2)
+                    else -> accent
+                }
+                bar(8f, y, 104f, 22f, colors.surface, 6f)
+                bar(12f, y + 4f, 14f, 14f, tint.copy(alpha = 0.16f))
+                glyph(icon, 14f, y + 6f, 10f, tint)
+                bar(31f, y + 5f, if (i % 2 == 0) 32f else 43f, 4f, ink.copy(alpha = 0.86f))
+                bar(31f, y + 13f, 62f - i * 5f, 3f, ink.copy(alpha = 0.36f))
+                bar(95f, y + 6f, 12f, 2f, ink.copy(alpha = 0.32f))
+            }
         }
     }
 }

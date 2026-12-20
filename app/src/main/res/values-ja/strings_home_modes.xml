@@ -5,16 +5,13 @@
     <string name="home_mode_all_sessions">すべて</string>
     <string name="home_mode_card_tap">タップして開く</string>
 
-    <!-- 初回ホーム案内（テキスト + 矢印のオーバーレイ） -->
-    <string name="home_guide_top_title">上下のバーは変更なし</string>
-    <string name="home_guide_top_desc">検索と全会話の入口はこれまで通りです。</string>
-    <string name="home_guide_cards_title">ホームにモードカードが 3 枚追加</string>
-    <string name="home_guide_cards_desc">キャラクター会話 / Agent / 日常コンパニオン。左右スワイプで切替、カードをタップで開きます。</string>
-    <string name="home_guide_choose_title">どちらをホームにしますか？</string>
-    <string name="home_guide_choose_modes">モードカードを使う</string>
-    <string name="home_guide_choose_sessions">従来のセッション一覧を使う</string>
-    <string name="home_guide_note">「詳細オプション」でいつでも切り替えられます</string>
-    <string name="home_guide_skip">あとで選ぶ</string>
+    <string name="home_guide_choose_title">ホーム画面を選択</string>
+    <string name="home_guide_choose_modes">モードカード</string>
+    <string name="home_guide_choose_sessions">会話リスト</string>
+    <string name="home_guide_cards_desc">左右にスワイプして、キャラ会話・Agent・日常の交流から選べます。</string>
+    <string name="home_guide_sessions_desc">最近の会話をタップして、続きから話せます。</string>
+    <string name="home_guide_note">「詳細オプション」でいつでも変更できます。</string>
+    <string name="home_guide_skip">スキップ</string>
 
     <!-- モードカード -->
     <string name="home_mode_card_action_all">すべて</string>
