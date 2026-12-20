@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -60,6 +61,21 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -246,14 +262,14 @@ fun AgentSettingsScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(bottom = 6.dp, start = 2.dp)
                 )
-                AgentSettingRow(
+                AgentNumberSetting(
                     icon = Icons.Filled.Psychology,
                     tint = MaterialTheme.colorScheme.primary,
                     title = stringResource(R.string.agent_settings_max_tool_calls),
                     desc = stringResource(R.string.agent_settings_max_tool_calls_desc, MAX_TOOL_CALLS_DEFAULT),
-                    trailing = {
-                        ToolCallsInput()
-                    }
+                    initial = ServiceContainer.prefs.agentMaxToolCalls,
+                    range = MAX_TOOL_CALLS_MIN..MAX_TOOL_CALLS_MAX,
+                    onSave = { ServiceContainer.prefs.agentMaxToolCalls = it }
                 )
                 AgentSettingRow(
                     icon = Icons.Filled.Shield,
@@ -334,47 +350,32 @@ fun AgentSettingsScreen(
                         )
                     }
                 )
-                AgentSettingRow(
+                AgentNumberSetting(
                     icon = Icons.Filled.Timeline,
                     tint = MaterialTheme.colorScheme.primary,
                     title = stringResource(R.string.agent_settings_subagent_max_depth),
                     desc = stringResource(R.string.agent_settings_subagent_max_depth_desc, SUBAGENT_MAX_DEPTH_DEFAULT),
-                    trailing = {
-                        NumericInput(
-                            initial = ServiceContainer.prefs.subagentMaxDepth.toString(),
-                            min = SUBAGENT_MAX_DEPTH_MIN,
-                            max = SUBAGENT_MAX_DEPTH_MAX,
-                            onValid = { ServiceContainer.prefs.subagentMaxDepth = it }
-                        )
-                    }
+                    initial = ServiceContainer.prefs.subagentMaxDepth,
+                    range = SUBAGENT_MAX_DEPTH_MIN..SUBAGENT_MAX_DEPTH_MAX,
+                    onSave = { ServiceContainer.prefs.subagentMaxDepth = it }
                 )
-                AgentSettingRow(
+                AgentNumberSetting(
                     icon = Icons.Filled.Psychology,
                     tint = MaterialTheme.colorScheme.secondary,
                     title = stringResource(R.string.agent_settings_subagent_max_tool_calls),
                     desc = stringResource(R.string.agent_settings_subagent_max_tool_calls_desc, SUBAGENT_MAX_TOOL_CALLS_DEFAULT),
-                    trailing = {
-                        NumericInput(
-                            initial = ServiceContainer.prefs.subagentMaxToolCalls.toString(),
-                            min = SUBAGENT_MAX_TOOL_CALLS_MIN,
-                            max = SUBAGENT_MAX_TOOL_CALLS_MAX,
-                            onValid = { ServiceContainer.prefs.subagentMaxToolCalls = it }
-                        )
-                    }
+                    initial = ServiceContainer.prefs.subagentMaxToolCalls,
+                    range = SUBAGENT_MAX_TOOL_CALLS_MIN..SUBAGENT_MAX_TOOL_CALLS_MAX,
+                    onSave = { ServiceContainer.prefs.subagentMaxToolCalls = it }
                 )
-                AgentSettingRow(
+                AgentNumberSetting(
                     icon = Icons.Filled.Workspaces,
                     tint = MaterialTheme.colorScheme.secondary,
                     title = stringResource(R.string.agent_settings_subagent_max_background_runs),
                     desc = stringResource(R.string.agent_settings_subagent_max_background_runs_desc, SUBAGENT_MAX_BACKGROUND_RUNS_DEFAULT),
-                    trailing = {
-                        NumericInput(
-                            initial = ServiceContainer.prefs.subagentMaxBackgroundRuns.toString(),
-                            min = SUBAGENT_MAX_BACKGROUND_RUNS_MIN,
-                            max = SUBAGENT_MAX_BACKGROUND_RUNS_MAX,
-                            onValid = { ServiceContainer.prefs.subagentMaxBackgroundRuns = it }
-                        )
-                    }
+                    initial = ServiceContainer.prefs.subagentMaxBackgroundRuns,
+                    range = SUBAGENT_MAX_BACKGROUND_RUNS_MIN..SUBAGENT_MAX_BACKGROUND_RUNS_MAX,
+                    onSave = { ServiceContainer.prefs.subagentMaxBackgroundRuns = it }
                 )
                 var defaultBackground by remember {
                     mutableStateOf(ServiceContainer.prefs.subagentDefaultBackground)
@@ -621,100 +622,119 @@ fun AgentSettingsScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(bottom = 6.dp, start = 2.dp)
                 )
-                AgentSettingRow(
+                AgentNumberSetting(
                     icon = Icons.Filled.Straighten,
                     tint = MaterialTheme.colorScheme.primary,
                     title = stringResource(R.string.agent_settings_tool_output_chars),
                     desc = stringResource(
                         R.string.agent_settings_tool_output_chars_desc,
-                        AgentToolLimits.MIN_TOOL_OUTPUT_CHARS,
-                        AgentToolLimits.MAX_TOOL_OUTPUT_CHARS,
                         AgentToolLimits.DEFAULT_TOOL_OUTPUT_CHARS
                     ),
-                    trailing = {
-                        NumericInput(
-                            initial = ServiceContainer.prefs.agentToolOutputChars.toString(),
-                            min = AgentToolLimits.MIN_TOOL_OUTPUT_CHARS,
-                            max = AgentToolLimits.MAX_TOOL_OUTPUT_CHARS,
-                            onValid = { ServiceContainer.prefs.agentToolOutputChars = it }
-                        )
-                    }
+                    initial = ServiceContainer.prefs.agentToolOutputChars,
+                    range = AgentToolLimits.MIN_TOOL_OUTPUT_CHARS..AgentToolLimits.MAX_TOOL_OUTPUT_CHARS,
+                    onSave = { ServiceContainer.prefs.agentToolOutputChars = it }
                 )
-                AgentSettingRow(
+                AgentNumberSetting(
                     icon = Icons.AutoMirrored.Filled.Article,
                     tint = MaterialTheme.colorScheme.secondary,
                     title = stringResource(R.string.agent_settings_progress_preview_chars),
                     desc = stringResource(
                         R.string.agent_settings_progress_preview_chars_desc,
-                        AgentToolLimits.MIN_PROGRESS_PREVIEW_CHARS,
-                        AgentToolLimits.MAX_PROGRESS_PREVIEW_CHARS,
                         AgentToolLimits.DEFAULT_PROGRESS_PREVIEW_CHARS
                     ),
-                    trailing = {
-                        NumericInput(
-                            initial = ServiceContainer.prefs.agentProgressPreviewChars.toString(),
-                            min = AgentToolLimits.MIN_PROGRESS_PREVIEW_CHARS,
-                            max = AgentToolLimits.MAX_PROGRESS_PREVIEW_CHARS,
-                            onValid = { ServiceContainer.prefs.agentProgressPreviewChars = it }
-                        )
-                    }
+                    initial = ServiceContainer.prefs.agentProgressPreviewChars,
+                    range = AgentToolLimits.MIN_PROGRESS_PREVIEW_CHARS..AgentToolLimits.MAX_PROGRESS_PREVIEW_CHARS,
+                    onSave = { ServiceContainer.prefs.agentProgressPreviewChars = it }
                 )
             }
         }
     }
 }
 
-/** 最大工具调用次数：数字输入，仅允许数字，合法范围（1-1000）内即时保存。 */
+/** 列表仅展示当前数值，统一在二级弹窗编辑。 */
 @Composable
-private fun ToolCallsInput() {
-    var text by remember {
-        mutableStateOf(ServiceContainer.prefs.agentMaxToolCalls.toString())
-    }
-    OutlinedTextField(
-        value = text,
-        onValueChange = { input ->
-            val filtered = input.filter { it.isDigit() }
-            text = filtered
-            filtered.toIntOrNull()?.let { num ->
-                if (num in MAX_TOOL_CALLS_MIN..MAX_TOOL_CALLS_MAX) {
-                    ServiceContainer.prefs.agentMaxToolCalls = num
-                }
-            }
-        },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        textStyle = MaterialTheme.typography.bodyMedium,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.width(92.dp)
-    )
-}
-
-/** 通用数字输入：仅允许数字，合法范围内即时保存，非法输入仅更新显示不写入。 */
-@Composable
-private fun NumericInput(
-    initial: String,
-    min: Int,
-    max: Int,
-    onValid: (Int) -> Unit
+private fun AgentNumberSetting(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    desc: String,
+    initial: Int,
+    range: IntRange,
+    onSave: (Int) -> Unit
 ) {
-    var text by remember { mutableStateOf(initial) }
-    OutlinedTextField(
-        value = text,
-        onValueChange = { input ->
-            val filtered = input.filter { it.isDigit() }
-            text = filtered
-            filtered.toIntOrNull()?.let { num ->
-                if (num in min..max) {
-                    onValid(num)
+    var current by remember(initial) { mutableIntStateOf(initial) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    AgentSettingRow(
+        icon = icon,
+        tint = tint,
+        title = title,
+        desc = "",
+        modifier = Modifier.clickable { editing = true }
+    ) {
+        Text(current.toString(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(4.dp))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (!editing) return
+
+    // 先编辑草稿，只有保存或按下键盘完成键才写入设置。
+    var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        val text = current.toString()
+        mutableStateOf(TextFieldValue(text, selection = TextRange(0, text.length)))
+    }
+    val valid = draft.text.toIntOrNull()?.takeIf { it in range }
+    val dismiss = { editing = false }
+    val save = {
+        if (valid != null) {
+            onSave(valid)
+            current = valid
+            editing = false
+        }
+    }
+    val focus = remember { FocusRequester() }
+    Dialog(
+        onDismissRequest = dismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(
+            Modifier.fillMaxSize().imePadding().safeDrawingPadding().padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.size(6.dp))
+                    Text(desc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.size(14.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                        label = { Text(stringResource(R.string.agent_settings_number_range, range.first, range.last)) },
+                        isError = valid == null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { save() }),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Spacer(Modifier.size(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = dismiss) { Text(stringResource(R.string.common_cancel)) }
+                        Button(onClick = save, enabled = valid != null) { Text(stringResource(R.string.common_save)) }
+                    }
                 }
             }
-        },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        textStyle = MaterialTheme.typography.bodyMedium,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.width(92.dp)
-    )
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+    }
 }
 
 /**
@@ -849,9 +869,7 @@ private fun AgentSettingRow(
     trailing: @Composable () -> Unit
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -864,16 +882,11 @@ private fun AgentSettingRow(
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold)
             if (desc.isNotBlank()) {
-                Text(
-                    text = desc,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Spacer(Modifier.width(12.dp))

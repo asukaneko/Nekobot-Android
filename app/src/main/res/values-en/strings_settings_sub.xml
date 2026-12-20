@@ -307,7 +307,7 @@
     <string name="agent_settings_title">Agent Settings</string>
     <string name="agent_settings_group_runtime">Runtime Limits</string>
     <string name="agent_settings_max_tool_calls">Max Tool Calls</string>
-    <string name="agent_settings_max_tool_calls_desc">Max tool calls per Agent turn (1–1000, default %1$d)</string>
+    <string name="agent_settings_max_tool_calls_desc">Max tool calls per Agent turn (default %1$d)</string>
     <string name="agent_settings_default_yolo">Enable YOLO by default for new sessions</string>
     <string name="agent_settings_default_yolo_desc">Auto-enable for new sessions; high-risk actions are still blocked</string>
     <string name="agent_settings_overlay">Agent overlay</string>
@@ -337,18 +337,18 @@
     <string name="agent_settings_subagent_max_depth">Max Nesting Depth</string>
     <string name="agent_settings_subagent_max_depth_desc">Max nesting depth for subagent delegation (0 disables, default %1$d)</string>
     <string name="agent_settings_subagent_max_tool_calls">Subagent Tool Limit</string>
-    <string name="agent_settings_subagent_max_tool_calls_desc">Max tool calls inside one subagent (1–500, default %1$d)</string>
+    <string name="agent_settings_subagent_max_tool_calls_desc">Max tool calls inside one subagent (default %1$d)</string>
     <string name="agent_settings_subagent_max_background_runs">Max Background Subagents</string>
-    <string name="agent_settings_subagent_max_background_runs_desc">Max concurrent background subagents (1–10, default %1$d)</string>
+    <string name="agent_settings_subagent_max_background_runs_desc">Max concurrent background subagents (default %1$d)</string>
     <string name="agent_settings_subagent_default_background">Default to Background</string>
     <string name="agent_settings_subagent_default_background_desc">Run subagents in background when the AI does not specify</string>
     <string name="agent_settings_wake_on_notice">Wake on task completion</string>
     <string name="agent_settings_wake_on_notice_desc">Start a new run automatically when a background task finishes</string>
     <string name="agent_settings_group_limits">Output &amp; preview truncation</string>
     <string name="agent_settings_tool_output_chars">Tool output character limit</string>
-    <string name="agent_settings_tool_output_chars_desc">Character cap for each tool result (%1$d–%2$d, default %3$d)</string>
+    <string name="agent_settings_tool_output_chars_desc">Character cap for each tool result (default %1$d)</string>
     <string name="agent_settings_progress_preview_chars">Progress card preview limit</string>
-    <string name="agent_settings_progress_preview_chars_desc">Preview cap for tool args and results on progress cards (%1$d–%2$d, default %3$d)</string>
+    <string name="agent_settings_progress_preview_chars_desc">Preview cap for tool args and results on progress cards (default %1$d)</string>
     <string name="agent_settings_group_toolset_mode">Toolset modes</string>
     <string name="agent_settings_default_mode">Default mode for new sessions</string>
     <string name="agent_settings_default_mode_pick">Choose</string>
@@ -467,4 +467,5 @@
     <string name="style_effects_scope_hint">Only changes the appearance; it does not enable model thinking. For Agent characters, visibility is still controlled by “Show thinking” in chat settings.</string>
     <string name="style_preview_short_user">Morning!</string>
     <string name="style_preview_short_reply">Hi there!</string>
+    <string name="agent_settings_number_range">Range %1$d–%2$d</string>
 </resources>

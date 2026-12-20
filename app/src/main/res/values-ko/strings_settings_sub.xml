@@ -300,7 +300,7 @@
     <string name="agent_settings_title">Agent 설정</string>
     <string name="agent_settings_group_runtime">실행 제한</string>
     <string name="agent_settings_max_tool_calls">최대 도구 호출 횟수</string>
-    <string name="agent_settings_max_tool_calls_desc">턴당 도구 호출 상한(1–1000, 기본 %1$d)</string>
+    <string name="agent_settings_max_tool_calls_desc">턴당 도구 호출 상한(기본 %1$d)</string>
     <string name="agent_settings_default_yolo">새 세션에서 YOLO 기본 활성화</string>
     <string name="agent_settings_default_yolo_desc">새 세션에서 자동 활성화, 고위험 작업은 계속 차단</string>
     <string name="agent_settings_overlay">Agent 오버레이</string>
@@ -330,18 +330,18 @@
     <string name="agent_settings_subagent_max_depth">최대 중첩 깊이</string>
     <string name="agent_settings_subagent_max_depth_desc">서브에이전트 재위임 최대 깊이(0이면 비활성, 기본 %1$d)</string>
     <string name="agent_settings_subagent_max_tool_calls">서브에이전트 도구 상한</string>
-    <string name="agent_settings_subagent_max_tool_calls_desc">서브에이전트별 도구 호출 상한(1–500, 기본 %1$d)</string>
+    <string name="agent_settings_subagent_max_tool_calls_desc">서브에이전트별 도구 호출 상한(기본 %1$d)</string>
     <string name="agent_settings_subagent_max_background_runs">백그라운드 서브에이전트 상한</string>
-    <string name="agent_settings_subagent_max_background_runs_desc">동시 백그라운드 서브에이전트 상한(1–10, 기본 %1$d)</string>
+    <string name="agent_settings_subagent_max_background_runs_desc">동시 백그라운드 서브에이전트 상한(기본 %1$d)</string>
     <string name="agent_settings_subagent_default_background">기본적으로 백그라운드 실행</string>
     <string name="agent_settings_subagent_default_background_desc">AI가 지정하지 않으면 백그라운드로 실행</string>
     <string name="agent_settings_wake_on_notice">작업 완료 시 자동 깨우기</string>
     <string name="agent_settings_wake_on_notice_desc">백그라운드 작업 완료 시 자동으로 결과 보고</string>
     <string name="agent_settings_group_limits">출력 및 미리보기 자르기</string>
     <string name="agent_settings_tool_output_chars">도구 출력 문자 수 상한</string>
-    <string name="agent_settings_tool_output_chars_desc">도구 1회 반환 문자 상한(%1$d–%2$d, 기본 %3$d)</string>
+    <string name="agent_settings_tool_output_chars_desc">도구 1회 반환 문자 상한(기본 %1$d)</string>
     <string name="agent_settings_progress_preview_chars">진행 카드 미리보기 문자 수</string>
-    <string name="agent_settings_progress_preview_chars_desc">진행 카드의 인수·결과 미리보기 상한(%1$d–%2$d, 기본 %3$d)</string>
+    <string name="agent_settings_progress_preview_chars_desc">진행 카드의 인수·결과 미리보기 상한(기본 %1$d)</string>
     <string name="agent_settings_group_toolset_mode">도구 세트 모드</string>
     <string name="agent_settings_default_mode">새 대화 기본 모드</string>
     <string name="agent_settings_default_mode_pick">선택</string>
@@ -460,4 +460,5 @@
     <string name="style_effects_scope_hint">외형만 바꾸며 모델의 생각 기능을 켜지 않아요. Agent 캐릭터의 생각 표시 여부는 계속 채팅 설정의 “생각 표시”로 조절해요.</string>
     <string name="style_preview_short_user">좋은 아침</string>
     <string name="style_preview_short_reply">안녕!</string>
+    <string name="agent_settings_number_range">범위 %1$d~%2$d</string>
 </resources>

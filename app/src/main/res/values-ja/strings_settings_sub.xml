@@ -300,7 +300,7 @@
     <string name="agent_settings_title">Agent 設定</string>
     <string name="agent_settings_group_runtime">実行制限</string>
     <string name="agent_settings_max_tool_calls">最大ツール呼び出し回数</string>
-    <string name="agent_settings_max_tool_calls_desc">1 ターンあたりのツール呼び出し上限（1～1000、既定 %1$d）</string>
+    <string name="agent_settings_max_tool_calls_desc">1 ターンあたりのツール呼び出し上限（既定 %1$d）</string>
     <string name="agent_settings_default_yolo">新しいセッションで YOLO を既定で有効にする</string>
     <string name="agent_settings_default_yolo_desc">新しいセッションで自動有効化。高リスク操作は引き続きブロック</string>
     <string name="agent_settings_overlay">Agent オーバーレイ</string>
@@ -330,18 +330,18 @@
     <string name="agent_settings_subagent_max_depth">最大ネスト深度</string>
     <string name="agent_settings_subagent_max_depth_desc">サブエージェントの再委任の最大深度（0 で無効、既定 %1$d）</string>
     <string name="agent_settings_subagent_max_tool_calls">サブエージェントのツール上限</string>
-    <string name="agent_settings_subagent_max_tool_calls_desc">1 つのサブエージェントのツール呼び出し上限（1～500、既定 %1$d）</string>
+    <string name="agent_settings_subagent_max_tool_calls_desc">1 つのサブエージェントのツール呼び出し上限（既定 %1$d）</string>
     <string name="agent_settings_subagent_max_background_runs">バックグラウンドサブエージェント上限</string>
-    <string name="agent_settings_subagent_max_background_runs_desc">同時に動くバックグラウンドのサブエージェント上限（1～10、既定 %1$d）</string>
+    <string name="agent_settings_subagent_max_background_runs_desc">同時に動くバックグラウンドのサブエージェント上限（既定 %1$d）</string>
     <string name="agent_settings_subagent_default_background">既定でバックグラウンド実行</string>
     <string name="agent_settings_subagent_default_background_desc">AI が指定しない場合はバックグラウンドで実行</string>
     <string name="agent_settings_wake_on_notice">タスク完了時に自動起床</string>
     <string name="agent_settings_wake_on_notice_desc">バックグラウンドタスク完了時に自動で結果を報告</string>
     <string name="agent_settings_group_limits">出力とプレビューの切り詰め</string>
     <string name="agent_settings_tool_output_chars">ツール出力の文字数上限</string>
-    <string name="agent_settings_tool_output_chars_desc">ツール 1 回あたりの返却文字数上限（%1$d～%2$d、既定 %3$d）</string>
+    <string name="agent_settings_tool_output_chars_desc">ツール 1 回あたりの返却文字数上限（既定 %1$d）</string>
     <string name="agent_settings_progress_preview_chars">進捗カードのプレビュー文字数</string>
-    <string name="agent_settings_progress_preview_chars_desc">進捗カードの引数・結果プレビュー上限（%1$d～%2$d、既定 %3$d）</string>
+    <string name="agent_settings_progress_preview_chars_desc">進捗カードの引数・結果プレビュー上限（既定 %1$d）</string>
     <string name="agent_settings_group_toolset_mode">ツールセットモード</string>
     <string name="agent_settings_default_mode">新規会話の既定モード</string>
     <string name="agent_settings_default_mode_pick">選択</string>
@@ -460,4 +460,5 @@
     <string name="style_effects_scope_hint">外観のみを変更し、モデルの思考は有効にしません。Agent キャラクターの思考表示は、引き続きチャット設定の「思考を表示」で切り替えます。</string>
     <string name="style_preview_short_user">おはよう</string>
     <string name="style_preview_short_reply">おはよう！</string>
+    <string name="agent_settings_number_range">範囲 %1$d～%2$d</string>
 </resources>

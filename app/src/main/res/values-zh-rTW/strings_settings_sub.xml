@@ -313,7 +313,7 @@
     <string name="agent_settings_title">Agent 設定</string>
     <string name="agent_settings_group_runtime">運行限制</string>
     <string name="agent_settings_max_tool_calls">最大工具呼叫次數</string>
-    <string name="agent_settings_max_tool_calls_desc">單回合工具呼叫上限（1–1000，預設 %1$d）</string>
+    <string name="agent_settings_max_tool_calls_desc">單回合工具呼叫上限（預設 %1$d）</string>
     <string name="agent_settings_default_yolo">新會話預設開啟 YOLO</string>
     <string name="agent_settings_default_yolo_desc">新會話自動開啟；高風險操作仍會攔截</string>
     <string name="agent_settings_overlay">Agent 懸浮視窗</string>
@@ -343,18 +343,18 @@
     <string name="agent_settings_subagent_max_depth">最大嵌套深度</string>
     <string name="agent_settings_subagent_max_depth_desc">子代理可再委派的層級（0 為禁止，預設 %1$d）</string>
     <string name="agent_settings_subagent_max_tool_calls">子代理工具上限</string>
-    <string name="agent_settings_subagent_max_tool_calls_desc">單個子代理的工具呼叫上限（1–500，預設 %1$d）</string>
+    <string name="agent_settings_subagent_max_tool_calls_desc">單個子代理的工具呼叫上限（預設 %1$d）</string>
     <string name="agent_settings_subagent_max_background_runs">後台子代理上限</string>
-    <string name="agent_settings_subagent_max_background_runs_desc">同時運行的後台子代理上限（1–10，預設 %1$d）</string>
+    <string name="agent_settings_subagent_max_background_runs_desc">同時運行的後台子代理上限（預設 %1$d）</string>
     <string name="agent_settings_subagent_default_background">預設後台運行</string>
     <string name="agent_settings_subagent_default_background_desc">AI 未指定時，子代理是否預設後台執行</string>
     <string name="agent_settings_wake_on_notice">任務完成自動喚醒</string>
     <string name="agent_settings_wake_on_notice_desc">後台任務完成且會話空閒時，自動匯報結果</string>
     <string name="agent_settings_group_limits">輸出與預覽截斷</string>
     <string name="agent_settings_tool_output_chars">工具輸出截斷字符數</string>
-    <string name="agent_settings_tool_output_chars_desc">工具單次返回的字元上限（%1$d–%2$d，預設 %3$d）</string>
+    <string name="agent_settings_tool_output_chars_desc">工具單次返回的字元上限（預設 %1$d）</string>
     <string name="agent_settings_progress_preview_chars">進度卡工具預覽字符數</string>
-    <string name="agent_settings_progress_preview_chars_desc">進度卡工具參數與結果的預覽上限（%1$d–%2$d，預設 %3$d）</string>
+    <string name="agent_settings_progress_preview_chars_desc">進度卡工具參數與結果的預覽上限（預設 %1$d）</string>
     <string name="agent_settings_group_toolset_mode">工具集模式</string>
     <string name="agent_settings_default_mode">新會話預設模式</string>
     <string name="agent_settings_default_mode_pick">選擇</string>
@@ -473,4 +473,5 @@
     <string name="style_effects_scope_hint">只改變外觀，不開啟模型思考。Agent 角色仍由聊天設定中的「顯示思考」控制是否顯示。</string>
     <string name="style_preview_short_user">早安</string>
     <string name="style_preview_short_reply">早安！</string>
+    <string name="agent_settings_number_range">範圍 %1$d–%2$d</string>
 </resources>
