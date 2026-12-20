@@ -40,7 +40,7 @@ internal data class ChatMediaPreview(val source:ImageSource,val mime:String)
                     setVideoPath(requireNotNull(media.source.file).absolutePath)
                 }},modifier=Modifier.fillMaxSize().padding(top=56.dp,bottom=24.dp).testTag("video-original-player"))
                 if(error.isNotBlank())Text(error,Modifier.align(Alignment.BottomCenter).padding(24.dp),style=MaterialTheme.typography.bodySmall)
-                TextButton(onClick=onClose,modifier=Modifier.align(Alignment.TopEnd).statusBarsPadding().testTag("video-viewer-close")){Text("关闭")}
+                SoftTextButton(onClick=onClose,modifier=Modifier.align(Alignment.TopEnd).statusBarsPadding().testTag("video-viewer-close")){Text("关闭")}
             }
         }
     }

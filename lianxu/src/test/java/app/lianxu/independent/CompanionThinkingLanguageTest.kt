@@ -5,12 +5,13 @@ import org.junit.Test
 
 class CompanionThinkingLanguageTest {
     @Test fun defaultOrBlankUsesTheApprovedBodyOnceInTheFooter() {
-        val expected = "内部思考（思维链）全程用简体中文，直接站在「我」自己的性格、脾气和心境里顺着想；想到对方就用平时的称呼，不冒出「用户」或英文分析，别列提纲也别像助手审题。小事顺着接，重要的事想透再回，拿不准的感受或回忆别当成事实。就算中途查了记忆或约了事，接着想也继续用中文、用自己的口吻；想完自然收住，正文只留真正像你会说出口的话。"
+        val expected = "心里想事情全程用简体中文，直接站在你自己的性格、情绪和当下心境里顺着想，想到{{user}}就按平时习惯的方式叫；想清楚直接开口说给{{user}}听。"
         assertEquals(expected,CompanionPrompt.DEFAULT_THINKING_BODY)
         for (raw in listOf("", " \n\t")) {
             val sent = assemble(raw)
-            assertEquals(expected,thinkingBody(sent))
+            assertEquals(expected.replace("{{user}}","小星"),thinkingBody(sent))
             assertEquals("你好",sent.messages.single { it.role=="user" }.content)
+            assertFalse("默认思考段不留未展开的占位符",thinkingBody(sent).contains("{{"))
         }
     }
 
@@ -77,20 +78,20 @@ class CompanionThinkingLanguageTest {
             val request=(CompanionPrompt.build(Friend("cn","林间","合成角色"),
                 RolePrompts(),emptyList(),"你好",refs) as PromptBuild.Ready).request
             val header=request.messages.first().content
-            val language=CompanionPrompt.thinkingLanguage("林间")
+            val language=CompanionPrompt.thinkingLanguage("林间","旅人")
             assertTrue(request.messages.last().content.endsWith(language))
             assertFalse(language.contains('【'));assertFalse(language.contains('】'))
-            val memory=if(remembered)CompanionPrompt.REMEMBERING_GUIDANCE else CompanionPrompt.REMEMBERING_EMPTY
-            assertTrue(memory.contains("必要时可以翻一翻之前的聊天记录。"))
-            assertTrue(memory.contains("翻了就直说是翻了记录，别装作一直记得。"))
-            assertTrue(memory.contains("纠正过你的事"));assertFalse(memory.contains("agent_"))
+            val memory=CompanionPrompt.REMEMBERING_GUIDANCE
+            assertEquals(!remembered,request.messages.drop(1).any{CompanionPrompt.REMEMBERING_EMPTY in it.content})
+            assertTrue(memory.contains("想核对以前聊过的事，可以顺手翻一下聊天记录。"))
+            assertTrue(memory.contains("手头记得的旧事可以自然带进聊天里"));assertFalse(memory.contains("agent_"))
             assertTrue(header.contains(memory.replace("{{user}}","旅人")))
             val tool=mapOf<String,Any>("type" to "function","function" to mapOf("name" to "agent_memory_update"))
             val sent=CompanionPrompt.forSend(request,listOf(tool))
             val expected=header.replace(CompanionPrompt.NO_MEMORY_TOOLS,"本次仅提供记忆写入工具，不能调用记忆回查工具；记下之前仍要核对来源和版本，并遵守保护要求。")
                 .removeSuffix("\n").removeSuffix(request.messages.first().toolInstructions.single().text)+"\n"
             assertEquals(expected,sent.messages.first().content)
-            assertEquals(CompanionPrompt.DEFAULT_THINKING_BODY,thinkingBody(sent))
+            assertEquals(CompanionPrompt.DEFAULT_THINKING_BODY.replace("{{user}}","旅人"),thinkingBody(sent))
         }
     }
 }

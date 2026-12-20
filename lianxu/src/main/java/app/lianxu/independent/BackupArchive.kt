@@ -94,7 +94,7 @@ internal object BackupArchive {
                 val old=RoleArchive.validate(raw);require(old.scope==manifest["scope"].asString){"导出范围不一致"}
                 zip.close();work.close();return Package(JsonObject().apply{add("roles",JsonArray());addProperty("scope","role")},emptyMap(),old.digest,old)
             }
-            require(manifest.keySet()==setOf("format","version","files")&&manifest["format"].asString=="lianxu-backup"&&RoleArchive.integer(manifest["version"])==2L){"不支持的备份格式或版本"}
+            require(manifest.keySet()==setOf("format","version","files")&&manifest["format"].asString=="lianxu-backup"&&RoleArchive.integer(manifest["version"]) in 2L..3L){"不支持的备份格式或版本"}
             val listed=manifest["files"].asJsonArray;require(listed.size()==entries.size-1&&listed.size()>0){"备份清单数量不符"}
             var metadata:JsonObject?=null
             val seen=hashSetOf<String>();val digests=linkedMapOf<String,String>()
@@ -111,7 +111,15 @@ internal object BackupArchive {
                 val hash=zip.getInputStream(e).use{BackupAssetIO.copy(it,sink,e.size,valid)}
                 require(hash==f["sha256"].asString&&crc.value==e.crc){"备份校验失败"};digests[name]=hash
             }
-            val root=requireNotNull(metadata){"缺少备份资料"};validateRoot(root);RetiredRelationshipData.stripBackup(root)
+            val root=requireNotNull(metadata){"缺少备份资料"};validateRoot(root)
+            val version=RoleArchive.integer(manifest["version"])
+            for(role in root.getAsJsonArray("roles")){
+                val tables=role.asJsonObject["tables"]?.asJsonObject ?: continue
+                val inner=setOf("inner_events","inner_evidence","inner_legacy")
+                if(version==3L)require(tables.keySet().containsAll(inner)){"内心记录备份缺表"}
+                else require(tables.keySet().none{it in inner}){"旧版本清单不能携带内心记录"}
+            }
+            RetiredRelationshipData.stripBackup(root)
             val assets=entries.filterKeys{assetPath.matches(it)}
             val files=ZipBackupAssets(work,zip,assets.mapValues{it.value.name},assets.mapValues{it.value.size})
             val hash=MessageDigest.getInstance("SHA-256");digests.toSortedMap().forEach{(n,v)->hash.update(n.toByteArray(Charsets.UTF_8));hash.update(0.toByte());hash.update(v.toByteArray(Charsets.US_ASCII))}
@@ -136,7 +144,7 @@ internal object BackupArchive {
         for(name in assets.keys){valid();hashes[name]=BackupAssetIO.hash(assets,name,valid)}
         val manifest=JsonObject().apply{
             addProperty("format","lianxu-backup")
-            addProperty("version",2)
+            addProperty("version",if(root["roles"].asJsonArray.any{it.asJsonObject["tables"]?.asJsonObject?.has("inner_events")==true})3 else 2)
             add("files",JsonArray().apply{hashes.forEach{(name,hash)->add(JsonObject().apply{
                 addProperty("path",name)
                 addProperty("size",if(name=="backup.json")size else BackupAssetIO.length(assets,name))

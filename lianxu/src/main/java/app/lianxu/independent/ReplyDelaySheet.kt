@@ -66,7 +66,7 @@ import kotlinx.coroutines.launch
                     if(help)DelayExplanation { help=false }
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick=dismiss,modifier=Modifier.semantics { contentDescription="关闭" }) {
+                SoftIconButton(onClick=dismiss,modifier=Modifier.semantics { contentDescription="关闭" }) {
                     Box(Modifier.size(30.dp).background(Chrome,CircleShape),contentAlignment=Alignment.Center){Text("×",color=Muted,fontSize=20.sp)}
                 }
             }
@@ -125,8 +125,8 @@ import kotlinx.coroutines.launch
                 }
             }
             if(failure)Text("保存失败，请重试",color=MaterialTheme.colorScheme.error)
-            Button(shape=RoundedCornerShape(14.dp),enabled=seconds!=null && !saving,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),onClick={
-                val value=seconds?:return@Button
+            SoftButton(shape=RoundedCornerShape(14.dp),enabled=seconds!=null && !saving,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),onClick={
+                val value=seconds?:return@SoftButton
                 saving=true
                 scope.launch { try { save(value) } catch(e:android.database.SQLException){failure=true} finally {saving=false} }
             }) { Text("保存") }

@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
         shape=RoundedCornerShape(14.dp),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
         visualTransformation=if(visible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon={
-            IconButton({visible=!visible},Modifier.testTag("$tag-visibility").semantics {
+            SoftIconButton({visible=!visible},Modifier.testTag("$tag-visibility").semantics {
                 contentDescription=if(visible) "隐藏密码" else "显示密码"
             }) { ControlIcon(if(visible) "eye-off" else "eye",Muted,20.dp) }
         })

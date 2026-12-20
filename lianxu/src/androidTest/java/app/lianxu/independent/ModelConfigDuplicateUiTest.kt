@@ -99,6 +99,13 @@ class ModelConfigDuplicateUiTest {
 
     private fun tag(id: String) = ui.onNodeWithTag(id)
     private fun click(id: String) = tag(id).performScrollTo().performClick()
+    /** 面板行在独立窗口里，按「已显示」核对后直接点；不借用主表单的滚动祖先。 */
+    private fun tapSheet(id: String) = tag(id).assertIsDisplayed().performClick()
+    /** 设为默认、复制和删除已按批准稿收进顶栏「…」的配置操作面板。 */
+    private fun openMore() {
+        tag("config-more").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("config-more-sheet").fetchSemanticsNodes().isNotEmpty() }
+    }
     private fun field(id: String, value: String) = tag(id).performScrollTo().performTextReplacement(value)
     private fun closeKeyboard() {
         ui.activityRule.scenario.onActivity { activity ->
@@ -109,14 +116,18 @@ class ModelConfigDuplicateUiTest {
         ui.waitForIdle()
     }
     private fun duplicate(source: ModelConfig, expected: String): ModelConfig {
-        click("config-duplicate-${source.id}")
+        openMore()
+        tapSheet("config-duplicate-${source.id}")
         ui.waitUntil(10000) { !state.busy && state.configs.any { it.name == expected } }
         val copy = vault.list().single { it.name == expected }
-        tag("config-duplicate-${copy.id}").assertExists()
         tag("config-duplicate-toast").assertTextEquals("复制成功").assertIsDisplayed()
         assertEquals(source.copy(id = copy.id, name = expected), copy)
         assertEquals(vault.secret(source.id), vault.secret(copy.id))
         assertNull(state.tests[copy.id])
+        openMore()
+        tag("config-duplicate-${copy.id}").assertExists()
+        tag("config-more-close").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("config-more-sheet").fetchSemanticsNodes().isEmpty() }
         return copy
     }
 
@@ -132,6 +143,7 @@ class ModelConfigDuplicateUiTest {
         assertTrue(state.tests[chat.id]?.ok == true)
         tag("config-name").assertTextContains(copy.name)
         field("config-model", "another-chat")
+        closeKeyboard()
         click("config-advanced")
         field("config-context", "70000")
         field("config-output", "4200")
@@ -165,7 +177,10 @@ class ModelConfigDuplicateUiTest {
         ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         tag("config-duplicate-toast").assertDoesNotExist()
+        // 回到前台后，副本仍能在「…」面板里继续操作。
+        openMore()
         tag("config-duplicate-${copy.id}").assertExists()
+        tag("config-more-close").performClick()
         assertEquals(before, selections())
     }
 
@@ -175,10 +190,10 @@ class ModelConfigDuplicateUiTest {
     private fun captureActions(night: Boolean) {
         ui.runOnIdle { dark = night }
         click("config-edit-chat")
-        tag("config-delete-chat").performScrollTo()
-        tag("config-editor").performTouchInput { swipeUp() }
+        openMore()
         fun actions(id: String) {
-            val viewport = tag("duplicate-viewport").assertWidthIsEqualTo(320.dp).getUnclippedBoundsInRoot()
+            // 面板是独立窗口，按面板自身的边界核对行高、间距与单行文字。
+            val viewport = tag("config-more-sheet").getUnclippedBoundsInRoot()
             val buttons = listOf("default", "duplicate", "delete").map { action ->
                 val button = tag("config-$action-$id").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
                 val node = button.fetchSemanticsNode()
@@ -206,8 +221,12 @@ class ModelConfigDuplicateUiTest {
         }
         shot("actions")
         actions(chat.id)
+        tag("config-more-close").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithTag("config-more-sheet").fetchSemanticsNodes().isEmpty() }
         val copy = duplicate(chat, "日常聊天 · 副本")
+        openMore()
         actions(copy.id)
+        tag("config-more-close").performClick()
         shot("success")
         ui.mainClock.advanceTimeBy(2500)
         tag("config-duplicate-toast").assertDoesNotExist()

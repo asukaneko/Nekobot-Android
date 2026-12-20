@@ -75,7 +75,7 @@ internal fun importRoleRows(pack:BackupArchive.Package):List<ImportRoleRow> {
             val button=Modifier.fillMaxWidth().heightIn(min=48.dp)
             val confirm=impact!=null
             val overwrite=confirm&&replace
-            Button(onClick=if(confirm) apply else preview,
+            SoftButton(onClick=if(confirm) apply else preview,
                 enabled=enabled&&(confirm||!needsTarget||target.isNotBlank()),
                 modifier=button.testTag(if(confirm) "archive-import" else "archive-preview"),
                 shape=RoundedCornerShape(15.dp),colors=ButtonDefaults.buttonColors(

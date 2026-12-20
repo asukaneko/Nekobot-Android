@@ -128,22 +128,22 @@ private class StudioPlayer(private val cache:File) {
     ToolboxPage(page.title,back,"voice-studio-page") {
             VoiceSection(if(page==VoicePage.CLONE)"参考录音" else "音色描述") {
                 if(page==VoicePage.CLONE) {
-                    OutlinedButton({picker.launch(arrayOf("audio/*"))},enabled=!busy){Text("选择本地录音")}
+                    SoftOutlinedButton({picker.launch(arrayOf("audio/*"))},enabled=!busy){Text("选择本地录音")}
                     picked?.let { recording->
                         Text("已导入 · ${recording.durationMs/1000} 秒")
-                        OutlinedButton({runAction{player.playLocal(recording.file,finished);playing=true;heard=true}},enabled=!busy){Text("本地试听")}
+                        SoftOutlinedButton({runAction{player.playLocal(recording.file,finished);playing=true;heard=true}},enabled=!busy){Text("本地试听")}
                         Row(Modifier.fillMaxWidth().toggleable(rights,enabled=heard&&!busy,onValueChange={rights=it}).heightIn(min=48.dp),
                             verticalAlignment=Alignment.CenterVertically) {
                             Checkbox(rights,null,enabled=heard&&!busy);Spacer(Modifier.width(8.dp));Text("我有权使用这段录音")
                         }
-                        OutlinedButton({confirm=true},enabled=connected&&heard&&rights&&!busy){Text("上传并生成预览")}
+                        SoftOutlinedButton({confirm=true},enabled=connected&&heard&&rights&&!busy){Text("上传并生成预览")}
                     }
                     Text("选择文件仅在本机读取。录音至少 3 秒，最大 5 MB。",color=Muted)
                 }else{
                     if(page==VoicePage.REMIX)Text("原音色 · ${source?.name.orEmpty()}")
                     OutlinedTextField(details,{details=it;candidate=null;saved=false},enabled=!busy,label={Text("描述想要的声音")},modifier=Modifier.fillMaxWidth())
                     val limit=if(page==VoicePage.DESIGN)500 else 1000
-                    OutlinedButton({runAction{
+                    SoftOutlinedButton({runAction{
                         candidate=if(page==VoicePage.DESIGN)studio.design(owner,details.trim()) else studio.remix(owner,requireNotNull(source),details.trim())
                         saved=false;name=""
                     }},enabled=connected&&!busy&&details.trim().length in 3..limit){Text("生成预览")}
@@ -153,9 +153,9 @@ private class StudioPlayer(private val cache:File) {
             candidate?.let { result->
                 VoiceSection("音色预览") {
                     if(result.needsVerification)Text("服务商要求验证此音色，完成验证后再保存。",color=Muted)
-                    OutlinedButton({runAction{play(studio.preview(result))}},enabled=!busy&&!saved&&!result.needsVerification){Text("试听预览")}
+                    SoftOutlinedButton({runAction{play(studio.preview(result))}},enabled=!busy&&!saved&&!result.needsVerification){Text("试听预览")}
                     OutlinedTextField(name,{name=it},enabled=!busy&&!saved,label={Text("新音色名称")},modifier=Modifier.fillMaxWidth())
-                    OutlinedButton({runAction{
+                    SoftOutlinedButton({runAction{
                         studio.saveAs(result,name.trim());saved=true
                         try{account.refresh();status="已另存为新音色"}
                         catch(e:CancellationException){throw e}
@@ -163,13 +163,13 @@ private class StudioPlayer(private val cache:File) {
                     }},enabled=!saved&&!busy&&!result.needsVerification&&name.trim().length in 1..80){Text(if(saved)"已保存" else "另存为新音色")}
                 }
             }
-        if(playing)TextButton({player.stop();playing=false}){Text("停止播放")}
+        if(playing)SoftTextButton({player.stop();playing=false}){Text("停止播放")}
         if(busy)LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
         if(status.isNotEmpty())Text(status,Modifier.testTag("voice-studio-status"),color=Muted)
         Text("在线试听和生成使用 BreezeBlue 账户额度。",style=MaterialTheme.typography.bodySmall,color=Muted)
     }
     if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text("上传参考录音？")},text={Text("选中的录音将发送给 BreezeBlue，用于生成克隆预览。")},
-        dismissButton={TextButton({confirm=false}){Text("取消")}},confirmButton={TextButton({
+        dismissButton={SoftTextButton({confirm=false}){Text("取消")}},confirmButton={SoftTextButton({
             confirm=false
             val recording=picked
             if(heard&&rights&&recording!=null)runAction{candidate=studio.clone(owner,recording,true);saved=false;name=""}

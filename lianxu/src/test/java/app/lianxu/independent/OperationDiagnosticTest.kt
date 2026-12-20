@@ -71,9 +71,9 @@ class OperationDiagnosticTest {
         val ref = ChatImageRef(secret, 1, secret, "image/jpeg", secret, 1, 1)
         val io = IOException(secret)
         withContext(Diagnostics.linkedContext(mapOf("turn" to turn.id, "attempt" to turn.attempt, "request_number" to 1L))) {
-            WholeImageDelivery.prepare(ctx, emptyList(), { throw io }) {}.close()
+            WholeImageDelivery.prepare(ctx, emptyList(), { throw io }, valid = {}).close()
             VideoDelivery.prepare(ctx, emptyList(), true, { throw io }, {}) {}.close()
-            assertSame(io, runCatching { WholeImageDelivery.prepare(ctx, listOf(ref,ref), { throw io }) {} }.exceptionOrNull())
+            assertSame(io, runCatching { WholeImageDelivery.prepare(ctx, listOf(ref,ref), { throw io }, valid = {}) }.exceptionOrNull())
             for (frames in listOf(false,true)) {
                 assertSame(io, runCatching { VideoDelivery.prepare(ctx,listOf(ref),frames,{ throw io },{}) {} }.exceptionOrNull())
             }

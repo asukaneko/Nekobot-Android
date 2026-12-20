@@ -48,10 +48,11 @@ class RoleCreationPolishUiTest {
     private var damagedSelections:ByteArray?=null
     private val calls=AtomicInteger()
     private val directoryCalls=AtomicInteger()
-    private var directoryReply:CompletableDeferred<ConfigResult>?=null
-    private var expectsDirectory=false
+    private val probeCalls=AtomicInteger()
+    private val probeKeys=ConcurrentLinkedQueue<String>()
+    private val probeExpected=ConcurrentLinkedQueue<String>()
+    private val probeGates=ConcurrentLinkedQueue<CompletableDeferred<TextChatResult>>()
     private var testFailed=false
-    private var expectedDirectoryKey="synthetic-not-a-real-credential"
     private val replies=ConcurrentLinkedQueue<CompletableDeferred<TextChatResult>>()
     private val gates=ConcurrentLinkedQueue<CompletableDeferred<TextChatResult>>()
     private val requests=ConcurrentLinkedQueue<TextChatRequest>()
@@ -67,10 +68,21 @@ class RoleCreationPolishUiTest {
     private val vision=config("polish-vision","合成识图（仅测试）")
     private fun pending()=CompletableDeferred<TextChatResult>().also{replies.add(it);gates.add(it)}
     private fun success(value:RoleCreationText=polished)=pending().apply{complete(TextChatResult.Success(Gson().toJson(value)))}
+    /** 连接测试现在真让模型回一句话；脚本化探针只记录密钥与请求形态，绝不打开网络。 */
+    private fun probeGate(expectedKey:String)=CompletableDeferred<TextChatResult>().also{probeExpected.add(expectedKey);probeGates.add(it)}
+    private val probeClient=object:TextChatClient{
+        override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
+            probeCalls.incrementAndGet();probeKeys.add(key)
+            assertEquals("探针必须使用这次请求解析出的密钥",checkNotNull(probeExpected.poll()){"No synthetic probe queued"},key)
+            assertEquals("探针按这份配置的聊天生成上限发送",config.outputTokens,request.outputLimit)
+            assertTrue("探针必须是一次真实的一句话请求",request.messages.any{it.role=="user"&&it.content.contains("OK-")})
+            val gate=checkNotNull(probeGates.poll()){"No synthetic probe queued"}
+            return withContext(NonCancellable){gate.await()}
+        }
+    }
 
     @get:Rule(order=0)val fixture=object:TestWatcher(){
         override fun starting(description:Description){
-            expectsDirectory=description.methodName.startsWith("lateConnectionResult")||description.methodName in setOf("savedProbeAndKeyRotationShareOneCommit","failedNewProbeWriteShowsUntestedImmediatelyOnReturn")
             namespace="role-polish-${System.nanoTime()}"
             oldDb=AppServices.databaseName;oldVault=AppServices.vaultNamespace;oldClient=AppServices.createTextClient
             AppServices.databaseName="$namespace.db";AppServices.vaultNamespace=namespace
@@ -105,13 +117,14 @@ class RoleCreationPolishUiTest {
         override fun finished(description:Description){
             if(::app.isInitialized)app.creationPolisher.cancel()
             gates.forEach{it.complete(TextChatResult.Failure(ChatFailure.NETWORK))}
+            probeGates.forEach{it.complete(TextChatResult.Failure(ChatFailure.NETWORK))}
             try{
                 damagedSelections?.let{File(context.noBackupFilesDir,"$namespace/purpose-selections").writeBytes(it)}
                 if(::vault.isInitialized)vault.list().forEach{vault.delete(it.id)}
                 if(::app.isInitialized)app.processing.store.close()
                 context.deleteDatabase("$namespace.db");File(context.noBackupFilesDir,namespace).deleteRecursively()
             }finally{AppServices.databaseName=oldDb;AppServices.vaultNamespace=oldVault;AppServices.createTextClient=oldClient}
-            if(!testFailed)assertEquals("Only the delayed synthetic probe may request a directory",if(expectsDirectory)1 else 0,directoryCalls.get())
+            if(!testFailed)assertEquals("No directory request is allowed in this suite",0,directoryCalls.get())
         }
     }
     @get:Rule(order=1)val ui=createAndroidComposeRule<LianxuActivity>(effectContext=object:MotionDurationScale{override val scaleFactor get()=scale})
@@ -121,21 +134,11 @@ class RoleCreationPolishUiTest {
             configState=ViewModelProvider(activity,object:ViewModelProvider.Factory{
                 @Suppress("UNCHECKED_CAST")override fun <T:ViewModel> create(modelClass:Class<T>):T=ModelConfigState(activity.application,object:ModelDirectoryClient{
                     override suspend fun request(config:ModelConfig,key:String,fetchModels:Boolean):ConfigResult{
-                        directoryCalls.incrementAndGet();assertEquals(expectedDirectoryKey,key)
-                        return checkNotNull(directoryReply){"No network allowed"}.await()
+                        directoryCalls.incrementAndGet();error("No directory request is allowed")
                     }
                 },namespace) as T
             })[ModelConfigState::class.java]
-            configState.testClient=object : TextChatClient {
-                override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
-                    directoryCalls.incrementAndGet()
-                    assertEquals(expectedDirectoryKey,key)
-                    return when(checkNotNull(directoryReply) { "No network allowed" }.await()) {
-                        is ConfigResult.Success -> TextChatResult.Success("合成连接回执")
-                        is ConfigResult.Failure -> TextChatResult.Failure(ChatFailure.NETWORK)
-                    }
-                }
-            }
+            configState.testClient=probeClient
         }
         ui.waitUntil(15000){app.ready};ui.waitForIdle();vault=ModelVault(context,namespace,app.processing.store)
     }
@@ -167,6 +170,25 @@ class RoleCreationPolishUiTest {
         next()
         if (withKeyboard) ui.waitUntil(5000) { !imeVisible() }
         ui.onNodeWithTag("create-step-model").assertExists();ui.waitUntil(10000){app.creationPolisher.checked}
+    }
+    /** 创建引导之外的正式入口：首页底栏「设置」→「大模型配置」。 */
+    private fun enterHome(){
+        if(ui.onAllNodesWithTag("first-encounter").fetchSemanticsNodes().isNotEmpty())ui.onNodeWithTag("first-encounter").performClick()
+        ui.waitUntil(15000){ui.onAllNodesWithTag("first-encounter-enter-home").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("first-encounter-enter-home").performClick()
+        ui.waitUntil(15000){ui.onAllNodesWithTag("tab-2").fetchSemanticsNodes().isNotEmpty()}
+    }
+    private fun openModels(){
+        enterHome()
+        ui.onNodeWithTag("tab-2").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("settings-models").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("settings-models").performScrollTo().performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithTag("config-overview").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(10000){configState.configs.any{it.id==chat.id}}
+    }
+    private fun hideIme(){
+        ui.runOnIdle{WindowInsetsControllerCompat(ui.activity.window,ui.activity.window.decorView).hide(WindowInsetsCompat.Type.ime())}
+        ui.waitUntil(5000){ViewCompat.getRootWindowInsets(ui.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime())!=true}
     }
     private fun polish(){ui.onNodeWithTag("create-polish").performScrollTo().performClick();ui.waitUntil(15000){ui.onAllNodesWithTag("polish-definition").fetchSemanticsNodes().isNotEmpty()};ui.onNodeWithTag("polish-definition").assertExists()}
     private fun original(){ui.onNodeWithTag("create-use-original").performScrollTo().performClick();ui.onNodeWithTag("create-step-confirm").assertExists()}
@@ -348,17 +370,18 @@ class RoleCreationPolishUiTest {
     }
     private fun delayedConnectionAfterRotation(keepNewerRecord:Boolean){
         ui.waitUntil(10000){configState.configs.any{it.id==chat.id}}
-        val gate=CompletableDeferred<ConfigResult>();directoryReply=gate
-        ui.runOnIdle{configState.request(chat,"",false)};ui.waitUntil(10000){directoryCalls.get()==1}
+        val gate=probeGate(key)
+        ui.runOnIdle{configState.request(chat,"",false)};ui.waitUntil(10000){probeCalls.get()==1}
         vault.save(chat,"synthetic-rotated-during-probe")
         val statuses=ModelStatusStore(app.processing.store,vault.statusNamespace)
         val newer=ModelTestRecord(1000L,chat.baseUrl,chat.modelId,false,"synthetic-newer-key-result")
         runBlocking{if(keepNewerRecord)statuses.saveTest(chat.id,newer)else statuses.clearTest(chat.id)}
-        gate.complete(ConfigResult.Success())
+        gate.complete(TextChatResult.Success("OK-1a2b"))
         ui.waitUntil(10000){!configState.testing&&configState.status.contains("结果未采用")}
         assertEquals(ProbePhase.UNTESTED,configState.probe.phase)
         assertFalse(configState.connections.containsKey(chat.id));assertFalse(configState.tests.containsKey(chat.id))
         assertEquals(if(keepNewerRecord)newer else null,runBlocking{statuses.test(chat.id)})
+        assertEquals("探针只见过轮换前的密钥",listOf(key),probeKeys.toList())
         assertEquals("synthetic-rotated-during-probe",vault.secret(chat.id));otherPurposes();assertEquals(0,calls.get())
     }
     @Test fun lateConnectionResultCannotMarkRotatedKeyTested(){delayedConnectionAfterRotation(false)}
@@ -395,9 +418,10 @@ class RoleCreationPolishUiTest {
         ui.waitUntil(10000){configState.configs.any{it.id==chat.id}}
         val draft=chat.copy(name="合成并发保存（仅测试）")
         if(keepProbe){
-            directoryReply=CompletableDeferred<ConfigResult>().apply{complete(ConfigResult.Success())}
+            probeGate(key).complete(TextChatResult.Success("OK-1a2b"))
             ui.runOnIdle{configState.request(draft,key,false)}
             ui.waitUntil(10000){!configState.testing&&configState.probe.phase==ProbePhase.REACHABLE}
+            assertEquals("保存前必须有一次真实的合成探针",1,probeCalls.get())
         }
         val statuses=ModelStatusStore(app.processing.store,vault.statusNamespace)
         val newer=ModelTestRecord(2000L,draft.baseUrl,draft.modelId,true,"synthetic-new-key-test")
@@ -449,20 +473,23 @@ class RoleCreationPolishUiTest {
         runBlocking{statuses.saveTest(chat.id,old)};ui.runOnIdle{configState.refresh()}
         ui.waitUntil(10000){configState.tests[chat.id]==old}
         ui.onNodeWithTag("config-overview").performScrollToNode(hasTestTag("config-edit-${chat.id}"))
+        ui.onNodeWithTag("config-edit-${chat.id}").assertTextContains("上次测试通过",substring=true)
         ui.onNodeWithTag("config-edit-${chat.id}").performClick()
         waitForSavedSyntheticKey(key)
-        expectedDirectoryKey="synthetic-tested-new-key"
-        ui.onNodeWithTag("config-key").performScrollTo().performTextReplacement(expectedDirectoryKey)
-        directoryReply=CompletableDeferred<ConfigResult>().apply{complete(ConfigResult.Success())}
-        ui.runOnIdle{configState.request(chat,expectedDirectoryKey,false)}
+        val newKey="synthetic-tested-new-key"
+        probeGate(newKey).complete(TextChatResult.Success("OK-1a2b"))
+        ui.onNodeWithTag("config-key").performScrollTo().performTextReplacement(newKey)
+        hideIme()
+        ui.onNodeWithTag("config-test").performScrollTo().performClick()
         ui.waitUntil(10000){!configState.testing&&configState.probe.phase==ProbePhase.REACHABLE}
+        assertEquals("探针必须用编辑器里刚输入的新密钥",listOf(newKey),probeKeys.toList())
         app.processing.store.writableDatabase.execSQL("CREATE TRIGGER synthetic_pending_failure BEFORE INSERT ON preferences WHEN NEW.key LIKE 'model-status:%:test:%' BEGIN SELECT RAISE(FAIL, 'synthetic pending failure'); END")
         ui.onNodeWithTag("config-save").performClick()
         // Let a separately queued overview refresh race the partial save.
         ui.runOnIdle{configState.refresh()}
         ui.waitUntil(10000){!configState.saving&&configState.statusError}
         runBlocking{withTimeout(10000){configState.viewModelScope.coroutineContext[Job]!!.children.toList().joinAll()}}
-        assertEquals(expectedDirectoryKey,vault.secret(chat.id));assertNull(runBlocking{statuses.test(chat.id)})
+        assertEquals(newKey,vault.secret(chat.id));assertNull(runBlocking{statuses.test(chat.id)})
         ui.onNodeWithTag("config-back").performClick()
         ui.onNodeWithTag("config-overview").performScrollToNode(hasTestTag("config-edit-${chat.id}"))
         ui.onNodeWithTag("config-edit-${chat.id}").assertTextContains("未测通",substring=true)

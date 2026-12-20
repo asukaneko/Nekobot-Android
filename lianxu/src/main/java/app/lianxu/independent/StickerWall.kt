@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -43,22 +45,28 @@ import kotlinx.coroutines.*
     modifier:Modifier,first:()->Unit,tap:(StickerEntry)->Unit,hold:(StickerEntry)->Unit) {
     val shape=RoundedCornerShape(12.dp);val line=Line;val accent=GreenText
     LazyVerticalGrid(GridCells.Fixed(4),modifier.testTag(if(manager)"sticker-wall" else "sticker-tray"),
-        contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         item(key="add"){
-            Box(Modifier.aspectRatio(1f).drawBehind{drawRoundRect(line,cornerRadius=CornerRadius(12.dp.toPx()),style=Stroke(1.dp.toPx(),pathEffect=PathEffect.dashPathEffect(floatArrayOf(8f,6f))))}
-                .clip(shape).clickable(enabled=!organize,onClick=first).testTag(if(manager)"sticker-import" else "sticker-manage"),contentAlignment=Alignment.Center){
-                Column(horizontalAlignment=Alignment.CenterHorizontally){Text(if(manager)"＋" else "▦",fontSize=25.sp,color=Muted);if(!manager)Text("管理",fontSize=11.sp,color=Muted)}
+            Column(Modifier.fillMaxWidth().clickable(enabled=!organize,onClick=first).testTag(if(manager)"sticker-import" else "sticker-manage"),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
+                Box(Modifier.fillMaxWidth().aspectRatio(1f).drawBehind{drawRoundRect(line,cornerRadius=CornerRadius(12.dp.toPx()),style=Stroke(1.dp.toPx(),pathEffect=PathEffect.dashPathEffect(floatArrayOf(8f,6f))))}
+                    .clip(shape),contentAlignment=Alignment.Center){
+                    Text(if(manager)"＋" else "▦",fontSize=25.sp,color=Muted)
+                }
+                Text(if(manager)"添加" else "管理",Modifier.fillMaxWidth().padding(horizontal=2.dp),color=Muted,fontSize=11.sp,lineHeight=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center)
             }
         }
         items(items,key={it.id}){e->
             val checked=e.id in selected
-            Box(Modifier.aspectRatio(1f).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .then(if(checked)Modifier.border(2.dp,accent,shape)else Modifier)
-                .combinedClickable(onClick={tap(e)},onLongClick={hold(e)}).testTag("sticker-"+e.id)){
-                StickerArt(store,e.hash,e.label.ifBlank{"未标注表情"},Modifier.fillMaxSize().padding(4.dp))
-                if(!organize && e.label.isBlank())Box(Modifier.align(Alignment.TopStart).padding(6.dp).size(5.dp).background(Color(0xffc2824b),CircleShape))
-                if(e.info.frames>1)Text("GIF",Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color.Black.copy(alpha=.60f),RoundedCornerShape(4.dp)).padding(horizontal=3.dp),color=Color.White,fontSize=9.sp,lineHeight=12.sp)
-                if(organize)Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp).background(if(checked)accent else Color.Black.copy(alpha=.24f),CircleShape).border(1.dp,Color.White,CircleShape),contentAlignment=Alignment.Center){if(checked)Text("✓",color=Color.White,fontSize=13.sp)}
+            val caption=e.label.trim()
+            Column(Modifier.fillMaxWidth().combinedClickable(onClick={tap(e)},onLongClick={hold(e)}).testTag("sticker-"+e.id),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)){
+                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .then(if(checked)Modifier.border(2.dp,accent,shape)else Modifier)){
+                    StickerArt(store,e.hash,e.label.ifBlank{"未标注表情"},Modifier.fillMaxSize().padding(4.dp))
+                    if(!organize && e.label.isBlank())Box(Modifier.align(Alignment.TopStart).padding(6.dp).size(5.dp).background(Color(0xffc2824b),CircleShape))
+                    if(e.info.frames>1)Text("GIF",Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color.Black.copy(alpha=.60f),RoundedCornerShape(4.dp)).padding(horizontal=3.dp),color=Color.White,fontSize=9.sp,lineHeight=12.sp)
+                    if(organize)Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp).background(if(checked)accent else Color.Black.copy(alpha=.24f),CircleShape).border(1.dp,Color.White,CircleShape),contentAlignment=Alignment.Center){if(checked)Text("✓",color=Color.White,fontSize=13.sp)}
+                }
+                Text(if(caption.isEmpty())"未标注" else caption,Modifier.fillMaxWidth().padding(horizontal=2.dp),color=if(caption.isEmpty())Muted.copy(alpha=0.58f) else Muted,fontSize=11.sp,lineHeight=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center)
             }
         }
     }
@@ -75,8 +83,8 @@ import kotlinx.coroutines.*
                 if(editable){
                     OutlinedTextField(label,{label=it.take(240)},shape=RoundedCornerShape(12.dp),placeholder={Text("输入简短画面说明（留空则仅自己可发）")},modifier=Modifier.fillMaxWidth().testTag("sticker-label"),maxLines=3)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                        TextButton({finish{Stickers.remove(store,setOf(e.id))}},enabled=!busy){Text("移出表情库",color=MaterialTheme.colorScheme.error)}
-                        Button({finish{check(Stickers.update(store.writableDatabase,e,label)){"表情已更新，请重新打开"}}},enabled=!busy){Text("保存")}
+                        SoftTextButton({finish{Stickers.remove(store,setOf(e.id))}},enabled=!busy){Text("移出表情库",color=MaterialTheme.colorScheme.error)}
+                        SoftButton({finish{check(Stickers.update(store.writableDatabase,e,label)){"表情已更新，请重新打开"}}},enabled=!busy){Text("保存")}
                     }
                 }else Text(e.label.ifBlank{"未补标签"},color=Muted)
                 if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
@@ -142,22 +150,22 @@ import kotlinx.coroutines.*
     pendingRemoval?.let { ids ->
         AlertDialog(onDismissRequest={pendingRemoval=null},containerColor=Paper,
             title={Text("移出所选的 ${ids.size} 张表情？")},text={Text("历史聊天中已发送的表情会完整保留。")},
-            dismissButton={TextButton({pendingRemoval=null}){Text("先留着")}},
-            confirmButton={TextButton({if(pendingRemoval===ids){pendingRemoval=null;batch(ids,true)}}){Text("移出收藏",color=MaterialTheme.colorScheme.error)}})
+            dismissButton={SoftTextButton({pendingRemoval=null}){Text("先留着")}},
+            confirmButton={SoftTextButton({if(pendingRemoval===ids){pendingRemoval=null;batch(ids,true)}}){Text("移出收藏",color=MaterialTheme.colorScheme.error)}})
     }
     Column(Modifier.fillMaxSize().background(Paper)){
         Row(Modifier.fillMaxWidth().background(Chrome).heightIn(min=56.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            IconButton({vm.back()},Modifier.testTag("back").semantics{contentDescription="返回"}){ControlIcon("back",Ink)}
+            SoftIconButton({vm.back()},Modifier.testTag("back").semantics{contentDescription="返回"}){ControlIcon("back",Ink)}
             Text("添加的表情",style=MaterialTheme.typography.titleMedium)
             Text(rows.size.toString(),Modifier.padding(start=8.dp),color=Muted,style=MaterialTheme.typography.labelMedium)
             Spacer(Modifier.weight(1f))
-            TextButton({organize=!organize;selected=emptySet()},enabled=job==null&&!importing&&!batchBusy){Text(if(organize)"完成" else "整理",color=GreenText)}
+            SoftTextButton({organize=!organize;selected=emptySet()},enabled=job==null&&!importing&&!batchBusy){Text(if(organize)"完成" else "整理",color=GreenText)}
         }
         if(!organize && (missing.isNotEmpty()||job!=null)){
             Column(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,top=10.dp).background(Chrome,RoundedCornerShape(12.dp)).border(.5.dp,Line,RoundedCornerShape(12.dp)).padding(horizontal=10.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                     Text(if(job!=null)"已完成 $count / $total" else "${missing.size} 张未补标签",color=Muted,fontSize=13.sp)
-                    if(job!=null)TextButton({job?.cancel()}){Text("停止")}else TextButton({
+                    if(job!=null)SoftTextButton({job?.cancel()}){Text("停止")}else SoftTextButton({
                         scope.launch{options=listOf(ModelPurpose.AUX_VISION,ModelPurpose.CHAT).mapNotNull{p->vm.modelAccess.credential(p)?.config?.takeUnless{it.stickerTextOnly}?.let{p to it.name}}
                             purpose=options.firstOrNull()?.first?:ModelPurpose.AUX_VISION;confirm=missing}
                     }){Text("一键补全")}
@@ -169,8 +177,8 @@ import kotlinx.coroutines.*
         StickerGrid(store,rows,true,organize,selected,Modifier.fillMaxWidth().weight(1f),
             {if(!importing)picker.launch(arrayOf("image/*"))},{if(organize)toggle(it)else editor=it},{if(organize)toggle(it)else editor=it})
         if(organize)Row(Modifier.fillMaxWidth().background(Chrome).padding(horizontal=12.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceBetween){
-            TextButton({batch(selected,false)},enabled=selected.isNotEmpty()&&!batchBusy){Text("移到最前")}
-            TextButton({if(!batchBusy && pendingRemoval==null)pendingRemoval=selected.toSet()},enabled=selected.isNotEmpty()&&!batchBusy){Text("删除",color=if(selected.isEmpty())Muted else MaterialTheme.colorScheme.error)}
+            SoftTextButton({batch(selected,false)},enabled=selected.isNotEmpty()&&!batchBusy){Text("移到最前")}
+            SoftTextButton({if(!batchBusy && pendingRemoval==null)pendingRemoval=selected.toSet()},enabled=selected.isNotEmpty()&&!batchBusy){Text("删除",color=if(selected.isEmpty())Muted else MaterialTheme.colorScheme.error)}
         }
     }
     editor?.let{StickerEditor(store,it,true,{editor=null},{revision++})}
@@ -181,7 +189,7 @@ import kotlinx.coroutines.*
             options.forEach{(p,name)->Row(Modifier.fillMaxWidth().clickable{purpose=p},verticalAlignment=Alignment.CenterVertically){
                 RadioButton(p==purpose,{purpose=p});Text(p.title+" · "+name)
             }}
-        }},dismissButton={TextButton({confirm=null}){Text("取消")}},confirmButton={TextButton({
+        }},dismissButton={SoftTextButton({confirm=null}){Text("取消")}},confirmButton={SoftTextButton({
             confirm=null;total=targets.size;count=0;info=""
             job=scope.launch{try{val failed=fillStickerLabels(store,vm.modelAccess,vm.stickerClient,purpose,targets){done,_->count=done;revision++}
                 if(failed>0)info="有 $failed 张未能生成说明，可重试或手动填写"}

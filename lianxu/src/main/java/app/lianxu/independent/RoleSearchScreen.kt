@@ -74,7 +74,7 @@ import androidx.compose.ui.unit.dp
                             keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Send),
                             keyboardActions=androidx.compose.foundation.text.KeyboardActions(onSend={send()}))
                         val actionEnabled=vm.searching||(vm.searchRequirements.isNotBlank()&&!vm.busy)
-                        IconButton({if(vm.searching)vm.cancelSearch() else send()},enabled=actionEnabled,
+                        SoftIconButton({if(vm.searching)vm.cancelSearch() else send()},enabled=actionEnabled,
                             modifier=Modifier.padding(start=4.dp,bottom=4.dp,end=4.dp).size(UiSpace.action).testTag(if(vm.searching)"search-cancel" else "generate-roles").semantics{contentDescription=if(vm.searching)"停止生成角色" else "发送要求，生成角色"},
                             colors=IconButtonDefaults.iconButtonColors(contentColor=MaterialTheme.colorScheme.onSecondaryContainer,disabledContentColor=Muted.copy(alpha=.38f))){
                             val symbol=LocalContentColor.current
@@ -149,7 +149,7 @@ import androidx.compose.ui.unit.dp
             }
         }
         HorizontalDivider(thickness=.5.dp,color=Line)
-        Button(onClick={vm.addCandidate()},enabled=!added&&!vm.busy,shape=RoundedCornerShape(50),
+        SoftButton(onClick={vm.addCandidate()},enabled=!added&&!vm.busy,shape=RoundedCornerShape(50),
             colors=ButtonDefaults.buttonColors(disabledContainerColor=Accent,disabledContentColor=GreenText),
             modifier=Modifier.fillMaxWidth().padding(horizontal=UiSpace.page,vertical=12.dp).height(48.dp).testTag("add-candidate")){
             Text(if(added)"已添加到通讯录" else "添加到通讯录")

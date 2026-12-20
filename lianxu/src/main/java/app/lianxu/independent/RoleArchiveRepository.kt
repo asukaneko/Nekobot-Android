@@ -39,14 +39,27 @@ internal class RoleArchiveRepository(private val store:Store) {
         return JsonObject().apply{addProperty("scope",if(records)"records" else "role");add("character",friend);add("prompts",prompts);add("records",data)}
     }
     suspend fun export(id:String,records:Boolean):JsonObject=atomic{db->if(records)require(!db.rawQuery("SELECT 1 FROM chat_images WHERE friend_id=? LIMIT 1",arrayOf(id)).use{it.moveToFirst()}){"聊天含图片或视频，请使用设置中的完整数据备份"};idle(db,id);snapshot(db,id,records).also{validate(db,RoleArchive.validateRoot(it))}}
+    private fun previewStamp(db:SQLiteDatabase,id:String,old:JsonObject,replaceRecords:Boolean):String{
+        val metadata=BackupJson.measure(old).second
+        if(!replaceRecords)return metadata
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(metadata.toByteArray(Charsets.UTF_8))
+        db.rawQuery("SELECT event_id FROM inner_events WHERE role=? ORDER BY event_id",arrayOf(id)).use{c->
+            while(c.moveToNext()){digest.update(0);digest.update(c.getString(0).toByteArray(Charsets.UTF_8))}
+        }
+        db.rawQuery("SELECT cutoff,hidden FROM inner_legacy WHERE role=?",arrayOf(id)).use{c->
+            if(c.moveToFirst())digest.update("|${c.getLong(0)}:${c.getInt(1)}".toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest().joinToString(""){"%02x".format(it)}
+    }
     suspend fun preview(archive:RoleArchive.Package,target:String?):Preview=atomic{db->
         validate(db,archive)
         if(target==null)Preview(archive,null,null,"新增独立角色，不修改任何现有角色。\n${archive.summary}")
         else {idle(db,target);val old=snapshot(db,target,true);val f=old["character"].asJsonObject
             val counts=old["records"].asJsonObject
-            Preview(archive,target,BackupJson.measure(old).second,if(archive.scope=="role")
+            Preview(archive,target,previewStamp(db,target,old,archive.scope=="records"),if(archive.scope=="role")
                 "覆盖「${f["name"].asString}」的名字、介绍、角色提示和表达设置。保留聊天和记忆记录；关系性格和起点保持不变；取消该角色旧处理任务。"
-                else "覆盖「${f["name"].asString}」全部角色资料及记录：本地聊天 ${counts["messages"].asJsonArray.size()} 条、记忆 ${counts["memory_current"].asJsonArray.size()} 条将由包内资料替换。旧任务与派生缓存会清理，无法在此撤销，请先导出备份。\n${archive.summary}")
+                else "覆盖「${f["name"].asString}」全部角色资料及记录：本地聊天 ${counts["messages"].asJsonArray.size()} 条、记忆 ${counts["memory_current"].asJsonArray.size()} 条将由包内资料替换。未散场的小剧场、旧任务与派生缓存会清理，无法在此撤销，请先导出备份。\n${archive.summary}")
         }
     }
     suspend fun commit(preview:Preview,confirmOverwrite:Boolean=false,lease:ChatAttemptLease=ChatAttemptLease(),checkpoint:()->Unit={}):String {
@@ -57,7 +70,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         validate(db,archive)
         val target=preview.target
         if(target!=null){store.memorySummary.requireEditable(target);require(confirmOverwrite){"覆盖需要再次确认"};idle(db,target)
-            require(BackupJson.measure(snapshot(db,target,true)).second==preview.fingerprint){"本地资料已变化，请重新预览"}
+            require(previewStamp(db,target,snapshot(db,target,true),archive.scope=="records")==preview.fingerprint){"本地资料已变化，请重新预览"}
         }
         val root=archive.readOnlyRoot()
         val id=target?:UUID.randomUUID().toString()
@@ -89,6 +102,7 @@ internal class RoleArchiveRepository(private val store:Store) {
         checkpoint();check(lease.commit{true}){"导入已取消"};id
     }.also{preview.target?.let{id->
         OnDemandBrowser.closeRole(id)
+        ResearchDepot.clearRole(id)
         ChatReplyNotifications.cancelForRole(store.applicationContext,id)
         if(preview.archive.scope=="records"){
             BreezeVoiceAccount(store.applicationContext).clearRole(id)
@@ -103,20 +117,21 @@ internal class RoleArchiveRepository(private val store:Store) {
         db.delete("memory_batches",filter,arrayOf(id))
     }
     private fun clearRecords(db:SQLiteDatabase,id:String){
+        TheaterRepository.clear(db,id)
         db.delete("message_stickers","friend_id=?",arrayOf(id))
         db.delete("memory_vectors","friend_id=?",arrayOf(id))
         db.delete("preferences","key IN (?,?)",arrayOf(ChatUnread.KEY_PREFIX+id,ReplyDelay.WAIT_PREFIX+id))
-        val view=CompanionRepository(store).relationship(db,id)
+        val view=CompanionRepository(store).relationship(db,id,readOnly=true)
         val turns=db.rawQuery("SELECT id FROM chat_turns WHERE friend_id=?",arrayOf(id)).use{c->buildSet{while(c.moveToNext())add(c.getString(0))}}
         val transientKeys=db.rawQuery("SELECT key FROM preferences",null).use{c->buildList{while(c.moveToNext()){val key=c.getString(0)
             if(key==ReplyAccountingQueue.batchKey(id)||storedTurnKey(key,turns)||transientTurnKey(key,turns))add(key)}}}
         transientKeys.forEach{db.delete("preferences","key=?",arrayOf(it))}
         db.delete("preferences", "key IN (SELECT ? || id FROM companion_opportunities WHERE role=?)",
             arrayOf(ContactFailures.ERROR_PREFIX, id))
-        listOf("companion_action_learning","companion_receipts","companion_opportunities","companion_uses","companion_blocks","companion_sources","companion_vectors","companion_state").forEach{db.delete(it,"role=?",arrayOf(id))}
+        listOf("inner_evidence","inner_events","inner_legacy","companion_action_learning","companion_receipts","companion_opportunities","companion_uses","companion_blocks","companion_sources","companion_vectors","companion_state").forEach{db.delete(it,"role=?",arrayOf(id))}
         db.delete("relationship_snapshots","role=?",arrayOf(id))
         db.delete("memory_recall_state","friend_id=?",arrayOf(id))
-        listOf(LearningControls.key(id),RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
+        listOf(ReplyAccountingQueue.LOCAL_PREFIX+id,LearningControls.key(id),RelationStorage.key(id),"relationship-cache:$id",RelationFeeling.key(id),"memory-core-set:$id","memory-batch-failure:$id").forEach{db.delete("preferences","key=?",arrayOf(it))}
         // No old message IDs: a baseline at epoch zero preserves the effective personality for all imported records.
         RelationStorage.write(db,id,RelationHistory(changes=listOf(RelationChange(0,view.parameters,view.parameters,view.label))))
         clearJobs(db,id)
@@ -158,6 +173,18 @@ internal class RoleArchiveRepository(private val store:Store) {
             }
             db.insertOrThrow(table,null,values(row))
         }}
+        val progress=data["memory_progress"].asJsonArray
+        if(progress.size()==1 && data["memory_retired"].asJsonArray.size()==0){
+            val cursor=msg(progress[0].asJsonObject["cursor"].asLong)
+            if(cursor>0)db.execSQL("""
+                INSERT INTO memory_retired(friend_id,source_user_id,source_version,batch_id)
+                SELECT ?,user_message_id,source_revision,'archive-cursor' FROM (
+                    SELECT t.user_message_id,t.source_revision FROM chat_turns t ${ProcessingRepository.SOURCE_JOINS}
+                    WHERE ${ProcessingRepository.VALID_SOURCE}
+                    ORDER BY t.user_message_id DESC LIMIT -1 OFFSET ?
+                ) WHERE user_message_id<=? AND source_revision=1
+            """,arrayOf<Any>(id,id,MemoryRules().recentRounds,cursor))
+        }
     }
     private fun validate(db:SQLiteDatabase,p:RoleArchive.Package,imageRows:JsonArray=JsonArray(),completeBackup:Boolean=false){
         val root=p.readOnlyRoot();RolePromptStore.decode(root["prompts"].toString())
@@ -217,6 +244,6 @@ internal class RoleArchiveRepository(private val store:Store) {
     private fun putPreference(db:SQLiteDatabase,key:String,value:String){db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key);put("value",value)},SQLiteDatabase.CONFLICT_REPLACE)}
     private suspend fun <T> atomic(mutation:Boolean=false,block:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO){
         val action={val db=store.writableDatabase;db.beginTransaction();try{val result=block(db);db.setTransactionSuccessful();result}finally{db.endTransaction()}}
-        if(mutation)AppMutationGate.write(action) else AppMutationGate.read(action)
+        if(mutation)AppMutationGate.writeData(action) else AppMutationGate.read(action)
     }
 }

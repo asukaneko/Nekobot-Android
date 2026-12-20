@@ -17,21 +17,30 @@ internal object ReferenceStamp {
         }
         memories.forEach{expires(it.expiresAt)}
         candidates.forEach{expires(it.proposed.expiresAt)}
-        return "v2:$from:$until:"+digest(repo,db,role)
+        return "v3:$from:$until:"+digest(repo,db,role,false)
     }
 
     fun current(repo:ProcessingRepository,db:SQLiteDatabase,role:String,stamp:String):Boolean {
         val parts=stamp.split(':',limit=4)
-        if(parts.size!=4 || parts[0]!="v2")return false
+        if(parts.size!=4 || parts[0] !in setOf("v2","v3"))return false
         val now=System.currentTimeMillis()
+        // Old v2 receipts keep their strict full-rules digest (including the two tool switches).
         return now>= (parts[1].toLongOrNull()?:return false) && now<(parts[2].toLongOrNull()?:return false) &&
-            digest(repo,db,role)==parts[3]
+            digest(repo,db,role,parts[0]=="v2")==parts[3]
     }
 
-    // Upgrade a persisted pre-v2 reply once, inside its restore transaction. Match the old
-    // delimiters exactly, streaming each source instead of joining a character's entire history.
+    /** Explicit validity deadline carried by a v2/v3 receipt, without touching SQLite. */
+    fun until(stamp:String):Long? {
+        val parts=stamp.split(':',limit=4)
+        if(parts.size!=4 || parts[0] !in setOf("v2","v3"))return null
+        return parts[2].toLongOrNull()?.takeIf{it!=Long.MAX_VALUE}
+    }
+
+    // Upgrade a persisted pre-v3 reply once, inside its restore transaction. v2 keeps strict
+    // full-rules verification; older hashes match the original delimiters exactly.
     fun restore(repo:ProcessingRepository,db:SQLiteDatabase,role:String,saved:String):String? {
-        if(saved.startsWith("v2:"))return saved
+        if(saved.startsWith("v3:"))return saved
+        if(saved.startsWith("v2:"))return if(current(repo,db,role,saved)) read(repo,db,role) else null
         val hash=MessageDigest.getInstance("SHA-256")
         fun add(text:String){hash.update(text.toByteArray())}
         fun <T> joined(values:List<T>,text:(T)->String){
@@ -58,7 +67,7 @@ internal object ReferenceStamp {
         return if(saved==legacy)upgraded else null
     }
 
-    private fun digest(repo:ProcessingRepository,db:SQLiteDatabase,role:String):String {
+    private fun digest(repo:ProcessingRepository,db:SQLiteDatabase,role:String,includeToolSwitches:Boolean):String {
         val hash=MessageDigest.getInstance("SHA-256")
         val number=ByteBuffer.allocate(8)
         fun integer(n:Long){number.putLong(0,n);hash.update(number.array())}
@@ -83,7 +92,11 @@ internal object ReferenceStamp {
                 hash.update(0.toByte())
             }
         }
-        bytes(repo.memoryRules(db).toString().toByteArray())
+        val ruleState=repo.memoryRules(db)
+        // v2 hashed the original Pair.toString() (rules + rules version); v3 strips only the two switches.
+        val rulesText=if(includeToolSwitches) ruleState.toString()
+            else ruleState.first.copy(proactiveRecall=false,immediateWrite=false).toString()
+        bytes(rulesText.toByteArray())
         integer(repo.policy(db,role).first.coreGoal.toLong())
         // The ledger increments source_revision on edits to either side. Only eligible sources
         // enter the stamp, so persisting a prefix on the pending reply cannot invalidate itself.

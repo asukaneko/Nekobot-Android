@@ -31,8 +31,13 @@ class BrowserResearchJourneyTest {
                 syntheticCompanionStage(request)?.let { return it }
                 val guide = request.messages.first().content
                 val input = request.messages.last().content
-                if (guide.startsWith("[research.review]") || guide.startsWith("[research.reply]")) {
+                val note = request.researchNote()
+                if (guide.startsWith("[research.review]")) {
                     check(expected in input && "浏览器读正文" in input)
+                    return TextChatResult.Success("夜读会在二楼枫叶阅览室，口令是松果七号。")
+                }
+                if (note != null) {
+                    check(expected in note)
                     return TextChatResult.Success("夜读会在二楼枫叶阅览室，口令是松果七号。")
                 }
                 if (request.tools.any { toolNameOf(it) == ResearchRuntime.TOOL } && site.url in request.latestUserText()) {

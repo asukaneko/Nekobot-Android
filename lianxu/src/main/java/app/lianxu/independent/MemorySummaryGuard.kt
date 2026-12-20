@@ -18,9 +18,36 @@ internal class MemorySummaryGuard(private val now:()->Long={System.nanoTime()/1_
     private val owners=mutableMapOf<String,Ticket>()
     private val state=MutableStateFlow<Set<String>>(emptySet())
     val roles=state.asStateFlow()
+    /** 多批总结追平进度（仅内存，不落库）：key 为角色 id。 */
+    data class Progress(
+        val runId:String,
+        val batchIndex:Int,
+        val completedBatches:Int,
+        val batchRounds:Int,
+        val remainingAfterBatch:Int,
+        val initialPendingRounds:Int,
+    )
+    private val progressState=MutableStateFlow<Map<String,Progress>>(emptyMap())
+    val progress=progressState.asStateFlow()
+    /** 发布追平进度；带 ticket 时先校验仍是持有者且租约有效，仅无进度或同 runId（或新持有者接管）时写入。 */
+    fun updateProgress(friendId:String,value:Progress,ticket:Ticket?=null)=AppMutationGate.read {
+        if(ticket!=null){
+            if(owners[friendId]!==ticket||!ticket.lease.isActive())return@read
+            // 当前持有者：无进度、同 run，或凭持有权接管旧进度，都可写入。
+            progressState.value=progressState.value+(friendId to value)
+            return@read
+        }
+        val existing=progressState.value[friendId]
+        if(existing==null||existing.runId==value.runId)progressState.value=progressState.value+(friendId to value)
+    }
+    /** 仅当 runId 吻合才清除，严防旧协程 finally 误清新任务进度。 */
+    fun clearProgress(friendId:String,runId:String)=AppMutationGate.read {
+        if(progressState.value[friendId]?.runId==runId)progressState.value=progressState.value-friendId
+    }
     private fun release(ticket:Ticket,cancel:Boolean,timeout:Boolean=false){
         if(owners[ticket.friendId]!==ticket)return
         ticket.timedOut=timeout;ticket.lease.cancel();owners.remove(ticket.friendId);state.value=owners.keys.toSet()
+        if(cancel||timeout)progressState.value=progressState.value-ticket.friendId
         if(cancel)ticket.cancelled()
     }
     private fun expire(){owners.values.toList().filter{now()>=it.deadline}.forEach{release(it,true,true)}}

@@ -29,29 +29,40 @@ internal data class ChatCapsuleMotionEvent(val serial:Long,val startedAt:Long,va
 }
 
 /** Page-local display bookkeeping only. Existing history is the baseline, never an arrival. */
-internal data class ChatCapsuleMotionUpdate(val seen:Map<String,String>,val events:Map<String,ChatCapsuleMotionEvent>,val serial:Long,val scale:Float)
+internal data class ChatCapsuleMotionUpdate(val seen:Map<String,String>,val events:Map<String,ChatCapsuleMotionEvent>,val serial:Long,val scale:Float) {
+    internal var frames: Map<String, String>? = null
+}
 internal class ChatCapsuleMotionTracker(initial:Map<String,String>) {
     private var seen=initial
+    private var lastFrames:Map<String,String>?=initial
     private var serial=0L
     private var scale=1f
     private var events=emptyMap<String,ChatCapsuleMotionEvent>()
     fun prepare(frames:Map<String,String>,now:Long,durationScale:Float=1f):ChatCapsuleMotionUpdate {
+        if((frames===seen || frames===lastFrames) && events.isEmpty() && scale==durationScale) {
+            return ChatCapsuleMotionUpdate(seen,events,serial,scale).also { it.frames=frames }
+        }
         val next=events.filter{(id,event)->scale==durationScale&&id in frames&&(!event.ready||event.remaining(now)>0)}.toMutableMap()
-        val nextSeen=seen.toMutableMap();var nextSerial=serial
-        frames.forEach{(id,state)->
-            if(seen[id]!=state){
-                nextSeen[id]=state
-                if(durationScale>0f){
-                    val previous=next[id]
-                    val start=if(previous!=null&&previous.loading(now))previous.startedAt else now
-                    next[id]=ChatCapsuleMotionEvent(++nextSerial,start,durationScale,!state.startsWith("pending|"),now)
+        val nextSeen=if(frames.any{(id,state)->seen[id]!=state}) seen.toMutableMap() else null
+        var nextSerial=serial
+        if(nextSeen!=null) {
+            frames.forEach{(id,state)->
+                if(seen[id]!=state){
+                    nextSeen[id]=state
+                    if(durationScale>0f){
+                        val previous=next[id]
+                        val start=if(previous!=null&&previous.loading(now))previous.startedAt else now
+                        next[id]=ChatCapsuleMotionEvent(++nextSerial,start,durationScale,!state.startsWith("pending|"),now)
+                    }
                 }
             }
         }
         // A lazy row or live→saved handoff returning in the same state is not a new result.
-        return ChatCapsuleMotionUpdate(nextSeen.toMap(),next.toMap(),nextSerial,durationScale)
+        val nextEvents=next.toMap()
+        val resolvedSeen=nextSeen?.toMap() ?: seen
+        return ChatCapsuleMotionUpdate(resolvedSeen,if(nextEvents==events)events else nextEvents,nextSerial,durationScale).also { it.frames=frames }
     }
     fun commit(update:ChatCapsuleMotionUpdate){
-        seen=update.seen;events=update.events;serial=update.serial;scale=update.scale
+        seen=update.seen;events=update.events;serial=update.serial;scale=update.scale;lastFrames=update.frames
     }
 }

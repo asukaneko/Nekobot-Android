@@ -172,8 +172,13 @@ internal open class ControlledSystemWebViewEngine(
                                 } ?: throw BrowserRendererLost()
                                 if (page.lost.isCompleted) throw BrowserRendererLost()
                                 if (!valid()) throw BrowserPageClosed()
-                                val evidence = ResearchEvidence(result.title.take(160), result.url,
-                                    ("浏览器读正文："+result.text).take(1200))
+                                val evidence = ResearchEvidence(
+                                    result.title.take(160), result.url,
+                                    ("浏览器读正文："+result.text).take(1200),
+                                    body = ResearchArticle.normalize(result.text).take(ResearchArticle.MAX_TEXT),
+                                    layer = "浏览器读正文",
+                                    images = result.images,
+                                )
                                 page.idle = true
                                 page.expiry = Runnable { dispose(page) }.also { main.postDelayed(it, 90_000L) }
                                 return@withLock evidence

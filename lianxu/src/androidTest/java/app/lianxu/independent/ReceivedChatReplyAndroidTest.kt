@@ -1,7 +1,7 @@
 package app.lianxu.independent
 
 import androidx.test.platform.app.InstrumentationRegistry
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import org.junit.*
 import org.junit.Assert.*
 
@@ -23,7 +23,7 @@ class ReceivedChatReplyAndroidTest {
         val old=ChatLedger(store,"old")
         val a=old.begin("a","本地甲","cfg");val b=old.begin("b","本地乙","cfg")
         val result=receipt(old,a)
-        assertTrue(old.recordSpoken(a.id,1,"一",AppMutationGate.epoch()))
+        assertTrue(old.recordSpoken(a.id,1,"一",AppMutationGate.dataEpoch()))
         assertTrue(old.saveReceived(a,result,ChatAttemptLease()){true})
         assertEquals(TurnState.PENDING,old.all().first{it.id==a.id}.state)
         store.close();store=Store(context,name)
@@ -46,7 +46,7 @@ class ReceivedChatReplyAndroidTest {
         for(role in listOf("a","b")) {
             val turn=ledger.begin(role,"发个表情包","cfg")
             val received=receipt(ledger,turn).copy(bubbles=listOf("已显示","再见"),replyLayout=layout,sticker=art)
-            assertTrue(ledger.recordSpoken(turn.id,1,"已显示",AppMutationGate.epoch()))
+            assertTrue(ledger.recordSpoken(turn.id,1,"已显示",AppMutationGate.dataEpoch()))
             assertTrue(ledger.saveReceived(turn,received,ChatAttemptLease()){true})
         }
         Stickers.remove(store,setOf(e.id))
@@ -72,6 +72,83 @@ class ReceivedChatReplyAndroidTest {
         }
         assertEquals(0,count())
         Stickers.directory(store).deleteRecursively()
+    }
+
+    private suspend fun failSticker(
+        ledger: ChatLedger, role: String, first: String, shown: Boolean, deleted: Boolean = false
+    ): ChatTurn {
+        if (Stickers.list(store.readableDatabase).isEmpty()) Stickers.add(store, StickerFixtures.gif.inputStream())
+        val sticker = Stickers.list(store.readableDatabase).single()
+        Stickers.update(store.writableDatabase, sticker, "挥手")
+        val turn = ledger.begin(role, "合成资料有更正", "cfg")
+        val parts = listOfNotNull(first.takeIf { it.isNotEmpty() }?.let { ReplyPart(it, false) },
+            ReplyPart("", false, true), ReplyPart("尚未展示的尾段", false))
+        val received = receipt(ledger, turn).copy(
+            bubbles = parts.filterNot { it.sticker }.map { it.text },
+            replyLayout = OrderedChatReply.encode(parts), sticker = StickerSnapshot(sticker.hash, "挥手", "manual"))
+        assertTrue(ledger.saveReceived(turn, received, ChatAttemptLease()) { true })
+        assertTrue(ledger.recordSpoken(turn.id, turn.attempt, first, AppMutationGate.dataEpoch(), stickerShown = shown))
+        if (deleted) {
+            val message = requireNotNull(ledger.all().single { it.id == turn.id }.assistantMessageId)
+            store.writableDatabase.execSQL("INSERT OR REPLACE INTO message_state(message_id,revision,deleted) VALUES(?,2,1)", arrayOf(message))
+        }
+        ledger.fail(turn.id, turn.attempt, ChatFailure.SOURCE_CHANGED)
+        assertEquals(0, count())
+        return ledger.all().single { it.id == turn.id }.also { assertEquals(TurnState.FAILED, it.state) }
+    }
+
+    @Test fun failureKeepsOnlyAnAcknowledgedStickerAndRespectsDeletion(): Unit = runBlocking {
+        val ledger = ChatLedger(store)
+        val unseen = failSticker(ledger, "a", "看过文字", shown = false)
+        val only = failSticker(ledger, "b", "", shown = true)
+        assertNull(store.message(requireNotNull(unseen.assistantMessageId))?.sticker)
+        val visible = requireNotNull(store.message(requireNotNull(only.assistantMessageId)))
+        assertEquals("", visible.text)
+        assertEquals("挥手", visible.sticker?.label)
+        assertEquals(0, visible.stickerPosition)
+        assertEquals(listOf(ReplyPart("", false, true)), OrderedChatReply.decode(visible.text, only.replyLayout))
+        val removed = failSticker(ledger, "a", "已删除", shown = true, deleted = true)
+        val message = requireNotNull(store.message(requireNotNull(removed.assistantMessageId)))
+        assertTrue(message.deleted)
+        assertNull(message.sticker)
+        assertNull(removed.replyLayout)
+    }
+
+    @Test fun retryContinuesAfterShownStickerWithoutSendingItTwice(): Unit = runBlocking {
+        val ledger = ChatLedger(store)
+        val failed = failSticker(ledger, "a", "看过文字", shown = true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val vault = ModelVault(context, name, store)
+        try {
+            vault.save(ModelConfig("cfg", "合成", "custom", "https://example.invalid/v1", "fake"), "synthetic-only")
+            vault.setPurpose(ModelPurpose.CHAT, "cfg")
+            val repo = ProcessingRepository(store)
+            val client = object : TextChatClient {
+                override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
+                    syntheticCompanionStage(request)?.let { return it }
+                    return TextChatResult.Success("继续聊。")
+                }
+            }
+            val runner = ConversationRunner(scope, store, vault, client, repo,
+                MemoryEngine(scope, repo, ModelAccess(vault), client, {}), {}, {})
+            withContext(Dispatchers.Main.immediate) {
+                assertTrue(runner.retry(failed))
+                withTimeout(15000) { while ("a" in runner.sending) delay(10) }
+            }
+            val completed = ledger.all().single()
+            assertEquals(TurnState.COMPLETED, completed.state)
+            assertEquals(2, completed.attempt)
+            assertEquals(failed.assistantMessageId, completed.assistantMessageId)
+            val reply = store.messagesFor("a").single { !it.mine }
+            assertEquals("看过文字\n\n继续聊。", reply.text)
+            assertEquals("挥手", reply.sticker?.label)
+            assertEquals(1, reply.stickerPosition)
+            assertEquals(listOf(ReplyPart("看过文字", false), ReplyPart("", false, true), ReplyPart("继续聊。", false)),
+                OrderedChatReply.decode(reply.text, completed.replyLayout))
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+            vault.delete("cfg")
+        }
     }
 
     @Test fun migrationPreservesPendingTurnAndSourceChangeInvalidatesReceipt()=runBlocking{

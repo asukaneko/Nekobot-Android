@@ -46,6 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
@@ -73,6 +74,7 @@ internal object BrowserRenderIpc {
     const val KEY_TITLE = "title"
     const val KEY_FINAL = "final"
     const val KEY_TEXT = "text"
+    const val KEY_IMAGES = "images"
     const val KEY_KIND = "kind"
     const val KEY_MESSAGE = "message"
 
@@ -227,6 +229,11 @@ private class BrowserSession(
                     bundle.putString(BrowserRenderIpc.KEY_TITLE, page.title)
                     bundle.putString(BrowserRenderIpc.KEY_FINAL, page.url)
                     bundle.putString(BrowserRenderIpc.KEY_TEXT, page.text)
+                    bundle.putString(BrowserRenderIpc.KEY_IMAGES, JSONArray().apply {
+                        page.images.forEach { image ->
+                            put(JSONObject().put("url", image.url).put("alt", image.alt).put("context", image.context))
+                        }
+                    }.toString())
                 }
             } catch (e: CancellationException) {
                 // Destroyed by the caller or the service; no result is expected any more.
@@ -405,6 +412,7 @@ private class BrowserSession(
         var stableHits = 0
         var bestTitle = ""
         var bestText = ""
+        var bestImages = emptyList<PageImage>()
         repeat(24) {
             if (closed) throw BrowserPageClosed()
             val raw = evaluate(view, extractVisibleText)
@@ -415,6 +423,7 @@ private class BrowserSession(
             }
             val text = json?.optString("text").orEmpty().trim()
             val title = json?.optString("title").orEmpty().trim()
+            val images = ResearchImages.browser(json?.optJSONArray("images"))
             val wallDom = json?.optBoolean("wall", false) == true
             if (wallDom && text.length < 160) {
                 throw BrowserReadUnavailable("网页要求登录、验证或订阅，未读取正文。")
@@ -426,11 +435,12 @@ private class BrowserSession(
                 if (text != previous) {
                     bestText = text
                     bestTitle = title
+                    bestImages = images
                 }
                 if (text == previous) {
                     stableHits++
                     if (stableHits >= 2) {
-                        return BrowserRenderedPage(bestTitle.ifBlank { finalUrl }, finalUrl, bestText)
+                        return BrowserRenderedPage(bestTitle.ifBlank { finalUrl }, finalUrl, bestText, bestImages)
                     }
                 } else {
                     previous = text
@@ -439,7 +449,7 @@ private class BrowserSession(
             }
             delay(250)
         }
-        if (bestText.isNotEmpty()) return BrowserRenderedPage(bestTitle.ifBlank { finalUrl }, finalUrl, bestText)
+        if (bestText.isNotEmpty()) return BrowserRenderedPage(bestTitle.ifBlank { finalUrl }, finalUrl, bestText, bestImages)
         throw BrowserReadUnavailable("未在这个页面读到可核对的动态正文。")
     }
 
@@ -470,54 +480,70 @@ private class BrowserSession(
         // Kept identical to the controlled renderer's visibility walk.
 
         private const val extractVisibleText = """
-                    (function(){
-                      document.querySelectorAll('details').forEach(e => { e.open = true; });
-                      const wall = !!document.querySelector('input[type="password"],iframe[src*="captcha"],[data-sitekey],[class*="paywall"]');
-                      const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','SVG','CANVAS','IFRAME','OBJECT','EMBED']);
-                      const chromeTags = new Set(['NAV','HEADER','FOOTER','ASIDE']);
-                      function isVisible(el) {
-                        for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
-                          if (n.hidden || n.getAttribute('aria-hidden') === 'true') return false;
-                          const st = getComputedStyle(n);
-                          if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0' || st.contentVisibility === 'hidden') return false;
-                        }
-                        const box = el.getBoundingClientRect();
-                        return box.width > 0 && box.height > 0;
-                      }
-                      function collect(root, ignoreChrome) {
-                        if (!root) return '';
-                        const parts = [];
-                        let total = 0;
-                        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-                        let node;
-                        while ((node = walker.nextNode()) && total < 3500) {
-                          const value = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
-                          if (!value) continue;
-                          const parent = node.parentElement;
-                          if (!parent) continue;
-                          let bad = false;
-                          for (let cur = parent; cur && cur !== root.parentElement; cur = cur.parentElement) {
-                            if (skipTags.has(cur.tagName) || (ignoreChrome && chromeTags.has(cur.tagName))) { bad = true; break; }
-                          }
-                          if (bad || !isVisible(parent)) continue;
-                          if (parts.length === 0 || parts[parts.length - 1] !== value) {
-                            const chunk = value.slice(0, 3500 - total);
-                            parts.push(chunk);
-                            total += chunk.length + 1;
-                          }
-                        }
-                        return parts.join('\n').trim();
-                      }
-                      const main = document.querySelector('main, [role="main"]');
-                      let text = main ? collect(main, true) : Array.from(document.querySelectorAll('article'))
-                        .filter(e => !e.parentElement.closest('article')).map(e => collect(e, true)).filter(Boolean).join('\n').slice(0,3500);
-                      if (text.length < 40) {
-                        const bodyText = collect(document.body, true);
-                        if (bodyText.length > text.length) text = bodyText;
-                      }
+            (function(){
+              document.querySelectorAll('details').forEach(e => { e.open = true; });
+              const wall = !!document.querySelector('input[type="password"],iframe[src*="captcha"],[data-sitekey],[class*="paywall"]');
+              const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','SVG','CANVAS','IFRAME','OBJECT','EMBED']);
+              const chromeTags = new Set(['NAV','HEADER','FOOTER','ASIDE']);
+              function isVisible(el) {
+                for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+                  if (n.hidden || n.getAttribute('aria-hidden') === 'true') return false;
+                  const st = getComputedStyle(n);
+                  if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0' || st.contentVisibility === 'hidden') return false;
+                }
+                const box = el.getBoundingClientRect();
+                return box.width > 0 && box.height > 0;
+              }
+              function collect(root, ignoreChrome) {
+                if (!root) return '';
+                const parts = [];
+                let total = 0;
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                let node;
+                while ((node = walker.nextNode()) && total < 12000) {
+                  const value = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+                  if (!value) continue;
+                  const parent = node.parentElement;
+                  if (!parent) continue;
+                  let bad = false;
+                  for (let cur = parent; cur && cur !== root.parentElement; cur = cur.parentElement) {
+                    if (skipTags.has(cur.tagName) || (ignoreChrome && chromeTags.has(cur.tagName))) { bad = true; break; }
+                  }
+                  if (bad || !isVisible(parent)) continue;
+                  if (parts.length === 0 || parts[parts.length - 1] !== value) {
+                    const chunk = value.slice(0, 12000 - total);
+                    parts.push(chunk);
+                    total += chunk.length + 1;
+                  }
+                }
+                return parts.join('\n').trim();
+              }
+              const main = document.querySelector('main, [role="main"]');
+              let text = main ? collect(main, true) : Array.from(document.querySelectorAll('article'))
+                .filter(e => !e.parentElement.closest('article')).map(e => collect(e, true)).filter(Boolean).join('\n').slice(0,12000);
+              if (text.length < 40) {
+                const bodyText = collect(document.body, true);
+                if (bodyText.length > text.length) text = bodyText;
+              }
+              const imgs = [];
+              const scope = main || document.body;
+              if (scope) {
+                for (const img of Array.from(scope.querySelectorAll('img'))) {
+                  if (imgs.length >= 8) break;
+                  const src = img.currentSrc || img.src || '';
+                  if (!src || src.indexOf('data:') === 0) continue;
+                  const box = img.getBoundingClientRect();
+                  if (box.width < 80 || box.height < 60) continue;
+                  const figure = img.closest('figure');
+                  const cap = figure && figure.querySelector('figcaption') ? figure.querySelector('figcaption').textContent
+                    : (img.parentElement ? img.parentElement.textContent : '');
+                  imgs.push({ url: src, alt: (img.alt || '').slice(0, 240),
+                    context: (cap || '').replace(/\s+/g, ' ').trim().slice(0, 240) });
+                }
+              }
 
-                      return { title: (document.title || '').slice(0, 160), text: text, wall: wall };
-                    })()
-                """
+              return { title: (document.title || '').slice(0, 160), text: text, wall: wall, images: imgs };
+            })()
+        """
     }
 }

@@ -148,6 +148,16 @@ internal object ChatFailureGuidance {
                     actionLabel="去调大模型配置",
                 )
             }
+            ChatFailure.CONTENT_FILTERED -> FailureGuidance(
+                title="模型服务商拦截了这次回复",
+                summary="模型服务商已返回内容安全审核结果，本次回复未采用，原消息已保留。",
+                steps=listOf(
+                    "图片或表情包与敏感措辞一起发送时，服务商的图文审核可能更严格。",
+                    "如果有「改用标签发送」，可以用表情标签代替图片，也可以调整措辞或切换模型后重试。",
+                ),
+                action=FailureGuidanceAction.OPEN_MODEL_CONFIG,
+                actionLabel=if(isAuxVision)"去换辅助看图模型" else "去换聊天模型",
+            )
             ChatFailure.MISSING_CONFIG,ChatFailure.MISSING_VISION_MODEL,ChatFailure.INVALID_CONFIG,
             ChatFailure.UNAUTHORIZED,ChatFailure.FORBIDDEN,ChatFailure.PAYMENT,
             ChatFailure.CONTEXT_CAPACITY,ChatFailure.REJECTED,ChatFailure.UNSUPPORTED_TOOLS -> FailureGuidance(

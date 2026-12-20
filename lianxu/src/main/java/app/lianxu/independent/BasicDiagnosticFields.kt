@@ -72,6 +72,10 @@ internal object BasicDiagnosticFields {
             number("model_attempt", 1L..StructuredModelCall.MAX_ATTEMPTS.toLong())
         }
         if (event in network) {
+            if (event == "http.usage") {
+                for (key in listOf("input_count","output_count","total_count","cache_read_count","cache_write_count","cache_miss_count"))
+                    number(key, 0L..Int.MAX_VALUE.toLong())
+            }
             number("status",100L..599); number("http_status",100L..599)
             choice("status",setOf("success","failure"))
             for(key in listOf("request_bytes","response_bytes","planned_body_bytes","write_attempted_bytes","client_write_completed_bytes",

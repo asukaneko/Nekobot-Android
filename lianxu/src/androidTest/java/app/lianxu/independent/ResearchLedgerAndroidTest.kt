@@ -2,6 +2,7 @@ package app.lianxu.independent
 
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 
@@ -13,6 +14,29 @@ class ResearchLedgerAndroidTest {
     @Before fun setup()=runBlocking { store.add(listOf(Friend("a","甲","角色甲"),Friend("b","乙","角色乙")),false);Unit }
     @After fun cleanup(){store.close();ctx.deleteDatabase(store.databaseName)}
     private val evidence=listOf(ResearchEvidence("营业公告","https://example.invalid/read","周六九点关门"))
+    @Test fun hanRecallAndHistoryKeywordsWorkOnTheDeviceRuntime() {
+        val query = "故宮，藏书 𠀀林 A9"
+        assertEquals(1.0, MemoryRecall.relevance(query, "故宮，藏书 𠀀林 a9"), 0.000001)
+        assertTrue(MemoryRecall.relevance("𠀀林", "𠀀林") > 0.0)
+        assertEquals(3, ProcessingRepository.keywordScore("故宮，藏书 A9", "故宮藏书 a9"))
+        assertEquals(0, ProcessingRepository.keywordScore("故，宮", "故宮"))
+    }
+
+    @Test fun workerStoreClosesItsDatabaseOnFailure() {
+        lateinit var opened: android.database.sqlite.SQLiteDatabase
+        val failure = IllegalStateException("interrupted")
+        val thrown = runCatching {
+            Store(ctx, store.databaseName).use { other ->
+                opened = other.readableDatabase
+                assertTrue(opened.isOpen)
+                throw failure
+            }
+        }.exceptionOrNull()
+        assertSame(failure, thrown)
+        assertFalse(opened.isOpen)
+        assertTrue(store.readableDatabase.isOpen)
+    }
+
     @Test fun pendingTurnsHoldPublicationAndReplayIsIdempotent()=runBlocking {
         val origin=ledger.begin("a","书店几点关门","chat")
         val id=tasks.submit(origin,"营业时间","public","stamp"){true}
@@ -119,6 +143,119 @@ class ResearchLedgerAndroidTest {
             assertTrue(ledger.completedMessages("a").none{it.text=="已重新整理"})
         }
     }
+    @Test fun longPlainResultIsPreservedThroughDeliveryAndFullRestore() = runBlocking {
+        val text = "周六".repeat(999) + "到🌙" + "闭馆时间".repeat(86)
+        val turn = ledger.begin("a","查展览","model")
+        val id = tasks.submit(turn,"查展览","search","fixture") { true }
+        assertTrue(tasks.claim(id,"owner"))
+        assertTrue(ledger.finish(turn.id, turn.attempt, "我去查"))
+        repeat(7) { assertTrue(tasks.step(id)) }
+        assertTrue(tasks.finish(id,"ready",text,evidence))
+        assertEquals(text,store.message(requireNotNull(tasks.deliver(id) { true }))?.text)
+        checkArchive(true) { target, restore ->
+            restore()
+            val record = ResearchTasks(target).list().single()
+            assertEquals(7,record.steps)
+            assertEquals(text,record.answer)
+            assertEquals(text,target.message(record.message)?.text)
+            assertEquals(evidence,ResearchEvidence.decode(record.evidence))
+        }
+    }
+
+    private suspend fun deliverWithSteps(backend: String, steps: Int): String {
+        val question = "查询 $backend 第 $steps 组"
+        val turn = ledger.begin("a", question, "model")
+        val id = tasks.submit(turn, question, backend, "fixture") { true }
+        assertTrue(tasks.claim(id, "owner"))
+        assertTrue(ledger.finish(turn.id, turn.attempt, "我去查"))
+        repeat(steps) { assertTrue(tasks.step(id)) }
+        assertTrue(tasks.finish(id, "ready", "已查到 $question", evidence))
+        assertNotNull(tasks.deliver(id) { true })
+        return id
+    }
+
+    private suspend fun checkArchive(all: Boolean, forgeInline: Boolean = false, verify: suspend (Store, suspend () -> Unit) -> Unit) {
+        val source = BackupRepository(store, ModelVault(ctx, store.databaseName, store))
+        val target = Store(ctx, "research-budget-" + System.nanoTime() + ".db")
+        try {
+            target.add(listOf(Friend("existing", "原有角色", "保留原有记录")), false)
+            val reader = BackupRepository(target, ModelVault(ctx, target.databaseName, target))
+            source.export(if (all) null else "a").use { data ->
+                val files = if (forgeInline) data.files.mapValues { (_, raw) ->
+                    val obj = runCatching { JSONObject(String(raw, Charsets.UTF_8)) }.getOrNull()
+                    if (obj != null && obj.optString("state") == "done" && obj.optString("backend") == "read")
+                        obj.put("inline", true).toString().toByteArray(Charsets.UTF_8) else raw
+                } else data.files
+                val bytes = java.io.ByteArrayOutputStream().also { BackupArchive.write(data.root, files, it) }
+                BackupArchive.read(bytes.toByteArray().inputStream()).use { archive ->
+                    val plan = reader.preview(archive, if (all) "REPLACE" else "ADD")
+                    verify(target) { reader.commit(plan, all) }
+                }
+            }
+        } finally {
+            target.close()
+            ctx.deleteDatabase(target.databaseName)
+        }
+    }
+
+    private suspend fun verifyMultiPageArchive(all: Boolean) {
+        val expected = listOf("search" to 5, "search" to 14, "read" to 4)
+        val originalIds = expected.map { (backend, steps) -> deliverWithSteps(backend, steps) }
+        checkArchive(all) { target, restore ->
+            restore()
+            val restored = ResearchTasks(target).list()
+            assertEquals(expected.size, restored.size)
+            assertEquals(expected.toSet(), restored.map { it.backend to it.steps }.toSet())
+            assertEquals(!all, target.friends().any { it.id == "existing" })
+            for (row in restored) {
+                assertFalse(row.id in originalIds)
+                assertEquals("done", row.state)
+                assertEquals(row.question, target.message(row.source)?.text)
+                assertEquals("已查到 " + row.question, target.message(row.message)?.text)
+                assertEquals(evidence, ResearchEvidence.decode(row.evidence))
+            }
+            assertTrue(ResearchTasks(target).recover("restored").isEmpty())
+        }
+    }
+
+    @Test fun roleArchivePreservesMultiPageSearchBudget() = runBlocking { verifyMultiPageArchive(false) }
+    @Test fun fullArchivePreservesMultiPageSearchBudget() = runBlocking { verifyMultiPageArchive(true) }
+
+    @Test fun invalidReceiptBudgetsStillRejectAndRollBack() = runBlocking {
+        val id = deliverWithSteps("read", 4)
+        for ((backend, count) in listOf("read" to 5, "search" to 15, "search" to -1)) {
+            store.writableDatabase.execSQL(
+                "UPDATE research_tasks SET backend=?,steps=? WHERE id=?", arrayOf<Any>(backend, count, id)
+            )
+            checkArchive(true) { target, restore ->
+                try {
+                    restore()
+                    fail("Invalid receipt accepted for $backend at $count steps")
+                } catch (expected: IllegalArgumentException) {
+                    assertTrue(expected.stackTrace.any { it.className == ResearchBackup::class.java.name })
+                }
+                assertEquals(listOf("existing"), target.friends().map { it.id })
+                assertTrue(ResearchTasks(target).list().isEmpty())
+            }
+        }
+    }
+
+    @Test fun forgedInlineFlagCannotBypassBackgroundReadBudget()=runBlocking {
+        val id=deliverWithSteps("read",4)
+        // A forged receipt flag must not turn a 5-step background read into an allowed inline record.
+        store.writableDatabase.execSQL("UPDATE research_tasks SET steps=5 WHERE id=?",arrayOf(id))
+        checkArchive(true,forgeInline=true){target,restore->
+            try{
+                restore()
+                fail("forged inline flag bypassed the background read budget")
+            }catch(expected:IllegalArgumentException){
+                assertTrue(expected.stackTrace.any{it.className==ResearchBackup::class.java.name})
+            }
+            assertEquals(listOf("existing"),target.friends().map{it.id})
+            assertTrue(ResearchTasks(target).list().isEmpty())
+        }
+    }
+
     @Test fun completedEvidenceRemapsButUnfinishedJobsNeverRestore()=runBlocking {
         val vault=ModelVault(ctx,"research-vault-"+System.nanoTime(),store)
         val repo=BackupRepository(store,vault)

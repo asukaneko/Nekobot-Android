@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
@@ -17,33 +16,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun ModelEditorActions(
-    id: String, isDefault: Boolean, enabled: Boolean,
-    makeDefault: () -> Unit, duplicate: () -> Unit, delete: () -> Unit
-) {
-    val label = MaterialTheme.typography.bodySmall
-    FlowRow(
-        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        TextButton(makeDefault, enabled = enabled && !isDefault,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("config-default-$id")) {
-            Text(if (isDefault) "已为默认" else "设为默认", style = label, softWrap = false)
-        }
-        TextButton(duplicate, enabled = enabled,
-            colors = ButtonDefaults.textButtonColors(containerColor = SelectedBackground, contentColor = Ink),
-            modifier = Modifier.heightIn(min = 48.dp).testTag("config-duplicate-$id")) {
-            Text("复制一份", style = label, softWrap = false)
-        }
-        TextButton(delete, enabled = enabled,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("config-delete-$id")) {
-            Text("删除配置", style = label, color = MaterialTheme.colorScheme.error, softWrap = false)
-        }
-    }
-}
-
+/**
+ * 复制成功的短暂提示。设为默认、复制和删除已按批准稿收进顶栏「…」的
+ * 配置操作面板（见 ModelPageUi.kt 的 ModelMoreSheet），这里只保留提示本身。
+ */
 @Composable
 internal fun DuplicateSuccessToast(id: String, onToastFinished: () -> Unit, modifier: Modifier = Modifier) {
     val opacity = remember(id) { Animatable(1f) }

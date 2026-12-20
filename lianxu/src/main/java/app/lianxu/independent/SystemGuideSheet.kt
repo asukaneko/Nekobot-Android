@@ -53,7 +53,7 @@ internal data class GuideSteps(val brand: String, val lines: List<String>)
                     Text(title,style=MaterialTheme.typography.titleLarge,color=Ink)
                     Text(subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)
                 }
-                IconButton(close, Modifier.size(36.dp).background(Chrome,CircleShape).testTag(closeTag).semantics { contentDescription="关闭" }) {
+                SoftIconButton(close, Modifier.size(36.dp).background(Chrome,CircleShape).testTag(closeTag).semantics { contentDescription="关闭" }) {
                     Text("×",style=MaterialTheme.typography.titleLarge,color=Ink)
                 }
             }
@@ -85,7 +85,7 @@ internal data class GuideSteps(val brand: String, val lines: List<String>)
                 Text("不同系统版本的开关名称可能略有差异",style=MaterialTheme.typography.bodySmall,color=Muted)
             }
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Button(onPrimary,Modifier.fillMaxWidth().heightIn(min=48.dp).testTag(primaryTag),shape=RoundedCornerShape(15.dp),
+                SoftButton(onPrimary,Modifier.fillMaxWidth().heightIn(min=48.dp).testTag(primaryTag),shape=RoundedCornerShape(15.dp),
                     colors=ButtonDefaults.buttonColors(containerColor=if(dark) Color(0xFF588A69) else Color(0xFF3F6B4E),contentColor=Color(0xFFFFFDF9))) {
                     Text(primary,fontWeight=FontWeight.SemiBold)
                 }
@@ -96,6 +96,6 @@ internal data class GuideSteps(val brand: String, val lines: List<String>)
 }
 
 @Composable internal fun GuideSecondary(label:String,modifier:Modifier=Modifier,enabled:Boolean=true,click:()->Unit) {
-    OutlinedButton(click,modifier.heightIn(min=44.dp),enabled=enabled,shape=RoundedCornerShape(13.dp),
+    SoftOutlinedButton(click,modifier.heightIn(min=44.dp),enabled=enabled,shape=RoundedCornerShape(13.dp),
         border=BorderStroke(1.dp,Line),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=Ink)) { Text(label) }
 }

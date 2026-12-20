@@ -24,6 +24,15 @@ internal fun syntheticCompanionStage(request:TextChatRequest):TextChatResult? {
 /** The user's own words in the latest user message; thinking language is a separate system message. */
 internal fun TextChatRequest.latestUserText()=messages.last{it.role=="user"}.content
 
+/**
+ * 查资料最终回复的背景参考区：刚查到的公开资料、这次没查成或没找到。
+ * 命中就说明这是一次查资料回复，而不是普通聊天或整理步。
+ */
+internal fun TextChatRequest.researchNote():String?=messages.firstOrNull{
+    it.role=="system"&&!it.turnContext&&
+        (ResearchReply.POINTS in it.content||ResearchReply.MISS in it.content||ResearchReply.EMPTY in it.content)
+}?.content
+
 /** Protocol C: true when this request already carries a successful record (raw tool result or the compact note). */
 internal fun TextChatRequest.recordTaken()=messages.any{(it.role=="tool"&&it.name==CompanionRecord.NAME&&runCatching{JSONObject(it.content).optBoolean("success")}.getOrDefault(false))||it.content.startsWith(CompanionRecord.receiptNote)}
 

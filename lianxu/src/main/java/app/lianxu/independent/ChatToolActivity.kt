@@ -15,20 +15,29 @@ import com.google.gson.reflect.TypeToken
  * agreed outcome ("没想起来" / "没记下"), never glued on as "让我想一想，没想起来", so it never reads
  * as giving up before thinking. [kind] chooses the replacement text only (reads vs writes).
  */
-data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val state:String,val before:String="",val detail:String="",val kind:String?=null,val tool:String?=null,val reasoningAt:Int=0,val reasoningKnown:Boolean=false,val operation:String?=null,val memoryId:String?=null,val recallGroup:String?=null,val recallRefs:List<RecallContentRef?>?=null) {
+data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val state:String,val before:String="",val detail:String="",val kind:String?=null,val tool:String?=null,val reasoningAt:Int=0,val reasoningKnown:Boolean=false,val operation:String?=null,val memoryId:String?=null,val recallGroup:String?=null,val recallRefs:List<RecallContentRef?>?=null,val retracts:Boolean=false) {
     fun label():String {
         if(tool=="agent_memory_update")return when(state){
-            "running","staged"->"正在记住"
+            "running","staged"->if(retracts)RETRACTING else "正在记住"
+            RETRACTED->RETRACTED_TEXT
             "success"->if(!memoryId.isNullOrBlank())"我记住了"else"结果未确认"
-            "failed"->"没记住"
+            "failed"->if(retracts)RETRACT_FAILED else "没记住"
             else->"结果未确认"
         }
         return when(state){
-        "failed"->when(kind){WRITE->"没记下";READ->"没想起来";else->title}
+        "failed"->when{tool==ResearchRuntime.TOOL->"没查到";kind==WRITE->"没记下";kind==READ->"没想起来";else->title}
+        // 同一个调用这一轮已经查过，这次没有重新执行：既不是命中，也不是失败。
+        SKIPPED->SKIPPED_TEXT
+        // 回查已经到安全边界，这次调用同样没有执行。
+        STOPPED->STOPPED_TEXT
         // A turn that ended before the tool reported keeps the honest "not confirmed" wording.
         "unknown"->title+"，结果未确认"
         // 回想出结果就换成“想起来了”；进行中仍是“让我想一想”。
-        "success"->if(tool in RECALL_TOOLS)"想起来了" else title
+        "success"->when{
+            tool==ResearchRuntime.TOOL->title
+            tool in RECALL_TOOLS->"想起来了"
+            else->title
+        }
         else->title
         }
     }
@@ -41,6 +50,17 @@ data class ChatToolActivity(val id:String,val attempt:Int,val title:String,val s
         const val OTHER="other"
         /** Display-only: a failed bookkeeping pill whose attempt also has a successful one. Never stored. */
         const val SUPERSEDED="superseded"
+        /** 同一个查询这一轮已经执行过，这次没有重新读取：跳过，既不是命中也不是失败。 */
+        const val SKIPPED="skipped"
+        /** 回查已到安全边界，这一次调用没有执行。 */
+        const val STOPPED="stopped"
+        /** 回复事务里真的把这条记忆撤掉了：不算新写入，也没有可以打开的旧记录。 */
+        const val RETRACTED="retracted"
+        const val SKIPPED_TEXT="没有重复查"
+        const val STOPPED_TEXT="已到回查边界"
+        const val RETRACTING="正在撤掉这条"
+        const val RETRACTED_TEXT="这条不记了"
+        const val RETRACT_FAILED="没撤掉"
         /** 查聊天与查记忆的回想调用：同次响应合并，成功统一说“想起来了”。 */
         val RECALL_TOOLS=setOf("agent_recall_search","agent_memory_read","agent_history_search")
     }
@@ -76,9 +96,9 @@ internal object ChatToolJournal {
         }.thenByDescending{it}).take(MAX_BACKUP_ROWS).sorted()
         return keep.map(rows::get)
     }
-    private val BACKUP_FIELDS=setOf("id","attempt","title","state","before","detail","kind","tool","reasoningAt","reasoningKnown","operation","memoryId","recallGroup","recallRefs")
+    private val BACKUP_FIELDS=setOf("id","attempt","title","state","before","detail","kind","tool","reasoningAt","reasoningKnown","operation","memoryId","recallGroup","recallRefs","retracts")
     /** A finished turn only ever keeps settled receipts; running/staged are settled before export. */
-    private val BACKUP_STATES=setOf("success","failed","unknown")
+    private val BACKUP_STATES=setOf("success","failed","unknown",ChatToolActivity.SKIPPED,ChatToolActivity.STOPPED,ChatToolActivity.RETRACTED)
     private val TOOL_NAME=Regex("[A-Za-z0-9_.\\-]{1,100}")
     internal fun rows(raw:String):List<ChatToolActivity> =
         runCatching{Gson().fromJson<List<ChatToolActivity>>(raw,object:TypeToken<List<ChatToolActivity>>(){}.type).orEmpty()}.getOrDefault(emptyList())
@@ -119,6 +139,7 @@ internal object ChatToolJournal {
             text("tool",100)?.let{if(!TOOL_NAME.matches(it))fail()}
             whole("reasoningAt",0L..Int.MAX_VALUE.toLong(),required=false)
             o.get("reasoningKnown")?.takeUnless{it.isJsonNull}?.let{if(!it.isJsonPrimitive||!it.asJsonPrimitive.isBoolean)fail()}
+            o.get("retracts")?.takeUnless{it.isJsonNull}?.let{if(!it.isJsonPrimitive||!it.asJsonPrimitive.isBoolean)fail()}
             text("operation",200)
             text("recallGroup",100,blank=false)
             o.get("recallRefs")?.takeUnless{it.isJsonNull}?.let{refs->
@@ -195,26 +216,36 @@ internal object ChatToolJournal {
      * The reply transaction is the only place that knows which row each staged write produced. Store
      * that link on its receipt so the pill can later read the real row; a write that produced no row
      * (a candidate kept for review, or a rejected stage) keeps no link and stays unopenable.
+     * A staged retract deleted its row in this same transaction: its receipt says so and carries no
+     * link, so nothing offers to open a record that no longer exists.
      */
-    fun linkMemory(db:SQLiteDatabase,turn:String,attempt:Int,written:Map<String,String>){
-        if(written.isEmpty())return
+    fun linkMemory(db:SQLiteDatabase,turn:String,attempt:Int,written:Map<String,String>,retracted:Set<String> = emptySet()){
+        if(written.isEmpty()&&retracted.isEmpty())return
         val rows=read(db,turn)
-        val linked=rows.map{row->val id=row.operation?.takeIf{row.attempt==attempt&&row.state=="staged"}?.let{written[it]};if(id==null)row else row.copy(memoryId=id)}
+        val linked=rows.map{row->
+            val operation=row.operation
+            if(row.attempt!=attempt||row.state!="staged"||operation==null)row
+            else if(operation in retracted)row.copy(state=ChatToolActivity.RETRACTED,memoryId=null,detail="这条已经从记忆里撤掉，原来的聊天仍然保留")
+            else written[operation]?.let{row.copy(memoryId=it)}?:row
+        }
         if(linked!=rows)save(db,turn,linked)
     }
     fun start(call:ChatToolCall,attempt:Int,before:String,recallGroup:String?=null):ChatToolActivity {
         // Gson keeps this display mapping readable on the JVM; the Android org.json stub is not available in unit tests.
-        val action=runCatching{Gson().fromJson(call.arguments,Map::class.java)?.get("action")?.toString()}.getOrNull().orEmpty()
+        val parsed=runCatching{Gson().fromJson(call.arguments,Map::class.java)}.getOrNull()
+        val action=parsed?.get("action")?.toString().orEmpty()
+        val retracts=call.name=="agent_memory_update"&&parsed?.get("op")?.toString()=="retract"
         val (title,kind)=when(call.name){
-            ImmediateContact.NAME->"安排联系" to ChatToolActivity.OTHER
-            JointControl.NAME->when(action){"forget"->"遗忘" to ChatToolActivity.OTHER;"correct"->"更正" to ChatToolActivity.OTHER;"stop_reminding"->"停止提醒" to ChatToolActivity.OTHER;else->"记忆操作" to ChatToolActivity.OTHER}
-            "agent_memory_update"->"正在记住" to ChatToolActivity.WRITE
+            AppointmentTool.NAME->"安排联系" to ChatToolActivity.OTHER
+            "companion_memory_control"->when(action){"forget"->"遗忘" to ChatToolActivity.OTHER;"correct"->"更正" to ChatToolActivity.OTHER;"stop_reminding"->"停止提醒" to ChatToolActivity.OTHER;else->"记忆操作" to ChatToolActivity.OTHER}
+            "agent_memory_update"->(if(retracts)ChatToolActivity.RETRACTING else "正在记住") to ChatToolActivity.WRITE
             CompanionRecord.NAME->"嗯…我记住了" to ChatToolActivity.WRITE
             RelationshipRecall.NAME->"让我想想以前" to ChatToolActivity.READ
             "agent_history_search","agent_history_read"->"让我查一下聊天记录" to ChatToolActivity.READ
+            ResearchRuntime.TOOL->"正在查资料" to ChatToolActivity.READ
             else->"让我想一想" to ChatToolActivity.READ
         }
-        return ChatToolActivity(java.util.UUID.randomUUID().toString(),attempt,title,"running",before.take(16000),kind=kind,tool=call.name,recallGroup=recallGroup?.takeIf{call.name in ChatToolActivity.RECALL_TOOLS})
+        return ChatToolActivity(java.util.UUID.randomUUID().toString(),attempt,title,"running",before.take(16000),kind=kind,tool=call.name,recallGroup=recallGroup?.takeIf{call.name in ChatToolActivity.RECALL_TOOLS},retracts=retracts)
     }
     /**
      * A read that came back empty is "没找到", not a success: recall/history/relation reads return
@@ -224,6 +255,8 @@ internal object ChatToolJournal {
      */
     private fun emptyRead(item:ChatToolActivity,result:Map<String,Any>):Boolean {
         if(item.kind!=ChatToolActivity.READ)return false
+        // 同轮查资料：这次真的翻过资料却一条都对不上，照实说成没查到。
+        if(item.tool==ResearchRuntime.TOOL)return result["status"]=="empty"
         val rows=result["results"]?:result["messages"]?:result["events"]?:return false
         // Chat snippets already visible in this context are removed from results, while the
         // real recall protocol keeps status=found and a positive visible_duplicates count.
@@ -234,14 +267,44 @@ internal object ChatToolJournal {
     }
     fun result(item:ChatToolActivity,result:Map<String,Any>):ChatToolActivity {
         val failed=result["success"]==false||result.containsKey("error")||result["status"] in setOf("error","quota_exhausted","context_full","disabled")
-        val empty=!failed&&emptyRead(item,result)
+        // 同一个查询这一轮已经查过（含关系的 duplicate_query）：没有重新读取，跳过既不是命中也不是失败。
+        val skipped=!failed&&(result["query_duplicate"]==true||result["status"] in setOf("already_checked","duplicate_query"))
+        // 回查已到安全边界：这一次调用同样没有执行。
+        val stopped=!failed&&!skipped&&result["recall_stopped"]==true
+        val empty=!failed&&!skipped&&!stopped&&emptyRead(item,result)
         val staged=result["status"]=="staged_until_reply_commit"
-        return item.copy(state=if(failed||empty)"failed"else if(staged)"staged"else"success",operation=result["operation"]?.toString()?.takeIf{it.isNotBlank()}?:item.operation,detail=when{
+        // 暂存时就被告知“还要你确认”的那条：保存后仍然是待确认，不会冒充已经记住。
+        val pending=staged&&result["pending_confirmation"]==true
+        return item.copy(state=when{
+            failed->"failed"
+            skipped->ChatToolActivity.SKIPPED
+            stopped->ChatToolActivity.STOPPED
+            staged->"staged"
+            empty->"failed"
+            else->"success"
+        },title=when{
+            item.tool==ResearchRuntime.TOOL&&result["status"]=="reused"->"翻的是刚才的资料"
+            item.tool==ResearchRuntime.TOOL&&!failed&&!empty&&result["status"] in setOf("ok")->"查到了"
+            // 同轮查资料空结果、断网都照实说成没查到，不冒充成功。
+            item.tool==ResearchRuntime.TOOL&&(failed||result["status"]=="empty")->"没查到"
+            else->item.title
+        },operation=result["operation"]?.toString()?.takeIf{it.isNotBlank()}?:item.operation,detail=when{
             failed->"操作未完成，角色会根据结果继续回应"
+            // 跳过和边界自己已经说清楚，不再挂一行解释小字。
+            skipped||stopped->""
+            item.tool==ResearchRuntime.TOOL->""
             empty&&result["page_blocked_by_capacity"]==true->"这一页超出容量，没取到内容"
+            // 整页因为剩余上下文放不下被整条裁掉：这是容量不足，不是没命中。
+            empty&&(result["context_limited"]==true||result["budget_limited"]==true||result["status"]=="truncated")->
+                "这一页超出容量，没取到内容"
             // 回想一条都没命中：只留“没想起来”这一颗，不再挂一行解释小字；其它读工具保持原文案。
             empty->if(item.tool in ChatToolActivity.RECALL_TOOLS)"" else "没找到符合的内容"
-            staged->if(item.tool==CompanionRecord.NAME)"回话成功后保存"else"候选已暂存，尚未正式保存"
+            staged->when{
+                item.tool==CompanionRecord.NAME->"回话成功后保存"
+                pending->"先记为待确认，回复保存后等你确认"
+                item.retracts->"回复保存时从记忆里撤掉，原聊天保留"
+                else->"候选已暂存，尚未正式保存"
+            }
             item.title=="遗忘"->"已停止使用相关来源，原聊天仍保留"
             else->""
         })

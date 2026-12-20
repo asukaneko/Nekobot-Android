@@ -4,7 +4,9 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.URLEncoder
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 
@@ -21,58 +23,86 @@ class HttpsModelClient(
         if(ConfigRules.urlError(url)!=null) return@withContext ConfigResult.Failure(ConfigError.INVALID)
         Diagnostics.event("model.http.request",mapOf("endpoint" to url,"provider" to config.providerId,"fetch_models" to fetchModels,"timeout_ms" to timeoutMillis),secrets=listOf(key))
         val path=if(fetchModels) null else provider.testPath
-        var connection:HttpsURLConnection?=null
+        val connection=AtomicReference<HttpsURLConnection?>(null)
         val requestDiagnostics=Diagnostics.requestState();val ownerJob=currentCoroutineContext()[Job]
         var cancellationWatcher:Job?=null
         val deadline=System.nanoTime()+timeoutMillis*3L*1_000_000L
-        try {
+        fun fetchPage(pageUrl:String):Pair<ConfigResult.Failure?,JSONObject?> {
             ensureActive()
             requestDiagnostics?.phase("open_connection_object",mapOf("method" to "GET"))
-            connection=factory.open(URL(url))
-            val opened=connection
+            val opened=factory.open(URL(pageUrl))
+            connection.set(opened)
+            try {
+                opened.instanceFollowRedirects=false
+                opened.connectTimeout=timeoutMillis; opened.readTimeout=timeoutMillis;opened.requestMethod="GET"
+                opened.setRequestProperty(provider.authHeader,if(provider.authHeader=="Authorization") "Bearer $key" else key)
+                if(provider.authHeader=="x-api-key") opened.setRequestProperty("anthropic-version",AnthropicWire.VERSION)
+                opened.setRequestProperty("Accept","application/json")
+                requestDiagnostics?.phase("await_response_headers")
+                val status=opened.responseCode
+                requestDiagnostics?.phase("read_response_body",mapOf("http_status" to status))
+                Diagnostics.event("model.http.status",mapOf("status" to status),secrets=listOf(key))
+                if(status !in 200..299){DiagnosticHttp.errorBody(opened,deadline,key);return ConfigResult.Failure(when(status) {401->ConfigError.UNAUTHORIZED;403->ConfigError.FORBIDDEN;429->ConfigError.RATE_LIMIT;in 300..399->ConfigError.REDIRECT;else->ConfigError.HTTP},status) to null}
+                // Bound untrusted directory responses; never show raw server errors or exception text.
+                val bytes=(requestDiagnostics?.count(opened.inputStream)?:opened.inputStream).use {input ->
+                    val output=ByteArrayOutputStream();val buffer=ByteArray(8192)
+                    while(output.size()<=1024*1024) {
+                        ensureActive()
+                        val remaining=((deadline-System.nanoTime())/1_000_000L).toInt()
+                        if(remaining<=0)throw SocketTimeoutException()
+                        opened.readTimeout=minOf(timeoutMillis,remaining)
+                        val count=input.read(buffer,0,minOf(buffer.size,1024*1024+1-output.size()));if(count<0)break;output.write(buffer,0,count)
+                    }
+                    output.toByteArray()
+                }
+                if(bytes.size>1024*1024) return ConfigResult.Failure(ConfigError.FORMAT) to null
+                val body=JSONObject(String(bytes,Charsets.UTF_8))
+                Diagnostics.event("model.http.response",mapOf("response_bytes" to bytes.size,"response" to Diagnostics.raw(body.toString())),secrets=listOf(key))
+                return null to body
+            } finally {
+                connection.compareAndSet(opened,null)
+                try{opened.disconnect()}catch(e:Exception){requestDiagnostics?.failure("model.http.disconnect_failed",e)}
+            }
+        }
+        try {
             cancellationWatcher=launch(start=CoroutineStart.UNDISPATCHED){
                 try{awaitCancellation()}finally{
                     if(ownerJob?.isCancelled==true){requestDiagnostics?.stop("cancellation_unknown");requestDiagnostics?.stage("model.http.abort_requested")}
-                    try{opened.disconnect()}catch(e:Exception){requestDiagnostics?.failure("model.http.disconnect_failed",e)}
+                    try{connection.getAndSet(null)?.disconnect()}catch(e:Exception){requestDiagnostics?.failure("model.http.disconnect_failed",e)}
                 }
             }
-            connection.instanceFollowRedirects=false
-            connection.connectTimeout=timeoutMillis; connection.readTimeout=timeoutMillis;connection.requestMethod="GET"
-            connection.setRequestProperty(provider.authHeader,if(provider.authHeader=="Authorization") "Bearer $key" else key)
-            connection.setRequestProperty("Accept","application/json")
-            requestDiagnostics?.phase("await_response_headers")
-            val status=connection.responseCode
-            requestDiagnostics?.phase("read_response_body",mapOf("http_status" to status))
-            Diagnostics.event("model.http.status",mapOf("status" to status),secrets=listOf(key))
-            if(status !in 200..299){DiagnosticHttp.errorBody(connection,deadline,key);return@withContext ConfigResult.Failure(when(status) {401->ConfigError.UNAUTHORIZED;403->ConfigError.FORBIDDEN;429->ConfigError.RATE_LIMIT;in 300..399->ConfigError.REDIRECT;else->ConfigError.HTTP},status)}
-            // Bound untrusted directory responses; never show raw server errors or exception text.
-            val bytes=(requestDiagnostics?.count(connection.inputStream)?:connection.inputStream).use {input ->
-                val output=ByteArrayOutputStream();val buffer=ByteArray(8192)
-                while(output.size()<=1024*1024) {
-                    ensureActive()
-                    val remaining=((deadline-System.nanoTime())/1_000_000L).toInt()
-                    if(remaining<=0)throw SocketTimeoutException()
-                    connection.readTimeout=minOf(timeoutMillis,remaining)
-                    val count=input.read(buffer,0,minOf(buffer.size,1024*1024+1-output.size()));if(count<0)break;output.write(buffer,0,count)
-                }
-                output.toByteArray()
-            }
-            if(bytes.size>1024*1024) return@withContext ConfigResult.Failure(ConfigError.FORMAT)
-            val body=JSONObject(String(bytes,Charsets.UTF_8))
-            Diagnostics.event("model.http.response",mapOf("response_bytes" to bytes.size,"response" to Diagnostics.raw(body.toString())),secrets=listOf(key))
+            val (firstFailure, firstBody) = fetchPage(url)
+            if(firstFailure!=null) return@withContext firstFailure
+            val body=requireNotNull(firstBody)
             if(!fetchModels) {
                 if((path=="key" && body.optJSONObject("data")==null) || (path!="key" && body.optJSONArray("data")==null)) ConfigResult.Failure(ConfigError.FORMAT) else ConfigResult.Success()
             } else {
-                val data=body.optJSONArray("data") ?: return@withContext ConfigResult.Failure(ConfigError.FORMAT)
-                val entries=(0 until data.length()).mapNotNull{data.optJSONObject(it)?.let{obj->ModelDirectoryEntry(obj.optString("id"),obj.optJSONObject("api")?.optJSONObject("chat-completions")!=null)}}
-                ConfigResult.Success(ModelDirectoryParser.ids(entries,provider.openAiChatModelsOnly).filter{!it.contains(key)})
+                val entries=mutableListOf<ModelDirectoryEntry>()
+                var currentBody=body
+                val seenCursors=mutableSetOf<String>()
+                var page=1
+                while(true) {
+                    val data=currentBody.optJSONArray("data") ?: return@withContext ConfigResult.Failure(ConfigError.FORMAT)
+                    for(i in 0 until data.length()) data.optJSONObject(i)?.let{obj->entries+=ModelDirectoryEntry(obj.optString("id"),ModelDirectoryParser.apis(obj))}
+                    val nextCursor=if(provider.authHeader=="x-api-key" && currentBody.optBoolean("has_more",false) && page<5 && entries.size<500)
+                        currentBody.optString("last_id").trim().takeIf{it.isNotEmpty() && seenCursors.add(it)}
+                    else null
+                    if(nextCursor==null) break
+                    val sep=if('?' in url) '&' else '?'
+                    val (nextFailure, nextBody)=fetchPage("$url${sep}after_id=${URLEncoder.encode(nextCursor,"UTF-8")}")
+                    if(nextFailure!=null) return@withContext nextFailure
+                    currentBody=requireNotNull(nextBody)
+                    page++
+                }
+                val scope=when{!provider.openAiChatModelsOnly->null;config.embedding->setOf("embeddings");else->setOf("chat-completions","messages","responses")}
+                ConfigResult.Success(ModelDirectoryParser.ids(entries,scope).filter{!it.contains(key)})
             }
         } catch(e:CancellationException) {requestDiagnostics?.cancel(e);throw e}
         catch(e:SocketTimeoutException) {val diagnostic=requestDiagnostics?.timeout(System.nanoTime()>=deadline);requestDiagnostics?.failure("model.http.timeout",e,diagnostic);ensureActive();ConfigResult.Failure(ConfigError.TIMEOUT)}
         catch(e:SSLException) {requestDiagnostics?.failure("model.http.tls_failed",e);ensureActive();ConfigResult.Failure(ConfigError.TLS)}
         catch(e:org.json.JSONException) {requestDiagnostics?.failure("model.http.format_failed",e);ensureActive();ConfigResult.Failure(ConfigError.FORMAT)}
         catch(e:Exception) {requestDiagnostics?.failure("model.http.failed",e);ensureActive();ConfigResult.Failure(ConfigError.NETWORK)}
-        finally {cancellationWatcher?.cancel();requestDiagnostics?.transferEnd(null);try{connection?.disconnect()}catch(e:Exception){requestDiagnostics?.failure("model.http.disconnect_failed",e)}}
+        finally {cancellationWatcher?.cancel();requestDiagnostics?.transferEnd(null);try{connection.getAndSet(null)?.disconnect()}catch(e:Exception){requestDiagnostics?.failure("model.http.disconnect_failed",e)}}
     }
 }
 
@@ -84,13 +114,18 @@ internal object ModelDirectoryRules {
             if(config.baseUrl.trimEnd('/')!=preset.base.trimEnd('/'))return null
             return preset.modelsUrl
         }
-        return (if(fetchModels)preset.modelsPath else preset.testPath)?.let{config.baseUrl.trimEnd('/')+"/"+it}
+        val path=if(fetchModels)preset.modelsPath else preset.testPath
+        if(preset.authHeader=="x-api-key"&&path!=null)return AnthropicWire.modelsUrl(config.baseUrl)
+        if(config.providerId=="custom-responses"&&path!=null)return ResponsesWire.modelsUrl(config.baseUrl)
+        return path?.let{config.baseUrl.trimEnd('/')+"/"+it}
     }
 }
-internal data class ModelDirectoryEntry(val id:String,val openAiChat:Boolean)
+internal data class ModelDirectoryEntry(val id:String,val apis:Set<String> = emptySet())
 internal object ModelDirectoryParser {
     private val idPattern=Regex("[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
-    /** Keeps only sanitized, de-duplicated IDs; openAiChatOnly drops models without an OpenAI-compatible chat route. */
-    fun ids(entries:List<ModelDirectoryEntry>,openAiChatOnly:Boolean):List<String> =
-        entries.filter{!openAiChatOnly||it.openAiChat}.mapNotNull{it.id.takeIf{id->idPattern.matches(id)}}.distinct().take(500)
+    /** The API kinds an entry declares under its `api` object, such as chat-completions, messages or embeddings. */
+    fun apis(obj:JSONObject):Set<String> = obj.optJSONObject("api")?.let{api->api.keys().asSequence().filter{api.optJSONObject(it)!=null}.toSet()}?:emptySet()
+    /** Keeps only sanitized, de-duplicated IDs; a non-null [apis] keeps only entries that declare one of them. */
+    fun ids(entries:List<ModelDirectoryEntry>,apis:Set<String>?):List<String> =
+        entries.filter{apis==null||it.apis.any{api->api in apis}}.mapNotNull{it.id.takeIf{id->idPattern.matches(id)}}.distinct().take(500)
 }

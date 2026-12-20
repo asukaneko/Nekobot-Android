@@ -24,12 +24,28 @@ object ModelTokenPolicy {
     // Official pages say 1M; use decimal 1,000,000 conservatively, not an inferred binary limit.
     private val mimo=setOf("mimo-v2.6-flash","mimo-v2.6-pro","mimo-v2.6-pro-ultraspeed")
     private val deepseek=setOf("deepseek-flash","deepseek-v4-pro","deepseek-v4-flash","deepseek-v4-flash-vision-exp")
+    private val anthropic=mapOf(
+        "claude-opus-4-20250514" to ModelTokenCapability(200000,32000,true),
+        "claude-opus-4-0" to ModelTokenCapability(200000,32000,true),
+        "claude-opus-4-1-20250805" to ModelTokenCapability(200000,32000,true),
+        "claude-opus-4-1" to ModelTokenCapability(200000,32000,true),
+        "claude-sonnet-4-20250514" to ModelTokenCapability(1000000,64000,true),
+        "claude-sonnet-4-0" to ModelTokenCapability(1000000,64000,true),
+        "claude-sonnet-4-5-20250929" to ModelTokenCapability(1000000,64000,true),
+        "claude-sonnet-4-5" to ModelTokenCapability(1000000,64000,true),
+        "claude-sonnet-4-6" to ModelTokenCapability(1000000,64000,true),
+        "claude-haiku-4-5-20251001" to ModelTokenCapability(200000,64000,true),
+        "claude-haiku-4-5" to ModelTokenCapability(200000,64000,true),
+        "claude-opus-4-5-20251101" to ModelTokenCapability(200000,64000,true),
+        "claude-opus-4-5" to ModelTokenCapability(200000,64000,true)
+    )
     fun capability(provider:String,base:String,model:String):ModelTokenCapability? {
         val endpoint=base.trim().trimEnd('/')
         return when {
             provider=="openai"&&endpoint=="https://api.openai.com/v1" -> openai[model]
             provider=="mimo"&&endpoint=="https://api.xiaomimimo.com/v1"&&model in mimo -> ModelTokenCapability(1000000,131072,true)
             provider=="deepseek"&&endpoint in setOf("https://api.deepseek.com","https://api.deepseek.com/v1")&&model in deepseek -> ModelTokenCapability(1000000,393216,true)
+            provider=="anthropic"&&endpoint in setOf("https://api.anthropic.com","https://api.anthropic.com/v1") -> anthropic[model]
             else -> null
         }
     }

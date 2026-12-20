@@ -19,6 +19,47 @@ import org.junit.Test
 class MotionControlsUiTest {
     @get:Rule val ui=createComposeRule()
 
+    @Test fun closedSwitchKeepsACenteredSevenDpDotInBothThemes() {
+        ui.setContent {
+            Column {
+                for (dark in listOf(false, true)) {
+                    LianxuTheme(dark=dark) {
+                        var checked by remember { mutableStateOf(false) }
+                        LianxuInkSwitch(checked, { checked=it }, Modifier.testTag("dot-$dark"))
+                    }
+                }
+            }
+        }
+        for (dark in listOf(false, true)) {
+            val node=ui.onNodeWithTag("dot-$dark")
+            val off=node.assertIsOff().captureToImage().asAndroidBitmap()
+            val dp=off.width / 52f
+            val cx=15*dp
+            val cy=off.height/2f
+            val dot=off.getPixel(cx.toInt(),cy.toInt())
+            val paper=off.getPixel((cx+8*dp).toInt(),cy.toInt())
+            assertNotEquals(paper,dot)
+            // Check the full disk and surrounding thumb, allowing for anti-aliasing at the edge.
+            for (y in 0 until off.height) for (x in 0 until off.width) {
+                val distance=kotlin.math.hypot(x+.5f-cx,y+.5f-cy)
+                if (distance < 3.5f*dp-1.25f) assertEquals(dot,off.getPixel(x,y))
+                if (distance > 3.5f*dp+1.25f && distance < 8*dp) assertEquals(paper,off.getPixel(x,y))
+            }
+            // The Android press ripple runs on the render thread, outside the Compose test clock.
+            node.performClick().assertIsOn()
+            ui.mainClock.advanceTimeBy(600)
+            ui.waitUntil("The open thumb returns to its paper color", timeoutMillis=3000) {
+                val on=node.captureToImage().asAndroidBitmap()
+                on.getPixel(on.width-1-cx.toInt(),cy.toInt()) == paper
+            }
+            node.performClick().assertIsOff()
+            ui.mainClock.advanceTimeBy(600)
+            ui.waitUntil("The closed switch returns to its original pixels", timeoutMillis=3000) {
+                off.sameAs(node.captureToImage().asAndroidBitmap())
+            }
+        }
+    }
+
     @Test fun inkAndMovingFrameDrawIntermediateFramesWithoutMovingTheCards() {
         var checked by mutableStateOf(false)
         var selection by mutableStateOf<Int?>(null)

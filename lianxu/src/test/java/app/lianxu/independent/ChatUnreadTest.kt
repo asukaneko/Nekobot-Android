@@ -22,7 +22,8 @@ class ChatUnreadTest {
     }
 
     @Test fun minePendingAndRecalledAreExcluded() {
-        val rows = history + msg(5).copy(mine=true) + msg(6).copy(text="【已撤回】") + msg(7)
-        assertEquals(history,ChatUnread.settled(rows,setOf(7)))
+        val literal = msg(8).copy(text="【已撤回】")
+        val rows = history + msg(5).copy(mine=true) + msg(6).copy(deleted=true) + msg(7) + literal
+        assertEquals(history + literal,ChatUnread.settled(rows,setOf(7)))
     }
 }

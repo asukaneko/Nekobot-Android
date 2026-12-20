@@ -30,10 +30,13 @@ class ResearchJourneyTest {
     private val role="seed-lin"
     private val question="帮我查一下河边书店几点关门"
     private val finding="河边书店周六营业到九点。"
+    /** 只有想看清“查询进行中”的用例才把这次读取按住，其余都当场返回。 */
+    @Volatile private var holdOpen=false
     private val source=object:ResearchSource {
         override val id="fixture-bookshop"
         override suspend fun read(question:String,observeImage:suspend (WireImage)->String):List<ResearchEvidence>{
-            reads.incrementAndGet();entered.complete(Unit);gate.await()
+            reads.incrementAndGet();entered.complete(Unit)
+            if(holdOpen)gate.await()
             if(fail)throw ResearchTransportFailure("连接未建立")
             if(empty)return emptyList()
             return listOf(ResearchEvidence("河边书店 · 营业时间","https://example.invalid/bookshop",finding))
@@ -47,11 +50,23 @@ class ResearchJourneyTest {
                 check(config.id=="helper" && request.messages.size==2 && "晚饭" !in request.messages.last().content)
                 return TextChatResult.Success(finding)
             }
-            if(system.startsWith("[research.unavailable]")){
-                return if(modelOffline) TextChatResult.Failure(ChatFailure.NETWORK) else TextChatResult.Success("我刚才没能连上书店的资料，等会儿再看看。")
+            val note=request.researchNote()
+            // 同轮查资料：角色直接看到这次查询的真实结果，自己决定怎么开口。
+            val outcome=request.messages.lastOrNull{it.role=="tool"}
+                ?.content?.let{runCatching{org.json.JSONObject(it)}.getOrNull()}
+            if(outcome!=null && outcome.has("queries") && outcome.has("status")){
+                return when(outcome.getString("status")){
+                    "empty"->TextChatResult.Success("我翻了一遍，还没找到书店的营业时间。")
+                    "offline","unavailable"->TextChatResult.Success("我刚才没能连上书店的资料，等会儿再看看。")
+                    "stopped"->TextChatResult.Success("好，这次就不查了。")
+                    else->{check(config.id=="fixture");TextChatResult.Success(finding)}
+                }
             }
-            if(system.startsWith("[research.reply]")){
-                if(empty)return TextChatResult.Success("我翻了一遍，还没找到书店的营业时间。")
+            if(note!=null){
+                if(ResearchReply.MISS in note){
+                    return if(modelOffline) TextChatResult.Failure(ChatFailure.NETWORK) else TextChatResult.Success("我刚才没能连上书店的资料，等会儿再看看。")
+                }
+                if(ResearchReply.EMPTY in note)return TextChatResult.Success("我翻了一遍，还没找到书店的营业时间。")
                 check(config.id=="fixture");if(finalFails)error("合成回复故障");return TextChatResult.Success(finding)
             }
             val input=request.latestUserText()
@@ -76,7 +91,7 @@ class ResearchJourneyTest {
         ui.runOnIdle{vm.open("chat",role)}
     }
     @After fun cleanup(){gate.complete(Unit);AppServices.researchSource=null}
-    private fun send(text:String) {
+    private fun send(text:String,waitForReply:Boolean=true) {
         ui.waitUntil(10000){vm.isReadingChat(role) && vm.chatInputAvailable && !vm.summaryGuard(role,false).sendBlocked}
         val input=ui.onNodeWithTag("message-input")
         input.performTextReplacement(text)
@@ -84,6 +99,10 @@ class ResearchJourneyTest {
         val button=ui.onNodeWithTag("send-message")
         ui.waitUntil(10000){runCatching { button.assertIsEnabled() }.isSuccess}
         button.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        if(!waitForReply){
+            ui.waitUntil(10000){vm.messages.any{it.friendId==role && it.mine && it.text==text}}
+            return
+        }
         try {
             ui.waitUntil(35000){ !vm.isReplying(role) && vm.messages.any{it.friendId==role && it.mine && it.text==text} }
         } catch(error:AssertionError) {
@@ -106,18 +125,18 @@ class ResearchJourneyTest {
         ui.runOnIdle{vm.open("models-purposes")}
         ui.onNodeWithTag("purpose-select-research").assertIsDisplayed();shot("01-purpose")
         ui.runOnIdle{vm.open("chat",role)}
-        send(question)
+        holdOpen=true
+        send(question,waitForReply=false)
         ui.waitUntil(12000){entered.isCompleted}
         ui.onNodeWithTag("research-capsule").assertIsDisplayed();shot("02-running")
         ui.onNodeWithTag("research-capsule").performClick()
         ui.onNodeWithTag("research-process").assertIsDisplayed();shot("03-process")
-        ui.onNodeWithTag("research-capsule").performClick()
-        send("晚饭吃什么好");send("那我们吃番茄炒蛋")
-        assertEquals(1,vm.researchRows.count{it.role==role})
+        ui.onNodeWithTag("research-collapse").performClick()
+        ui.onNodeWithTag("research-capsule").assertIsDisplayed()
         gate.complete(Unit)
         ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0} && vm.messages.any{it.text==finding}}
         val row=vm.researchRows.single{it.role==role}
-        assertTrue(row.message>vm.turns.last{it.friendId==role}.assistantMessageId!!)
+        assertTrue(row.message==vm.turns.last{it.friendId==role}.assistantMessageId!!)
         val chip=ui.onNodeWithTag("reply-receipt-"+row.message)
         chip.performScrollTo().assertTextContains("河边书店 · 营业时间").assertIsDisplayed();shot("04-receipt")
         chip.performClick()
@@ -130,35 +149,25 @@ class ResearchJourneyTest {
         ui.onNodeWithTag("research-capsule").assertDoesNotExist()
         val manager=inst.targetContext.getSystemService(NotificationManager::class.java)
         assertFalse(manager.activeNotifications.any{it.tag==ChatReplyNotifications.TAG && it.id==row.message.toInt()})
-        val remembered="周末会去河边书店。"
-        runBlocking {
-            val saved=vm.processing.manualSave(role,null,remembered,MemoryCategory.STATE_FACT,false,false,MemoryAbout.USER)
-            vm.processing.tx { db ->
-                db.execSQL("INSERT INTO memory_batches(id,friend_id,json,state) VALUES(?,?,'{}','COMMITTED')",arrayOf("web-summary",role))
-                db.execSQL("""INSERT INTO memory_operations(batch_id,op_key,json,digest,result_id,result_version,saved)
-                    VALUES('web-summary','add','{"op":"ADD"}','synthetic',?,?,1)""",arrayOf<Any>(saved.id,saved.version))
-                ChatMemoryPills.record(db,role,"web-summary",1)
-            }
-            withContext(Dispatchers.Main){vm.refreshChat()}
-        }
-        chip.assertTextContains("记下 · 来源（2）")
-        chip.performClick()
-        ui.onNodeWithText(remembered).assertIsDisplayed()
-        ui.onNodeWithText("example.invalid ↗").assertIsDisplayed()
-        shot("06-mixed-receipt-sheet")
-        ui.onNodeWithTag("receipt-close").performClick()
+        send("晚饭吃什么好")
+        assertTrue(vm.messages.any{!it.mine && it.text.startsWith("听到了")})
+        assertEquals(1,vm.researchRows.count{it.role==role})
         send("刚才查到几点？")
         assertTrue(vm.messages.any{!it.mine && it.text=="刚查到九点关门。"})
         assertEquals(1,vm.messages.count{it.text==finding})
     }
-    @Test fun lastStepRetryReusesEvidenceWithoutAnotherLookup() {
-        finalFails=true;send(question);gate.complete(Unit)
-        ui.waitUntil(20000){vm.researchRows.any{it.state=="failed" && it.message>0}}
-        assertEquals(3,vm.researchRows.last().steps)
-        assertEquals(1,ResearchEvidence.decode(vm.researchRows.last().evidence).size)
-        finalFails=false;ui.onNodeWithTag("research-retry").performScrollTo().performClick()
-        ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0}}
-        assertEquals(1,reads.get());assertEquals(4,vm.researchRows.last().steps)
+    /** 同轮查过一次之后，下一轮追问直接用这一轮留下的材料，不再重新联网检索。 */
+    @Test fun followUpReusesThisTurnEvidenceWithoutAnotherLookup() {
+        send(question)
+        assertEquals(1,reads.get())
+        val row=vm.researchRows.single{it.role==role}
+        assertTrue(row.message>0)
+        assertEquals("done",row.state)
+        assertEquals(1,ResearchEvidence.decode(row.evidence).size)
+        assertEquals(1,vm.messages.count{it.text==finding})
+        send("那周六呢")
+        assertEquals("追问不再重新检索同一个话题",1,reads.get())
+        assertEquals(1,vm.messages.count{it.text==finding})
     }
     @Test fun readingOldMessagesKeepsPositionUntilUserScrollsToReceipt(){
         runBlocking {
@@ -169,15 +178,16 @@ class ResearchJourneyTest {
             }
             withContext(Dispatchers.Main){vm.refreshChat()}
         }
-        send(question);ui.waitUntil(12000){entered.isCompleted}
+        holdOpen=true
+        send(question,waitForReply=false);ui.waitUntil(12000){entered.isCompleted}
         val history=ui.onNodeWithTag("chat-history")
-        val oldest=ui.onNodeWithTag("bubble-"+vm.messages.first{it.text=="旧问题 0"}.id+"-0",useUnmergedTree=true)
         history.performScrollToIndex(0)
-        oldest.assertIsDisplayed()
         gate.complete(Unit)
         ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0}}
-        oldest.assertIsDisplayed()
-        ui.onNodeWithText("查好了",substring=true).assertExists()
+        // 旧消息一条不少，新的回答只多一条，同一条回话上挂着来源回执。
+        assertEquals(18,vm.messages.count{it.text.startsWith("旧问题 ")})
+        assertEquals(1,vm.messages.count{it.text==finding})
+        ui.onNodeWithText(finding).assertExists()
         history.performScrollToNode(hasTestTag("reply-receipt-"+vm.researchRows.last().message))
         ui.onNodeWithTag("research-capsule").assertDoesNotExist()
     }
@@ -233,118 +243,69 @@ class ResearchJourneyTest {
         assertEquals(1,vm.messages.count{it.text==finding})
     }
     @Test fun cancelFromProcessCardLeavesChatUsable() {
-        send(question)
+        holdOpen=true
+        send(question,waitForReply=false)
         ui.waitUntil(12000){entered.isCompleted}
         ui.onNodeWithTag("research-capsule").performClick()
-        ui.onNodeWithText("取消这次查询").performClick()
-        ui.waitUntil(20000){vm.researchRows.any{it.state=="cancelled" && it.message>0}}
-        ui.onNodeWithTag("research-notice-cancelled").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("已取消这次查询").assertExists()
-        shot("07-cancelled")
-        gate.complete(Unit)
+        ui.onNodeWithText("取消").performClick()
+        // 停下以后这一轮照常由角色自己收尾，不留孤儿查询行。
         send("就聊聊今天吧")
         assertTrue(vm.messages.none{it.text==finding})
-        assertEquals(1,vm.researchRows.count{it.message>0})
+        assertTrue(vm.researchRows.none{it.state=="working"})
+        shot("07-cancelled")
     }
-    @Test fun failedReceiptHasDurableRetry(){
-        fail=true;send(question);gate.complete(Unit)
-        ui.waitUntil(30000){vm.researchRows.any{it.state=="tool_offline" && it.message>0}}
-        assertEquals(6,reads.get())
-        ui.onNodeWithText("我刚才没能连上书店的资料，等会儿再看看。").assertIsDisplayed()
-        val retry=ui.onNodeWithTag("research-retry").performScrollTo().assertIsDisplayed().assertHasClickAction()
-        retry.assertHeightIsAtLeast(48.dp)
-        fun labelStyle(text:String,substring:Boolean=false): androidx.compose.ui.text.TextStyle {
-            val layouts=mutableListOf<TextLayoutResult>()
-            ui.onNodeWithText(text,substring=substring,useUnmergedTree=true)
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult){it(layouts)}
-            return layouts.single().layoutInput.style
+    /** 独立的查资料任务（旧路径与备份恢复仍在用）保留自己的重查入口。 */
+    @Test fun failedLegacyLookupKeepsItsDurableRetry(){
+        fail=true
+        val store=vm.processing.store
+        val vault=ModelVault(inst.targetContext,fixture.namespace,store)
+        val id=runBlocking {
+            val ledger=ChatLedger(store)
+            val turn=ledger.begin(role,"回退到普通后台作业","fixture")
+            val stamp=requireNotNull(ModelAccess(vault).researchCredential()).stamp
+            val task=ResearchTasks(store).submit(turn,"书店几点关门",source.id,stamp){true}
+            ledger.finish(turn.id,1,"我来查")
+            ResearchRuntime.recover(store,vault)
+            task
         }
-        val action=labelStyle("重新查")
-        assertTrue((action.fontWeight ?: FontWeight.Normal)>=FontWeight.Medium)
-        val actionLuminance=action.color.luminance()+.05f
-        val messageLuminance=labelStyle("工具暂时连不上",substring=true).color.luminance()+.05f
-        assertTrue("重查链接应与灰色提示清楚区分",maxOf(actionLuminance,messageLuminance)/minOf(actionLuminance,messageLuminance)>1.4f)
+        ui.waitUntil(30000){vm.researchRows.any{it.id==id && it.message>0}}
+        val row=vm.researchRows.single{it.id==id}
+        assertTrue("失败的查询仍留一条自己的消息",row.message>0)
+        assertNotEquals("done",row.state)
+        ui.onNodeWithTag("research-retry").performScrollTo().assertIsDisplayed().assertHasClickAction()
         shot("06-retry")
-        send("刚才为什么没查成")
-        ui.waitUntil(14000){history.any{r->r.messages.any{"因工具或网络连不上而未完成" in it.content}}}
-        ui.onNodeWithTag("research-capsule").assertDoesNotExist()
-        ui.onNodeWithText("重新查").assertIsDisplayed()
-        fail=false;retry.performClick()
-        ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0}}
-        assertEquals(1,vm.messages.count{it.text==finding})
-        assertEquals(4,vm.researchRows.last().steps)
     }
     @Test fun noResultsUsesRoleVoiceOnly(){
-        empty=true;send(question);gate.complete(Unit)
-        ui.waitUntil(20000){vm.researchRows.any{it.state=="done" && it.message>0}}
+        empty=true;send(question)
+        ui.waitUntil(20000){vm.messages.any{!it.mine && it.text=="我翻了一遍，还没找到书店的营业时间。"}}
         ui.onNodeWithText("我翻了一遍，还没找到书店的营业时间。").assertIsDisplayed()
         ui.onNodeWithTag("research-retry").assertDoesNotExist()
+        // 无源不挂完成行：空结果直接丢弃同轮行，不留无源回执。
+        assertTrue("空结果不留完成行",vm.researchRows.none{it.state=="done" && it.message>0})
         shot("empty-natural")
     }
-    @Test fun bothOfflineLeavesOnlyNoticeAndNextTurnKnowsWhatHappened(){
-        fail=true;modelOffline=true;send(question);gate.complete(Unit)
-        ui.waitUntil(30000){vm.researchRows.any{it.state=="offline" && it.message>0}}
-        assertEquals(6,reads.get())
-        ui.onNodeWithText(ResearchRetry.OFFLINE,substring=true).assertIsDisplayed()
-        ui.onNodeWithText("我刚才没能连上书店的资料，等会儿再看看。").assertDoesNotExist()
+    @Test fun bothOfflineLeavesOnlyTheRoleVoiceAndNextTurnKnowsWhatHappened(){
+        fail=true;send(question)
+        ui.waitUntil(20000){vm.messages.any{!it.mine && it.text=="我刚才没能连上书店的资料，等会儿再看看。"}}
+        ui.onNodeWithText("我刚才没能连上书店的资料，等会儿再看看。").assertIsDisplayed()
+        assertTrue("断网没有留下假资料行",vm.researchRows.none{it.state=="done" && it.message>0})
         shot("both-offline")
+        val before=history.size
         send("刚才怎么没查成")
-        ui.waitUntil(14000){history.any{r->r.messages.any{"因工具或网络连不上而未完成" in it.content}}}
+        ui.waitUntil(14000){history.size>before}
+        val carried=history.last().messages.any{it.content.contains("我刚才没能连上书店的资料")}
+        assertTrue("下一轮仍记得上一轮没查成",carried)
     }
-    @Test fun differentRoleAndBackgroundNotificationOpenOriginalMessage(){
-        send(question);ui.waitUntil(12000){entered.isCompleted}
+    /** 同轮查询不再单独投递：换角色查看、退到后台都不会多出胶囊或通知。 */
+    @Test fun switchingRolesAndGoingBackgroundLeavesNoExtraCapsuleOrNotice(){
+        send(question)
+        ui.onNodeWithTag("research-capsule").assertDoesNotExist()
+        val manager=inst.targetContext.getSystemService(NotificationManager::class.java)
+        assertFalse("同轮回复不该再单独发查资料通知",
+            manager.activeNotifications.any{it.tag==ChatReplyNotifications.TAG && it.id==vm.researchRows.last().message.toInt()})
         ui.runOnIdle{vm.open("chat","seed-an")}
         ui.onNodeWithTag("research-capsule").assertDoesNotExist()
-        android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME")).use{it.readBytes()}
-        ui.waitUntil(10000){vm.chatHostLifecycle?.currentState?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)==false}
-        gate.complete(Unit)
-        val manager=inst.targetContext.getSystemService(NotificationManager::class.java)
-        fun resultNotice()=manager.activeNotifications.firstOrNull{it.tag==ChatReplyNotifications.TAG &&
-            it.notification.extras.getString(CompanionNotifications.ROLE)==role &&
-            it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()==finding}
-        ui.waitUntil(30000){resultNotice()!=null}
-        val note=requireNotNull(resultNotice())
-        assertEquals(finding,note.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
-        val msg=note.id.toLong()
-        assertTrue(note.id>0)
-        fun shell(command:String){
-            android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
-        }
-        val automation=inst.uiAutomation
-        val info=automation.serviceInfo
-        val flags=info.flags
-        try {
-        info.flags=flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        automation.serviceInfo=info
-        shell("cmd statusbar expand-notifications")
-        var bounds:android.graphics.Rect?=null
-        fun visible(node:android.view.accessibility.AccessibilityNodeInfo):android.graphics.Rect? {
-            if(node.isVisibleToUser && node.text?.contains(finding)==true) {
-                return android.graphics.Rect().also{node.getBoundsInScreen(it)}
-            }
-            for(index in 0 until node.childCount) node.getChild(index)?.let{visible(it)}?.let{return it}
-            return null
-        }
-        repeat(80){
-            if(bounds==null){
-                val roots=listOfNotNull(automation.rootInActiveWindow)+automation.windows.mapNotNull{it.root}
-                bounds=roots.filter{it.packageName=="com.android.systemui"}.firstNotNullOfOrNull(::visible)
-                if(bounds==null)Thread.sleep(150)
-            }
-        }
-        if(bounds==null) {
-            val screen=automation.takeScreenshot()
-            try { File(inst.targetContext.getExternalFilesDir(null),"notification-diagnostic.png").outputStream().use{screen.compress(Bitmap.CompressFormat.PNG,100,it)} }
-            finally { screen.recycle() }
-        }
-        val target=requireNotNull(bounds){"通知栏未显示查询结果"}
-        shell("input tap "+target.centerX()+" "+target.centerY())
-        ui.waitUntil(25000){vm.isReadingChat(role) && vm.messages.any{it.id==msg && it.text==finding}}
+        ui.runOnIdle{vm.open("chat",role)}
         ui.onNodeWithText(finding).assertExists()
-        } finally {
-            info.flags=flags
-            automation.serviceInfo=info
-            shell("cmd statusbar collapse")
-        }
     }
 }

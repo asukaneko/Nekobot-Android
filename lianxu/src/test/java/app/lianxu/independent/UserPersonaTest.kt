@@ -21,7 +21,7 @@ class UserPersonaTest {
         val fixed=result.request.messages.first().content
         assertTrue("角色独立设定" in fixed);assertTrue("合成用户" in fixed&&"小星" in fixed&&persona.introduction in fixed)
         assertTrue(fixed.indexOf("[角色定义]")<fixed.indexOf("[用户自填资料]"));assertTrue(fixed.indexOf("[用户自填资料]")<fixed.indexOf("[表达方式]"))
-        assertTrue(fixed.indexOf("[用户自填资料]")<fixed.indexOf("[输出与执行边界]"));assertTrue(result.request.tools.isEmpty())
+        assertTrue(fixed.indexOf("[用户自填资料]")<fixed.indexOf("[聊天机制]"));assertTrue(result.request.tools.isEmpty())
         assertFalse("原自写要求" in fixed);assertTrue(result.request.messages.single{it.turnContext}.content.contains("[当前时间]"));assertTrue(result.request.messages.last().turnContext)
     }
     @Test fun legacyCharacterDefinitionStaysIntactWhenNewFieldIsMissing(){
@@ -34,7 +34,7 @@ class UserPersonaTest {
         val ready=CompanionPrompt.build(f,p,emptyList(),"你好",persona=persona) as PromptBuild.Ready
         val text=ready.request.messages.first().content
         assertTrue("合成同伴的背景" in text);assertTrue("与小星自然交流" in text)
-        assertTrue("合成同伴和小星是旧识" in text);assertTrue("不是已发生的聊天或现实经历的证据" in text)
+        assertTrue("合成同伴和小星是旧识" in text);assertTrue("这是你们认识时的关系起点，之后以你们真实聊过和对方最新说的为准" in text)
         assertEquals(1,Regex("\\[用户附加提示]").findAll(text).count())
         assertEquals("{{character}}和{{user}}是旧识",p.initialRelationship)
         assertEquals("{{character}}的背景",f.bio)

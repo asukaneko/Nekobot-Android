@@ -87,9 +87,10 @@ private val toolboxCards=mapOf(
                 val enabled=vm.companion.contactPolicies().values.count{it=="enabled"}
                 val count=android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM sticker_library",null)
                 mapOf("image" to if(ChatImages.enabled(db))"辅助看图 · 开" else "直连聊天",
-                    "video" to if(ToolboxPreferences.videoMode(db)==ToolboxPreferences.VideoMode.FRAMES)"智能抽帧" else "直传原件",
+                    "video" to if(ToolboxPreferences.videoMode(db)==ToolboxPreferences.VideoMode.FRAMES)"均匀抽帧" else "直传原件",
                     "memory" to ("回查"+(if(rules.proactiveRecall)"开" else "关")+" · 写"+(if(rules.immediateWrite)"开" else "关")),
-                    "contact" to "${enabled} 位开启","stickers" to "已藏 ${count} 张")
+                    "contact" to "${enabled} 位开启","stickers" to "已藏 ${count} 张",
+                    "theater" to if (ToolboxPreferences.theaterEnabled(store)) "已开启" else "未开启")
             }
         } catch(e:CancellationException){throw e} catch(_:android.database.SQLException){badges=emptyMap()}
     }
@@ -129,8 +130,7 @@ private val toolboxCards=mapOf(
     }
     Column(Modifier.fillMaxSize().background(Chrome).testTag("toolbox-page")){
         AppTopBar("工具包",{vm.back()})
-        Text("为陪伴增添更多可能",Modifier.padding(start=68.dp,end=UiSpace.page,bottom=4.dp).testTag("toolbox-subtitle"),style=MaterialTheme.typography.bodySmall,color=Muted)
-        if(error.isNotEmpty())Row(Modifier.padding(horizontal=UiSpace.page),verticalAlignment=Alignment.CenterVertically){Text(error,Modifier.weight(1f),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);if(!ready)TextButton({reload++}){Text("重试")}}
+        if(error.isNotEmpty())Row(Modifier.padding(horizontal=UiSpace.page),verticalAlignment=Alignment.CenterVertically){Text(error,Modifier.weight(1f),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall);if(!ready)SoftTextButton({reload++}){Text("重试")}}
         if(ready)LazyColumn(Modifier.fillMaxSize().testTag("toolbox-list").pointerInput(Unit){
             awaitEachGesture{
                 awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial);multiTouch=false
@@ -163,8 +163,8 @@ private val toolboxCards=mapOf(
                     }
                 }}finally{if(dragged!=null){dragged=null;restoreOrder()}}
             }
-        },state=list,contentPadding=PaddingValues(horizontal=UiSpace.page,vertical=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-            item("builtin-header"){ToolSection("恋叙自带","内置能力")}
+        },state=list,contentPadding=PaddingValues(horizontal=UiSpace.page,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(0.dp)){
+            item("network-header"){ToolboxGroupTitle("联网")}
             item(ToolboxPreferences.NETWORK){
                 val settings=registry.settings
                 val context=LocalContext.current
@@ -198,30 +198,32 @@ private val toolboxCards=mapOf(
                     else ToolBadge(badge)
                 }
             }
+            item("builtin-header"){ToolboxGroupTitle("内置能力")}
             items(order,key={it}){id->
                 val card=toolboxCards.getValue(id);val lifted=id==dragged||id==settling
-                val elevation by animateDpAsState(if(lifted)7.dp else 1.dp,label="toolbox-lift")
-                val shape=RoundedCornerShape(UiSpace.radius)
-                Box(Modifier.fillMaxWidth().animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
-                        translationY=when(id){dragged->dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==id}?.offset?:dragTop.toInt());settling->settle.value;else->0f}
-                    }.shadow(elevation,shape).clip(shape).background(Paper)
-                    .clickable(enabled=ready&&!busy,role=Role.Button){if(!lifted&&dragged==null&&settling==null)vm.open("toolbox-$id")}
-                    .testTag("tool-card-$id").semantics{
+                val elevation by animateDpAsState(if(lifted)7.dp else 0.dp,label="toolbox-lift")
+                BuiltinToolCard(card, badges[id] ?: "…", "tool-card-$id", first=id==order.firstOrNull(),
+                    modifier = Modifier.fillMaxWidth().animateItem(placementSpec=if(lifted)null else spring(dampingRatio=1f,stiffness=500f)).zIndex(if(lifted)1f else 0f).graphicsLayer{
+                        translationY=when(id){dragged->dragTop-(list.layoutInfo.visibleItemsInfo.firstOrNull{it.key==id}?.offset?:dragTop.toInt());settling->settle.value;else->0f}},
+                    elevation = elevation, enabled = ready && !busy,
+                    semantics = Modifier.semantics{
                         stateDescription="内置工具第 ${order.indexOf(id)+2} 项，可长按拖动排序"
                         customActions=if(ready&&!busy&&dragged==null&&settling==null)buildList{
                             val index=order.indexOf(id)
                             if(index>0)add(CustomAccessibilityAction("向上移动"){move(id,index-1);save();true})
                             if(index<order.lastIndex)add(CustomAccessibilityAction("向下移动"){move(id,index+1);save();true})
                         }else emptyList()
-                    }){
-                    Row(Modifier.heightIn(min=84.dp).padding(horizontal=18.dp,vertical=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                        Surface(color=MaterialTheme.colorScheme.surfaceContainerHigh,shape=RoundedCornerShape(13.dp)){Box(Modifier.size(40.dp),contentAlignment=Alignment.Center){ControlIcon(card.icon,GreenText,23.dp)}}
-                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){Text(card.title,style=MaterialTheme.typography.titleSmall,color=Ink);Text(card.subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)}
-                        ToolBadge(badges[id]?:"…")
-                    }
+                    },
+                    onClick = { if(!lifted && dragged==null && settling==null) vm.open("toolbox-$id") }
+                )
+            }
+            item("theater") {
+                val label = badges["theater"] ?: "…"
+                BuiltinToolCard(theaterCard, label, "tool-card-theater", active = label == "已开启") {
+                    vm.open("toolbox-theater")
                 }
             }
-            item("external-header"){ToolSection("外部插件","可添加 · 只读公开内容")}
+            item("external-header"){ToolboxGroupTitle("外部插件")}
             items(pluginOrder,key={it}){key->
                 val plugin=plugins.firstOrNull{"external:"+it.id==key} ?:return@items
                 val lifted=key==dragged||key==settling
@@ -239,7 +241,7 @@ private val toolboxCards=mapOf(
             item("external-add"){ AddExternalToolEntry(!registry.busy&&registry.settings!=null){adding=true} }
             item("external-note"){ Text("关掉或移除插件，都不会删掉以前的聊天记录。",color=Muted,style=MaterialTheme.typography.bodySmall) }
             if(registry.error.isNotBlank())item("external-load-error"){
-                TextButton({registry.run("暂时读不到工具设置，请重试。",{}){restoreOrder()}}){Text(registry.error+" 重新读取")}
+                SoftTextButton({registry.run("暂时读不到工具设置，请重试。",{}){restoreOrder()}}){Text(registry.error+" 重新读取")}
             }
         }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){if(error.isEmpty())CircularProgressIndicator()}
     }
@@ -247,6 +249,67 @@ private val toolboxCards=mapOf(
         adding=false
         vm.open("toolbox-plugin",ToolRegistry.BILIBILI)
     }){adding=false;registry.clearError()}
+}
+
+@Composable private fun ToolboxGroupTitle(text:String) {
+    Text(text, Modifier.padding(start=4.dp,top=14.dp,bottom=8.dp),style=MaterialTheme.typography.labelLarge,color=Muted)
+}
+
+private val theaterCard = ToolboxCard("小剧场", "独立戏台，不影响日常记忆", "film")
+
+@Composable private fun BuiltinToolCard(
+    card: ToolboxCard, badge: String, tag: String, modifier: Modifier = Modifier,
+    elevation: androidx.compose.ui.unit.Dp = 0.dp, enabled: Boolean = true, first: Boolean = false,
+    semantics: Modifier = Modifier, active: Boolean = false, onClick: () -> Unit
+) {
+    val top = if(first || elevation > 0.dp) UiSpace.radius else 0.dp
+    val bottom = if(card==theaterCard || elevation > 0.dp) UiSpace.radius else 0.dp
+    val shape = RoundedCornerShape(top,top,bottom,bottom)
+    Row(modifier.fillMaxWidth().shadow(elevation, shape).clip(shape).background(Paper)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag).then(semantics)
+        .heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ToolIcon(card.icon)
+        Text(card.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Ink)
+        Text(badge, Modifier.widthIn(max=124.dp), style = MaterialTheme.typography.bodyMedium, color = if(active) GreenText else Muted)
+    }
+}
+
+@Composable internal fun ToolboxTheaterScreen(vm: AppState) {
+    var enabled by remember { mutableStateOf<Boolean?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val action = remember { InkAction() }
+    LaunchedEffect(vm) {
+        try { enabled = ToolboxPreferences.theaterEnabled(vm.processing.store) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { error = "暂时读不到小剧场设置，请返回重试。" }
+    }
+    ToolboxPage("小剧场", { vm.back() }, "toolbox-theater-page") {
+        val interactive = enabled != null && !saving
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Paper)
+            .toggleable(enabled == true, enabled = interactive, role = Role.Switch) { next ->
+                if (saving) return@toggleable
+                saving = true
+                action.change(next) { value ->
+                    vm.saveTheaterEnabled(value) { saved ->
+                        if (saved) enabled = value
+                        error = if (saved) "" else "小剧场开关未能保存，请重试。"
+                        saving = false
+                    }
+                }
+            }.testTag("theater-enabled").padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ToolIcon("film")
+            Column(Modifier.weight(1f)) {
+                Text("开启小剧场", style = MaterialTheme.typography.titleSmall, color = Ink)
+                Text("在聊天页右上角显示「剧场」入口", style = MaterialTheme.typography.bodySmall, color = Muted)
+            }
+            LianxuInkSwitch(enabled == true, null, enabled = interactive, action = action)
+        }
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        ToolNotes("开戏走独立戏台，不会打乱平时的聊天与日常记忆。", "关掉入口后，没演完的戏台草稿仍保留在本机，不会丢失。")
+    }
 }
 
 @Composable internal fun ToolboxImageScreen(vm:AppState,state:ModelConfigState=viewModel()){
@@ -264,12 +327,12 @@ private val toolboxCards=mapOf(
     var help by remember{mutableStateOf("")};val scope=rememberCoroutineScope()
     LaunchedEffect(vm){try{val rules=vm.processing.memoryRules().first;if(!initialized){recall=rules.proactiveRecall;write=rules.immediateWrite;initialized=true};ready=true}catch(e:CancellationException){throw e}catch(_:Exception){error=true;status="暂时读不到记忆工具设置，请返回重试。"}}
     Column(Modifier.fillMaxSize().background(Chrome).testTag("toolbox-memory-page")){
-        AppTopBar("记忆工具",{vm.back()},extra={FilledTonalButton({busy=true;scope.launch{try{vm.processing.saveMemoryTools(recall,write);vm.refreshProcessing();error=false;status="已保存，所有角色共用这两个开关。"}catch(e:CancellationException){throw e}catch(_:Exception){error=true;status="保存未完成，请重试。"}finally{busy=false}}},enabled=ready&&!busy,modifier=Modifier.testTag("memory-tools-save")){Text(if(busy)"保存中"else"保存")}})
+        AppTopBar("记忆工具",{vm.back()},extra={CompactSaveAction(ready&&!busy,"memory-tools-save","保存记忆工具设置"){busy=true;scope.launch{try{vm.processing.saveMemoryTools(recall,write);vm.refreshProcessing();error=false;status="已保存，所有角色共用这两个开关。"}catch(e:CancellationException){throw e}catch(_:Exception){error=true;status="保存未完成，请重试。"}finally{busy=false}}}})
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(16.dp)){
             MemoryToolRow("主动回查",recall,ready&&!busy,"rules-recall-enabled",{recall=it;status=""},{help=if(help=="主动回查")"" else "主动回查"})
-            androidx.compose.animation.AnimatedVisibility(help=="主动回查"){Row(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel).padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("聊天时，她可以主动查找相关记忆和过往聊天。",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall);TextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}}}
+            androidx.compose.animation.AnimatedVisibility(help=="主动回查"){Row(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel).padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("聊天时，她可以主动查找相关记忆和过往聊天。",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall);SoftTextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}}}
             MemoryToolRow("当场写记忆",write,ready&&!busy,"rules-write-enabled",{write=it;status=""},{help=if(help=="当场写记忆")"" else "当场写记忆"})
-            androidx.compose.animation.AnimatedVisibility(help=="当场写记忆"){Row(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel).padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("聊天时，她可以根据你当下说的话保存或更新记忆，不必等总结；写入成功才算记住，不确定或受保护的内容会留待确认。",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall);TextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}}}
+            androidx.compose.animation.AnimatedVisibility(help=="当场写记忆"){Row(Modifier.fillMaxWidth().background(SelectedBackground,backupPanel).padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("聊天时，她可以根据你当下说的话保存或更新记忆，不必等总结；写入成功才算记住，不确定或受保护的内容会留待确认。",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall);SoftTextButton({help=""},Modifier.testTag("rules-help-close")){Text("知道了")}}}
             ToolNotes("按需自动回查，资料足够即停，无需额外配额度。","所有角色共用开关，各自记忆独立保存。保存不调用模型。",Modifier.testTag("recall-adaptive-info"))
             if(status.isNotBlank())Text(status,Modifier.testTag("memory-tools-status"),style=MaterialTheme.typography.bodySmall,color=if(error)MaterialTheme.colorScheme.error else GreenText)
         }
@@ -289,7 +352,7 @@ private val toolboxCards=mapOf(
             }
             LianxuInkSwitch(value,null,enabled=enabled,action=action)
         }
-        IconButton(help,Modifier.size(48.dp).testTag(tag.removeSuffix("-enabled")+"-info").semantics{contentDescription="${title}说明"}){ControlIcon("info")}
+        SoftIconButton(help,Modifier.size(48.dp).testTag(tag.removeSuffix("-enabled")+"-info").semantics{contentDescription="${title}说明"}){ControlIcon("info")}
     }
 }
 @Composable internal fun ToolIcon(kind:String){
@@ -324,13 +387,12 @@ private val toolboxCards=mapOf(
             val frames=value==ToolboxPreferences.VideoMode.FRAMES
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
             ToolIcon(if(frames)"film" else "camera")
-            Column {Text(if(frames)"智能均匀抽帧（推荐）" else "直传原视频",style=MaterialTheme.typography.titleMedium)
-            Text(if(frames)"短视频约每秒 1 帧，长视频均匀截取最多 24 张清晰画面。" else "发送完整原件与原声音轨，仅少数支持原生视频的接口可用。",style=MaterialTheme.typography.bodySmall,color=Muted)
+            Column {
+                Text(if(frames)"均匀抽帧" else "直传原件",style=MaterialTheme.typography.titleSmall)
+                Text(if(frames)"短视频每秒约一帧，长视频均匀抽取。最多 24 张 720p 画面，不含声音。" else "含原声音轨，上限 70 MB，需要接口支持视频。",
+                    style=MaterialTheme.typography.bodySmall,color=Muted)
             }}
-            Spacer(Modifier.height(10.dp))
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                (if(frames)listOf("最多 24 帧","720p 清晰图","仅画面与字幕 · 无声音") else listOf("含原声音轨","上限 70 MB","需接口原生支持")).forEach{ToolBadge(it)}
-            }
+
         }
         ToolNotes("接收方沿用图片理解设置，开启辅助看图时交给辅助模型。","多数兼容接口限 15～20 MB 或不支持直传，日常建议保持抽帧。")
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)

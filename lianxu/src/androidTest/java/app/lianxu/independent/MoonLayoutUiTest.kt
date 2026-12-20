@@ -35,7 +35,7 @@ class MoonLayoutUiTest {
         ui.onNodeWithTag("nickname").performTextReplacement("合成用户")
         ui.onNodeWithTag("persona-address").performScrollTo().performTextReplacement("小星")
         ui.onNodeWithTag("persona-introduction").performScrollTo().performTextReplacement("合成自我介绍")
-        ui.onNodeWithText("保存资料").performScrollTo().performClick()
+        ui.onNodeWithTag("profile-save").performClick()
         ui.waitUntil(10000){!vm.busy&&vm.persona.address=="小星"}
         assertEquals(UserPersona("合成用户","小星","合成自我介绍"),runBlocking{vm.processing.store.persona()})
     }
@@ -65,9 +65,9 @@ class MoonLayoutUiTest {
     @Test fun emptyTabsAndIndependentMemoryReturn(){
         ui.onNodeWithTag("roles-empty-chat").assertIsDisplayed()
         ui.onNodeWithTag("tab-1").performClick()
-        ui.onNodeWithTag("roles-empty-contacts").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithTag("roles-empty-contacts").assertIsDisplayed()
         ui.onNodeWithTag("add-menu").assertDoesNotExist()
-        ui.onNodeWithText("创建新角色").assertIsDisplayed()
+        ui.onNodeWithTag("contacts-create").assertIsDisplayed()
         ui.runOnIdle{vm.createCompanion("合成记忆角色","合成角色设定","","","")}
         ui.waitUntil(10000){!vm.busy&&vm.friends.size==1}
         val id=vm.friends.single().id

@@ -69,14 +69,8 @@ internal class InkAction {
             val squash = sin(PI*t).toFloat() * cos(2*PI*t).toFloat() * .16f
             val r = radius - 3.dp.toPx()
             scale(1+squash, 1-squash, Offset(x,radius)) { drawCircle(thumb, r, Offset(x,radius)) }
-            val drop = 4.dp.toPx() * (1 - (t * 3).coerceAtMost(1f))
-            val bead = Path().apply {
-                moveTo(x, radius-drop*1.45f)
-                cubicTo(x+drop*.4f,radius-drop*.6f,x+drop*1.6f,radius+drop,x,radius+drop)
-                cubicTo(x-drop*1.6f,radius+drop,x-drop*.4f,radius-drop*.6f,x,radius-drop*1.45f)
-                close()
-            }
-            drawPath(bead,accentColor)
+            val dotRadius = 3.5.dp.toPx() * (1 - (t * 3).coerceAtMost(1f))
+            if (dotRadius > 0f) drawCircle(accentColor, dotRadius, Offset(x, radius))
             if (checked && t > 0 && t < 1) repeat(3) { i ->
                 val angle = (-145 + i*54) * PI/180
                 val distance = (9+18*t).dp.toPx()
@@ -153,7 +147,7 @@ internal class InkAction {
 @Composable internal fun LianxuCopyButton(label:String,modifier:Modifier=Modifier,copy:()->Unit) {
     var receipt by remember { mutableIntStateOf(0) }
     LaunchedEffect(receipt){if(receipt!=0){delay(1800);receipt=0}}
-    TextButton({copy();receipt++},modifier) {
+    SoftTextButton({copy();receipt++},modifier) {
         Box(contentAlignment=Alignment.Center){
             Text(if(label.length>5)label else "✓ 已复制",Modifier.alpha(0f).clearAndSetSemantics {})
             Crossfade(receipt!=0,label="copy-receipt"){done->Text(if(done)"✓ 已复制" else label,color=if(done)ConfigSuccess else MaterialTheme.colorScheme.primary)}

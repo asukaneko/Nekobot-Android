@@ -49,14 +49,42 @@ internal object PublicWeb {
             !(a == 198 && (b in 18..19 || b == 51 && c == 100)) && !(a == 203 && b == 0 && c == 113)
     }
 
+    /**
+     * RFC 2544 的 198.18.0.0/15 是主流代理 TUN 模式（Clash/Mihomo/sing-box）分配 Fake-IP 的默认段。
+     * 域名经过 VPN 解析时只会拿到这类地址，连接由本地 TUN 接管，因此按域名放行；字面 IP 仍在 [url] 阶段被拒。
+     */
+    fun vpnFakeIpv4(address: InetAddress): Boolean {
+        val bytes = address.address
+        return bytes.size == 4 && (bytes[0].toInt() and 255) == 198 &&
+            (bytes[1].toInt() and 255) in 18..19
+    }
+
+    /** IPv6 Fake-IP 常用 ULA 段 fc00::/7 伴生返回；单独出现时仍按保留地址处理。 */
+    fun isIpv6Ula(address: InetAddress): Boolean {
+        val bytes = address.address
+        return bytes.size == 16 && (bytes[0].toInt() and 0xfe) == 0xfc
+    }
+
     fun publicDns(resolver: Dns = Dns.SYSTEM): Dns = object : Dns {
-        override fun lookup(hostname: String) = resolver.lookup(hostname).also { addresses ->
-            if (addresses.isEmpty() || !addresses.all(::publicAddress)) throw PublicAddressDenied()
+        override fun lookup(hostname: String): List<InetAddress> {
+            val addresses = resolver.lookup(hostname)
+            val fakeIp = addresses.any(::vpnFakeIpv4)
+            // 混进回环、内网、链路本地等记录就是重绑定攻击：一律整条拒绝，绝不只挑「看起来公网」的那个。
+            val dangerous = addresses.any { address ->
+                !publicAddress(address) && !vpnFakeIpv4(address) && !(fakeIp && isIpv6Ula(address))
+            }
+            val allowed = addresses.filter { publicAddress(it) || vpnFakeIpv4(it) }
+            if (dangerous || allowed.isEmpty()) {
+                // 只记域名与数量，不写 URL 查询串、密钥或解析结果。
+                Diagnostics.event("public_web.dns_denied", mapOf("host" to hostname.take(128), "count" to addresses.size))
+                throw PublicAddressDenied()
+            }
+            return allowed
         }
     }
 }
 
-private class PublicAddressDenied : java.net.UnknownHostException("不能访问本地或保留地址")
+internal class PublicAddressDenied : java.net.UnknownHostException("不能访问本地或保留地址")
 
 internal enum class RequestSafety { ReadOnly, MayCharge, SingleAttempt }
 

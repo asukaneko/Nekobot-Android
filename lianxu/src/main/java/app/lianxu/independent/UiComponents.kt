@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -31,7 +32,7 @@ import androidx.compose.ui.unit.dp
 }
 @Composable internal fun AppTopBar(title:String,onBack:()->Unit,backTag:String="back",backDescription:String="返回",enabled:Boolean=true,extra:(@Composable ()->Unit)?=null){
     Row(Modifier.fillMaxWidth().heightIn(min=64.dp).background(Chrome).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-        IconButton(onClick=onBack,enabled=enabled,modifier=Modifier.size(UiSpace.action).testTag(backTag).semantics{contentDescription=backDescription}){ControlIcon("back",Ink)}
+        SoftIconButton(onClick=onBack,enabled=enabled,modifier=Modifier.size(UiSpace.action).testTag(backTag).semantics{contentDescription=backDescription}){ControlIcon("back",Ink)}
         Text(title,Modifier.weight(1f).padding(horizontal=8.dp,vertical=12.dp),style=PageTitleStyle,maxLines=2,overflow=TextOverflow.Ellipsis)
         extra?.invoke()
     }
@@ -61,9 +62,42 @@ internal fun decodeAvatar(bytes:ByteArray,target:Int):android.graphics.Bitmap?=r
     BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample})
 }.getOrNull()
 
+internal class AvatarCacheKey(val bytes:ByteArray,val target:Int){
+    override fun equals(other:Any?)=other is AvatarCacheKey&&other.bytes===bytes&&other.target==target
+    override fun hashCode()=31*System.identityHashCode(bytes)+target
+}
+
+internal object AvatarBitmapCache {
+    internal interface Bucket {
+        fun get(key:AvatarCacheKey):androidx.compose.ui.graphics.ImageBitmap?
+        fun put(key:AvatarCacheKey,value:androidx.compose.ui.graphics.ImageBitmap)
+    }
+    private const val MAX_BYTES=4*1024*1024
+    private val production:Bucket by lazy{
+        object:Bucket{
+            private val cache=object:android.util.LruCache<AvatarCacheKey,androidx.compose.ui.graphics.ImageBitmap>(MAX_BYTES){
+                override fun sizeOf(key:AvatarCacheKey,value:androidx.compose.ui.graphics.ImageBitmap):Int=
+                    value.asAndroidBitmap().allocationByteCount.coerceAtLeast(1)
+            }
+            override fun get(key:AvatarCacheKey)=cache.get(key)
+            override fun put(key:AvatarCacheKey,value:androidx.compose.ui.graphics.ImageBitmap){cache.put(key,value)}
+        }
+    }
+    @Volatile private var testBucket:Bucket?=null
+    @Synchronized internal fun installForTest(bucket:Bucket?){testBucket=bucket}
+    @Synchronized internal fun getOrDecode(bytes:ByteArray,target:Int,decode:(ByteArray,Int)->androidx.compose.ui.graphics.ImageBitmap?={data,size->decodeAvatar(data,size)?.asImageBitmap()}):androidx.compose.ui.graphics.ImageBitmap?{
+        val bucket=testBucket?:production
+        val key=AvatarCacheKey(bytes,target)
+        bucket.get(key)?.let{return it}
+        val decoded=decode(bytes,target)?:return null
+        bucket.put(key,decoded)
+        return decoded
+    }
+}
+
 @Composable internal fun SelfAvatar(bytes:ByteArray?,size:Int,tag:String,modifier:Modifier=Modifier){
     val target=(size*LocalDensity.current.density).toInt().coerceAtLeast(1)
-    val image=remember(bytes,target){bytes?.let{decodeAvatar(it,target)?.asImageBitmap()}}
+    val image=remember(bytes,target){bytes?.let{AvatarBitmapCache.getOrDecode(it,target)}}
     Box(modifier.size(size.dp).clip(RoundedCornerShape((size*.30f).dp)).testTag(tag).semantics{contentDescription=if(image==null)"默认本人头像"else"本人头像"},contentAlignment=Alignment.Center){
         if(image!=null)Image(image,null,Modifier.fillMaxSize().testTag("$tag-image"),contentScale=ContentScale.Crop)
         else DefaultRoleAvatar(size,Modifier.testTag("$tag-default"))
@@ -74,7 +108,7 @@ internal fun decodeAvatar(bytes:ByteArray,target:Int):android.graphics.Bitmap?=r
 @Composable internal fun Avatar(friend:Friend,size:Int=48,modifier:Modifier=Modifier){
     val bytes=LocalRoleAvatars.current[friend.id]
     val target=(size*LocalDensity.current.density).toInt().coerceAtLeast(1)
-    val image=remember(bytes,target){bytes?.let{decodeAvatar(it,target)?.asImageBitmap()}}
+    val image=remember(bytes,target){bytes?.let{AvatarBitmapCache.getOrDecode(it,target)}}
     val shape=RoundedCornerShape((size*.30f).dp)
     Box(modifier.size(size.dp).clip(shape).testTag("role-avatar-${friend.id}"),contentAlignment=Alignment.Center){
         if(image!=null)Image(image,friend.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
@@ -103,12 +137,18 @@ internal fun decodeAvatar(bytes:ByteArray,target:Int):android.graphics.Bitmap?=r
 }
 
 @Composable internal fun PrimaryAction(text:String,modifier:Modifier=Modifier,enabled:Boolean=true,onClick:()->Unit){
-    val press=androidx.compose.runtime.remember{androidx.compose.foundation.interaction.MutableInteractionSource()}
-    Button(onClick=onClick,interactionSource=press,enabled=enabled,modifier=modifier.heightIn(min=UiSpace.action).pressScale(press),shape=RoundedCornerShape(16.dp),colors=freshButtonColors(),contentPadding=PaddingValues(horizontal=16.dp,vertical=12.dp)){Text(text,style=MaterialTheme.typography.labelLarge)}
+    SoftButton(onClick=onClick,enabled=enabled,modifier=modifier.heightIn(min=UiSpace.action),shape=RoundedCornerShape(16.dp),colors=freshButtonColors(),contentPadding=PaddingValues(horizontal=16.dp,vertical=12.dp)){Text(text,style=MaterialTheme.typography.labelLarge)}
 }
-@Composable internal fun CompactSaveAction(enabled:Boolean,onClick:()->Unit){
-    Box(Modifier.widthIn(min=76.dp).heightIn(min=52.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag("config-save").semantics{contentDescription="保存配置"},contentAlignment=Alignment.Center){
-        Text("保存",Modifier.clip(RoundedCornerShape(8.dp)).background(SelectedBackground).padding(horizontal=14.dp,vertical=6.dp),style=MaterialTheme.typography.labelLarge,color=GreenText.copy(alpha=if(enabled)1f else .4f))
+@Composable internal fun CompactSaveAction(enabled:Boolean, onClick:()->Unit) =
+    CompactSaveAction(enabled, "config-save", "保存配置", onClick)
+
+@Composable internal fun CompactSaveAction(enabled:Boolean,tag:String,description:String,onClick:()->Unit){
+    Box(Modifier.widthIn(min=52.dp).heightIn(min=52.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag(tag).semantics{contentDescription=description},contentAlignment=Alignment.Center){
+        Text("保存",Modifier.clip(RoundedCornerShape(50))
+            .background(if(enabled)MaterialTheme.colorScheme.primary else SelectedBackground)
+            .padding(horizontal=18.dp,vertical=8.dp),
+            style=MaterialTheme.typography.labelLarge,
+            color=if(enabled)MaterialTheme.colorScheme.onPrimary else GreenText.copy(alpha=if(enabled)1f else .4f))
     }
 }
 @Composable internal fun AppField(value:String,onChange:(String)->Unit,label:String,tag:String="",singleLine:Boolean=false,minLines:Int=1,enabled:Boolean=true,colors:TextFieldColors?=null){

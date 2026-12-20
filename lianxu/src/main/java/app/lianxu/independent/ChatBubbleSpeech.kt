@@ -73,7 +73,7 @@ internal class ChatBubbleSpeech(
 
     fun start(id:String,text:String,target:VoiceTarget,onError:(String)->Unit) {
         stop()
-        player.release()
+        player.cancelChain()
         key = id
         job = scope.launch {
             try {

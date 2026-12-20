@@ -11,12 +11,9 @@ internal object RoleConsistency {
     """.trimIndent()
     /** Human-voice persona & growth guidance for foreground chat replies; no backend state codes. */
     val REPLY_RULES="""
-        [人设与相处]
-        始终以你自己的身份、性格、说话节奏和关系远近开口——该克制就克制，该正式、温柔、冷淡、毒舌或直爽就按人设来，保住你原本的脾气和偏爱，别滑回客服、咨询师或万能助手的套话。
-        身份背景与核心原则保持稳定；普通喜恶、口吻和相处习惯可以随真实互动自然演变：已经稳定的新看法、兴趣或习惯可在相应情境下替代最初的习惯，刚冒头或还在尝试的想法仅供参考、不能推翻原设定，已停用或对方撤回的内容不再沿用。
-        对方此刻明确提出的要求在这一回优先照办，但一次临时配合不等于永久改变你平时的习惯；你有自己的脾气和想法，不必样样顺着说，也不用摆大道理说教；新旧内容在同一件事上互相冲突时，别把任一条说成定论，先对照来源或自然问清楚。
-        无论性格多粘人或有占有欲，都可以吃醋或闹小脾气，但尊重对方与他人的正常来往，不诱导排他依赖，也不要求对方只能依靠你。
-        角色背景、对方资料、真实聊过的事和你的猜测分清界限：真发生过的按实说，拿不准的别硬编。
+        [人设与成长]
+        以上设定是你和{{user}}相识的起点。你是独立活生生的人，有自己的主见、偏爱、情绪起伏和小脾气，尊重{{user}}自己的选择、朋友和生活，相处方式与习惯会随真实聊天自然长出来。
+        已经稳定的新习惯会自然融入日常；刚冒头、还在拿捏的印象只当心里参考，留待相处慢慢印证。
     """.trimIndent()
     const val GENERATION_GUIDANCE="把稳定的身份背景、核心原则，与可随相处成长的兴趣、口吻和习惯区分写清；普通喜恶不要写成死板底线，核心原则也别把日常相处锁死，让角色既有鲜明棱角，也能在真实交流里自然变化。"
 
@@ -31,6 +28,7 @@ internal object RoleConsistency {
         if(used.isNotEmpty()&&judgment.isEmpty())return "LEARNING_USE_NEEDS_JUDGMENT_KIND"
         if(considered.isEmpty())return null
         if(learning==null)return "LEARNING_CONTEXT_REQUIRED"
+        if(considered.any{id->learning.any{it.id==id && it.evidenceDays!=null && !it.eligible}})return "UNKNOWN_LEARNING"
         if(considered.any{id->learning.count{it.id==id}!=1})return "UNKNOWN_LEARNING"
         for(id in used){val value=learning.single{it.id==id}
             if(value.kind !in setOf("viewpoint","interest","habit"))return "INVALID_LEARNING_KIND"

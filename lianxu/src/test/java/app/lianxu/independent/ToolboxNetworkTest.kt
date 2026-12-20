@@ -71,7 +71,9 @@ class ToolboxNetworkTest {
     @Test fun searchesUseChosenEndpointAndDistinguishSnippetsFromReadPages() = runBlocking {
         server.enqueue(json("""{"code":200,"data":{"webPages":{"value":[{"name":"图书馆","url":"https://library.example/","snippet":"周六营业"}]}}}"""))
         other.enqueue(json("""{"results":[{"title":"书店","url":"https://books.example/","content":"周日营业"}]}"""))
-        assertTrue(api.search("bocha","one","营业时间").single().excerpt.contains("搜索摘要（未读原文）"))
+        val bochaExcerpt = api.search("bocha","one","营业时间").single().excerpt
+        assertTrue(bochaExcerpt.startsWith("搜索结果："))
+        assertFalse("未读原文" in bochaExcerpt)
         assertEquals("书店",api.search("tavily","two","营业时间").single().title)
         val bocha=server.takeRequest()
         val tavily=other.takeRequest()
@@ -252,6 +254,104 @@ class ToolboxNetworkTest {
         assertFalse(result.exceptionOrNull() is ResearchTransportFailure)
         assertEquals(2,calls)
         assertEquals(0,server.requestCount)
+    }
+
+    // 手机开 VPN / 加速器（Clash、Mihomo、sing-box 的 TUN 模式）时，域名只会解析出 Fake-IP；
+    // 字面 IP 仍然坚决拦截，域名解析只放行 Fake-IP 与真公网，混进内网就整条拒绝。
+    @Test fun vpnFakeIpAnswersPassOnlyForResolvedDomainNames() {
+        val fake = InetAddress.getByName("198.18.0.1")
+        assertFalse(PublicWeb.publicAddress(fake))
+        assertTrue(PublicWeb.vpnFakeIpv4(fake))
+        assertTrue(PublicWeb.vpnFakeIpv4(InetAddress.getByName("198.18.1.144")))
+        assertTrue(PublicWeb.vpnFakeIpv4(InetAddress.getByName("198.19.255.254")))
+        assertFalse(PublicWeb.vpnFakeIpv4(InetAddress.getByName("198.20.0.1")))
+        assertFalse(PublicWeb.vpnFakeIpv4(InetAddress.getByName("198.17.255.255")))
+        assertFalse(PublicWeb.vpnFakeIpv4(InetAddress.getByName("8.8.8.8")))
+        assertFalse(PublicWeb.vpnFakeIpv4(InetAddress.getByName("fc00::1")))
+        assertTrue(PublicWeb.isIpv6Ula(InetAddress.getByName("fc00::1")))
+        assertTrue(PublicWeb.isIpv6Ula(InetAddress.getByName("fd12:3456:789a::1")))
+        assertFalse(PublicWeb.isIpv6Ula(InetAddress.getByName("2001:4860:4860::8888")))
+        assertFalse(PublicWeb.isIpv6Ula(InetAddress.getByName("198.18.0.1")))
+
+        // 字面 IP 在 url() 阶段就已经拒绝，TUN 放行不会放宽这一层。
+        for (literal in listOf("https://198.18.0.1/","https://198.19.1.1/x","https://10.0.0.1/","https://169.254.169.254/",
+            "https://192.168.1.1/","https://127.0.0.1/","https://100.64.0.1/")) {
+            assertTrue(literal, runCatching { PublicWeb.url(literal) }.isFailure)
+        }
+
+        fun resolver(vararg addresses: String) = PublicWeb.publicDns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> = addresses.map { InetAddress.getByName(it) }
+        })
+        fun resolved(vararg addresses: String) = resolver(*addresses).lookup("search.example").map { it.hostAddress }
+
+        assertEquals(listOf("198.18.1.144"), resolved("198.18.1.144"))
+        assertEquals(listOf("198.18.1.144"), resolved("198.18.1.144","fc00::1"))
+        assertEquals(listOf("198.18.1.144","198.19.0.9"), resolved("198.18.1.144","198.19.0.9"))
+        assertEquals(listOf("8.8.8.8"), resolved("8.8.8.8"))
+        assertEquals(listOf("8.8.8.8","1.1.1.1"), resolved("8.8.8.8","1.1.1.1"))
+
+        // 混合记录 / 单独 ULA / 纯内网：一条都不放行，避免 DNS 重绑定。
+        for (mixed in listOf(
+            arrayOf("198.18.1.144","127.0.0.1"),
+            arrayOf("198.18.1.144","192.168.1.1"),
+            arrayOf("198.18.1.144","10.0.0.1"),
+            arrayOf("198.18.1.144","169.254.169.254"),
+            arrayOf("198.18.1.144","100.64.0.1"),
+            arrayOf("198.18.1.144","::1"),
+            arrayOf("fc00::1"),
+            arrayOf("fd00::1"),
+            arrayOf("8.8.8.8","127.0.0.1"),
+            arrayOf("192.168.1.1"),
+            arrayOf("fe80::1"),
+            arrayOf("224.0.0.1")
+        )) {
+            val denied = runCatching { resolved(*mixed) }.exceptionOrNull()
+            assertTrue(mixed.joinToString("/"), denied is PublicAddressDenied)
+        }
+        assertTrue(runCatching { resolved() }.exceptionOrNull() is PublicAddressDenied)
+    }
+
+    @Test fun dnsDenialAndResearchFailureAreJournaledWithoutTheSecret() {
+        val dir = java.nio.file.Files.createTempDirectory("public-dns-deny-").toFile()
+        assertTrue(dir.name.startsWith("public-dns-deny-"))
+        DiagnosticJournal(dir, "test").use { journal ->
+            Diagnostics.installForTest(journal)
+            try {
+                Diagnostics.detailed = true
+                val secret = "sk-synthetic-0001"
+                val page = "https://unit.example/secret?q=" + secret
+                Diagnostics.registerSecret(secret)
+                val resolver = PublicWeb.publicDns(object : Dns {
+                    override fun lookup(hostname: String) = listOf(
+                        InetAddress.getByName("198.18.1.144"), InetAddress.getByName("127.0.0.1")
+                    )
+                })
+                val denied = runCatching { resolver.lookup("search.example") }.exceptionOrNull()
+                assertTrue(denied is PublicAddressDenied)
+                researchFailedEvent("bocha", java.io.IOException("$page 读超时"), "未能完成查询，可稍后重试")
+
+                val rows = journal.export(true).toString(Charsets.UTF_8).lineSequence()
+                    .mapNotNull { runCatching { com.google.gson.JsonParser.parseString(it).asJsonObject }.getOrNull() }
+                    .toList()
+                fun rowNamed(name: String) = rows.last { it["event"].asString == name }["data"].asJsonObject
+                val dns = rowNamed("public_web.dns_denied")
+                assertEquals("search.example", dns["host"].asString)
+                assertEquals(2, dns["count"].asInt)
+                val failure = rowNamed("research.failed")
+                assertEquals("bocha", failure["backend"].asString)
+                assertEquals("IOException", failure["error_type"].asString)
+                assertEquals("未能完成查询，可稍后重试", failure["reason"].asString)
+                assertFalse(failure.has("error"))
+                val dumped = journal.export(true).toString(Charsets.UTF_8)
+                assertFalse(secret, dumped.contains(secret))
+                assertFalse(page, dumped.contains("q="))
+                assertFalse(dumped.contains("unit.example"))
+            } finally {
+                Diagnostics.installForTest(null)
+                Diagnostics.detailed = false
+            }
+        }
+        dir.deleteRecursively()
     }
 
     @Test fun cancellationClosesAnOutstandingRequestAndAFreshHandshakeCanSucceed()=runBlocking {

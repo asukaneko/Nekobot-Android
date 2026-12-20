@@ -3,6 +3,8 @@ package app.lianxu.independent
 import org.json.JSONArray
 
 internal object ToolboxPreferences {
+    const val THEATER_KEY="theater-enabled"
+    suspend fun theaterEnabled(store:Store)=store.preference(THEATER_KEY,"0")=="1"
     const val ORDER_KEY="toolbox-order-v1"
     const val VIDEO_KEY="video-understanding-mode-v1"
     const val VIDEO_REVISION="video-understanding-revision-v1"

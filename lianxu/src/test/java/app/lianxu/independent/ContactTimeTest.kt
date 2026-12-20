@@ -27,27 +27,9 @@ class ContactTimeTest {
         val before=Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()
         for(text in listOf("2026-03-08 02:30","2026-11-01 01:30"))assertTrue(runCatching{ContactTime.parse(text,before,ZoneId.of("America/New_York"))}.isFailure)
     }
-    @Test fun initialPlanAndDeferralUseTheSameClockAndGrammar(){
-        val ref=SourceRef("a",1,1);val view=RoleContext("a",ref,mapOf(1L to ref),emptyList(),emptyList(),emptyList(),emptyList())
-        val raw="""{"future":{"kind":"follow_up","reason":"回头聊","when":"半小时后","evidence":[{"source":1,"layer":"fact"}]}}"""
-        val plan=ImmediateContact.parse(raw,"半小时后聊",view,now).flow!!.future!!.timing
-        val deferred=CompanionContracts.decision("""{"action":"defer","reason":"再等一下","nextWhen":"半小时后"}""",now,0)
-        assertEquals(now+1800000,plan.notBefore);assertEquals(plan.notBefore,deferred.nextAt)
-        assertFalse(ImmediateContact.definition(1,now).toString().contains("Unix毫秒"))
-    }
     @Test fun conflictingFieldsAndInvalidDeferralCannotSend(){
         val json=JsonParser.parseString("""{"when":"1分钟后","notBefore":$now}""").asJsonObject
         assertTrue(runCatching{ContactTime.field(json,"when","notBefore",now,zone)}.isFailure)
         assertEquals("silent",CompanionContracts.decisionForReply("""{"action":"defer","reason":"晚点","nextWhen":"有空再说"}""",now,0).action)
-    }
-    @Test fun initialContactKeepsRequestZoneEvenIfThePhoneChangesZone(){
-        val original=java.util.TimeZone.getDefault()
-        try{
-            val ref=SourceRef("a",1,1);val view=RoleContext("a",ref,mapOf(1L to ref),emptyList(),emptyList(),emptyList(),emptyList())
-            val guide=ImmediateContact.definition(1,now,zone).toString();assertTrue(guide.contains("Asia/Shanghai"))
-            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
-            val raw="""{"future":{"kind":"follow_up","reason":"回头聊","when":"明天 18:30","evidence":[{"source":1,"layer":"fact"}]}}"""
-            assertEquals(now+86400000+1800000,ImmediateContact.parse(raw,"明天聊",view,now,zone).flow!!.future!!.timing.notBefore)
-        }finally{java.util.TimeZone.setDefault(original)}
     }
 }

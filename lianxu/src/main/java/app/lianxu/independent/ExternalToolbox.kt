@@ -106,7 +106,7 @@ import androidx.compose.ui.unit.dp
             SheetPanel {
                 Text("哔哩哔哩",style=MaterialTheme.typography.titleSmall,color=Ink)
                 Text("手机直连 · 公开视频资料与字幕",style=MaterialTheme.typography.bodySmall,color=Muted)
-                TextButton({
+                SoftTextButton({
                     if(installed) openBuiltin()
                     else state.run("B 站暂时连不上，可稍后重试。",{addBilibili()},openBuiltin)
                 },Modifier.testTag("external-add-bilibili"),enabled=!state.busy && state.settings!=null){
@@ -131,7 +131,7 @@ import androidx.compose.ui.unit.dp
     LaunchedEffect(state.busy){if(!state.busy)reconnecting=false}
     Column(Modifier.fillMaxSize().background(Chrome).testTag("external-detail")){
         AppTopBar(tool?.name?:"外部插件",{vm.back()},extra={
-            if(tool!=null) TextButton({removing=true},enabled=!state.busy){Text("移除",color=MaterialTheme.colorScheme.error)}
+            if(tool!=null) SoftTextButton({removing=true},enabled=!state.busy){Text("移除",color=MaterialTheme.colorScheme.error)}
         })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(14.dp)){
             if(tool!=null){
@@ -156,7 +156,7 @@ import androidx.compose.ui.unit.dp
                     Text("只读工具 · ${tool.tools.size} 项",style=MaterialTheme.typography.titleSmall,color=Ink)
                     NetworkCard {tool.tools.forEach{Text(if(tool.builtIn)ToolRegistry.capabilityLabel(it) else it,Modifier.padding(horizontal=14.dp,vertical=8.dp),color=Ink,style=MaterialTheme.typography.bodyMedium)}}
                 }
-                if(tool.builtIn || tool.status!="disabled")OutlinedButton({
+                if(tool.builtIn || tool.status!="disabled")SoftOutlinedButton({
                     reconnecting=true
                     checkedWhileDisabled=false
                     if(tool.status=="disabled")state.run("B 站暂时连不上，可稍后重试。",{checkDisabledBilibili()}){checkedWhileDisabled=true}
@@ -171,6 +171,6 @@ import androidx.compose.ui.unit.dp
         }
     }
     if(removing) AlertDialog(onDismissRequest={removing=false},title={Text("移除这个插件？")},text={Text("移除插件不会删除以前的聊天记录。")},
-        confirmButton={TextButton({removing=false;state.run("插件未移除，请重试。",{removePlugin(id)}){vm.back()}},Modifier.testTag("external-confirm-remove")){Text("确认移除")}},
-        dismissButton={TextButton({removing=false}){Text("取消")}})
+        confirmButton={SoftTextButton({removing=false;state.run("插件未移除，请重试。",{removePlugin(id)}){vm.back()}},Modifier.testTag("external-confirm-remove")){Text("确认移除")}},
+        dismissButton={SoftTextButton({removing=false}){Text("取消")}})
 }

@@ -18,6 +18,7 @@ class RoleCausalAndroidTest {
     @Before fun setup()=runBlocking {
         database="role-causal-${System.nanoTime()}.db";store=Store(context,database)
         core=CompanionRepository(store){now};ledger=ChatLedger(store)
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
         store.add(listOf(Friend("a","合成甲","独立判断"),Friend("b","合成乙","独立判断")),false)
     }
     @After fun close(){store.close();context.deleteDatabase(database)}
@@ -33,13 +34,19 @@ class RoleCausalAndroidTest {
         if(commit){val snapshot=core.snapshot("a")
             val reply=if(flow.usedLearningIds.isEmpty())"合成正式回复：听你说共同解题"else"合成正式回复：我想继续探索共同解题的解法"
             assertTrue(ledger.finishWithMemory(turn.id,turn.attempt,reply,expectedStamp=ledger.context(turn.id).stamp,onCompleted={core.finish(it,turn,snapshot,proposal)}){core.current(store.readableDatabase,snapshot)})
+            // Preserve the source and revision of a reminder migrated from v26.
+            json.optJSONObject("future")?.let{old->ProcessingRepository(store).tx{db->
+                val id=ContactSchedule.add(db,"a","remind",old.getLong("notBefore"),old.getString("reason"),ContactSchedule.allocate(db,"a"))
+                db.execSQL("UPDATE companion_opportunities SET source_id=?,revision=? WHERE id=?",arrayOf<Any>(source.turnId,source.version,id))
+            }}
         }else ledger.fail(turn.id,turn.attempt,ChatFailure.NETWORK)
         return ledger.all().single{it.id==turn.id}
     }
     @Test fun scheduledMessagesSupportFeedbackUntilTheirOwnMessageIsForgotten():Unit=runBlocking{
         val db=store.writableDatabase
-        for((index,id) in listOf("daily:example","daily:manual:example").withIndex()){
+        for((index,id) in listOf("daily:example","daily:manual:example","new-offline-say").withIndex()){
             db.execSQL("INSERT INTO companion_opportunities(id,role,source_id,revision,epoch,policy_version,not_before,expires_at,reason,state) VALUES(?,'a',NULL,0,0,1,1,2,'合成','sent')",arrayOf(id))
+            if(id=="new-offline-say")db.execSQL("UPDATE companion_opportunities SET kind='say' WHERE id=?",arrayOf(id))
             db.execSQL("INSERT INTO messages(friend_id,body,mine,created) VALUES('a',?,0,?)",arrayOf<Any>("主动提醒$index",now))
             val message=android.database.DatabaseUtils.longForQuery(db,"SELECT last_insert_rowid()",null)
             db.execSQL("INSERT INTO companion_receipts(message_id,role,opportunity_id,delivery) VALUES(?,'a',?,'unknown')",arrayOf<Any>(message,id))

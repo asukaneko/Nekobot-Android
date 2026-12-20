@@ -53,6 +53,8 @@ class ToolboxNativeAndroidTest {
             return null
         }
         val node=requireNotNull(find(requireNotNull(automation.rootInActiveWindow))){"没有找到卡片 $id"}
+        // 拖动中 Android 可能仍缓存长按前的坐标。重新读取这一帧的真实屏幕位置。
+        check(node.refresh()) { "卡片节点已更新 $id" }
         return Rect().also{node.getBoundsInScreen(it)}
     }
     private fun shot(name:String){automation.takeScreenshot().let{b->File(evidence,"$name.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()}}
@@ -66,7 +68,8 @@ class ToolboxNativeAndroidTest {
         touch(MotionEvent.ACTION_DOWN,x,start,down);Thread.sleep(650);shot(if(cancel)"cancel-held"else"01-lifted")
         for(step in 1..20){touch(MotionEvent.ACTION_MOVE,x,start+(end-start)*step/20f,down);Thread.sleep(25);if(step==10)shot(if(cancel)"cancel-moving"else"02-moving")}
         shot(if(cancel)"cancel-before-release"else"03-before-release")
-        assertTrue("held card did not move",card("image").top>from.top+(to.top-from.top)/2)
+        val held=card("image")
+        assertTrue("held card did not move: $from -> $held, target $to",held.top>from.top+(to.top-from.top)/2)
         if(multi){
             val props=Array(2){i->MotionEvent.PointerProperties().apply{id=i;toolType=MotionEvent.TOOL_TYPE_FINGER}}
             fun event(action:Int,count:Int=2){val coords=Array(count){i->MotionEvent.PointerCoords().apply{this.x=x+i*30;this.y=end;pressure=1f;size=1f}}

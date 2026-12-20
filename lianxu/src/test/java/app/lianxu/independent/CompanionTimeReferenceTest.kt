@@ -19,14 +19,14 @@ class CompanionTimeReferenceTest {
             assertEquals(history.map{if(it.mine)"user"else"assistant"},wire.map{it.role});assertTrue(wire.all{it.sourcePrefix==0})
             val reference=sent.messages.single{it.turnContext};assertEquals("system",reference.role);assertEquals(reference,sent.messages.last())
             assertTrue(sent.messages.last().turnContext)
-            assertFalse(reference.content.contains("第80条"));assertEquals(2,sent.messages.count{it.role=="system"})
+            assertFalse(reference.content.contains("第80条"));assertEquals(3,sent.messages.count{it.role=="system"})
             assertTrue(result.boundaryReached)
         }
     }
     @Test fun longGapsAndShortMidnightCrossingsSitBetweenVerbatimMessages(){
         val times=listOf("2026-11-13T15:55:00Z","2026-11-13T16:05:00Z","2026-11-13T16:06:00Z","2026-11-13T19:06:00Z")
         val history=times.mapIndexed{i,time->Message(i+1L,"a","原话$i",i%2==0,Instant.parse(time).toEpochMilli())}
-        val rows=ready(history).request.messages.drop(1).dropLast(2)
+        val rows=ready(history).request.messages.filter{it.sourceMessageId.isNotBlank() || it.content.startsWith("距离上一条消息")}
         assertEquals(listOf("原话0","距离上一条消息过去了 10 分钟","原话1","原话2","距离上一条消息过去了 3 小时","原话3"),rows.map{it.content})
         assertTrue(rows.filter{it.content.startsWith("距离")}.all{it.role=="system" && it.sourceMessageId.isEmpty()})
     }
@@ -36,7 +36,8 @@ class CompanionTimeReferenceTest {
         val sent=CompanionPrompt.forSend(ready(history,input).request,emptyList())
         assertEquals(history.map{it.text},sent.messages.filter{it.sourceMessageId.isNotBlank()}.map{it.content})
         assertEquals(input,sent.messages.single{it.role=="user"&&it.sourceMessageId.isBlank()}.content)
-        val reference=sent.messages.single{it.turnContext}.content;assertTrue(reference.contains("不要自行给正文加时间标签"))
+        val reference=sent.messages.single{it.turnContext}.content;assertTrue(reference.contains("仅供感受时间节奏"))
+        assertFalse("负面粉红大象句已移除",reference.contains("不要自行给正文加时间标签"))
         assertEquals("[17:29] [引用] 明天下午三点，我会把茶准备好。",history[1].text)
     }
     @Test fun futureClockWarningAndHistoricalTimeStaySeparateFromBody(){
@@ -76,7 +77,7 @@ class CompanionTimeReferenceTest {
         val input="现在几点？请自然告诉我时分。";val sent=CompanionPrompt.forSend(ready(emptyList(),input).request,emptyList())
         assertEquals(input,sent.messages.single{it.role=="user"}.content)
         assertTrue(sent.messages.single{it.turnContext}.content.contains("[当前时间] 2026年11月14日 星期六 18:00"))
-        assertTrue(sent.messages.last().content.contains(CompanionPrompt.thinkingLanguage(friend.name)))
+        assertTrue(sent.messages.last().content.contains(CompanionPrompt.thinkingLanguage(friend.name,"旅人")))
         assertEquals(1,sent.messages.count{it.turnContext});assertTrue(sent.messages.none{it.thinkingContext})
     }
 }

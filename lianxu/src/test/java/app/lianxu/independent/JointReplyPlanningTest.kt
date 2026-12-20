@@ -24,7 +24,7 @@ class JointReplyPlanningTest {
         assertTrue("[思考语言]" in messages.last().content)
         assertTrue("最后一条是时间参考",messages.last().turnContext)
         assertFalse("Protocol C sends plain text, not a JSON envelope",result.request.jsonObject)
-        assertEquals(1,result.request.messages.count{RoleConsistency.REPLY_RULES in it.content})
+        assertEquals(1,result.request.messages.count{UserPersona.expand(RoleConsistency.REPLY_RULES,"合成角色",UserPersona()) in it.content})
         assertFalse(result.request.messages.first().content.contains("viewpoint"))
     }
     @Test fun historyPlanningReservesTheRecordToolBeforeSelectingOldMessages(){

@@ -99,13 +99,19 @@ class ModelConfigState @JvmOverloads constructor(
     /** Invalidate UI requests on edits, back, disposal and background; keep an explicit disk commit. */
     fun clearResult()=AppMutationGate.read{requestVersion++;requestJob?.cancel();requestJob=null;testing=false;fetching=false;probe=ProbeDisplay();probeStamp=null;pendingTest=null;models=emptyList();status="";statusError=false}
     fun cancelFetch(){if(fetching){clearResult();message("已取消获取，当前模型未更改。")}}
-    private suspend fun credential(config:ModelConfig,entered:String):RequestCredential = withContext(Dispatchers.IO){AppMutationGate.read{
-        val resolved=ModelKeyDraft.resolve(vault.list().find{it.id==config.id},config,entered){vault.secret(config.id)}
-        RequestCredential(resolved,vault.recordStamp(config.id))
-    }}
-    suspend fun savedKey(config:ModelConfig):String = withContext(Dispatchers.IO) {
-        try { AppMutationGate.read{ModelKeyDraft.resolve(vault.list().find{it.id==config.id},config,""){vault.secret(config.id)}} } catch(e:CancellationException) { throw e }
-        catch(_:Exception) { "" }
+    private suspend fun credential(config:ModelConfig,entered:String):RequestCredential {
+        if (config.id.isHostModel()) return RequestCredential("", "")
+        return withContext(Dispatchers.IO){AppMutationGate.read{
+            val resolved=ModelKeyDraft.resolve(vault.list().find{it.id==config.id},config,entered){vault.secret(config.id)}
+            RequestCredential(resolved,vault.recordStamp(config.id))
+        }}
+    }
+    suspend fun savedKey(config:ModelConfig):String {
+        if (config.id.isHostModel()) return ""
+        return withContext(Dispatchers.IO) {
+            try { AppMutationGate.read{ModelKeyDraft.resolve(vault.list().find{it.id==config.id},config,""){vault.secret(config.id)}} } catch(e:CancellationException) { throw e }
+            catch(_:Exception) { "" }
+        }
     }
     // Ephemeral fingerprint, never persisted or logged.
     private fun ModelConfig.probeTarget() = copy(name = "", memoryOutputTokens = 0)
@@ -157,6 +163,9 @@ class ModelConfigState @JvmOverloads constructor(
                 oldKey=if(old!=null)vault.secret(config.id)else""
                 resolved=ModelKeyDraft.resolve(old,config,key){oldKey}
                 ConfigRules.validate(config,resolved)?.let{return@read it}
+                if (purpose == ModelPurpose.EMBEDDING && ProviderCatalog.modelKind(config) == ProviderModelKind.OTHER_PROTOCOL) {
+                    return@read "此模型未提供兼容的文本向量接口。"
+                }
                 val changedTarget=old?.probeTarget()!=config.probeTarget() || oldKey!=resolved
                 // A failed status invalidation must leave the old key in force, never attach its test to a new key.
                 if(changedTarget){statusStore.clearTestNow(config.id);tests=tests-config.id;connections=connections-config.id}

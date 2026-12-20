@@ -7,6 +7,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+internal fun SourceRef.coveredByCursor(cursor:Long)=turnId<=cursor && version==1L
+
 data class SourceDialogue(val requestId:String,val source:SourceRef,val user:Message,val assistant:Message?,val zone:String,val imageObservations:List<ImageObservation> = emptyList()) {
     val messages get()=listOfNotNull(user,assistant)
     val tokens get()=messages.sumOf{ConservativeTokens.tokens(it.searchText)}+imageObservations.sumOf{ConservativeTokens.tokens(it.text)}

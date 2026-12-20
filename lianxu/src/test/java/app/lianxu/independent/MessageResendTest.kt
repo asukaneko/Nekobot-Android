@@ -16,7 +16,8 @@ class MessageResendTest {
         }
         assertNull(own.resendAction(latest.copy(state=TurnState.PENDING)))
         assertNull(own.copy(mine=false).resendAction(latest))
-        assertNull(own.copy(text="【已撤回】").resendAction(latest))
+        assertNull(own.copy(deleted=true).resendAction(latest))
+        assertEquals(MessageResend.RETRY,own.copy(text="【已撤回】").resendAction(latest))
         assertNull(own.copy(text="").resendAction(null))
         assertEquals(MessageResend.SEND_TEXT,own.resendAction(latest.copy(state=TurnState.COMPLETED)))
     }

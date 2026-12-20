@@ -47,13 +47,14 @@ class ChatReplyStreamingUiTest {
                 onEvent(TextStreamEvent.Content("抱抱}\n\n"))
                 finish.await()
                 onEvent(TextStreamEvent.Content("[表情:S3]"))
-                return TextChatResult.Success("{ 抱抱}\n\n[表情:S3]")
+                for(ch in "\n[[lx-followup:25]]")onEvent(TextStreamEvent.Content(ch.toString()))
+                return TextChatResult.Success("{ 抱抱}\n\n[表情:S3]\n[[lx-followup:25]]")
             }
             if(toolMode){
                 if(call==1){
                     if(toolReasoning)onEvent(TextStreamEvent.Reasoning("先去翻翻旧记录。"))
                     onEvent(TextStreamEvent.Content("删好了。"));allowBody.await()
-                    return TextChatResult.Success("删好了。",listOf(ChatToolCall("synthetic-failed",JointControl.NAME,"""{"action":"forget","quote":"忘记之前那件事","targets":[999999],"authorization":"current_direct_request"}""")))
+                    return TextChatResult.Success("删好了。",listOf(ChatToolCall("synthetic-failed","agent_memory_update","""{"kind":"retract","target_id":"M999"}""")))
                 }
                 val correction="刚才没删掉，还没有找到那条消息。"
                 if(toolReasoning)onEvent(TextStreamEvent.Reasoning("翻完了，没找到。"))
@@ -94,6 +95,7 @@ class ChatReplyStreamingUiTest {
     private fun start(input:String="今天有点累，想聊点轻松的。"){
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
         ui.waitUntil(15000){vm.ready}
+        if(toolMode)kotlinx.coroutines.runBlocking{vm.processing.saveMemoryRules(vm.processing.memoryRules().first.copy(immediateWrite=true))}
         ui.runOnIdle{vm.open("chat","seed-lin");assertTrue(vm.send(input))}
         ui.waitUntil(15000){calls.get()==1&&vm.turns.any{it.friendId=="seed-lin"}}
     }
@@ -105,7 +107,16 @@ class ChatReplyStreamingUiTest {
         File(dir,"$name.png").outputStream().use{bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
         bitmap.recycle()
     }
-    @After fun release(){allowBody.complete(Unit);finish.complete(Unit)}
+    @After fun release() {
+        // Let the last writes finish before MockChatFixture removes this test's database.
+        ui.mainClock.autoAdvance = true
+        allowBody.complete(Unit)
+        finish.complete(Unit)
+        val job = if (streamingJob.isCompleted) kotlinx.coroutines.runBlocking { streamingJob.await() } else null
+        if (::vm.isInitialized) ui.waitUntil(20000) {
+            (job == null || job.isCompleted) && vm.friends.none { vm.isReplying(it.id) }
+        }
+    }
     private fun returnToList() {
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("friend-row-seed-lin").assert(hasAnyDescendant(hasText("对方正在输入")) or hasText("对方正在输入"))
@@ -155,7 +166,7 @@ class ChatReplyStreamingUiTest {
             assertTrue("字形内需要多个真实中间帧",glyphSamples.size>=6)
         } finally { ui.mainClock.autoAdvance=true }
         ui.onNodeWithTag("friend-row-seed-lin").performClick()
-        ui.onNodeWithTag("chat-title").assertTextContains("对方正在输入",substring=true)
+        assertTypingHeader("seed-lin")
         allowBody.complete(Unit);finish.complete(Unit)
         ui.waitUntil(20000){!vm.chatSending}
         ui.onNodeWithTag("back").performClick()
@@ -166,10 +177,11 @@ class ChatReplyStreamingUiTest {
     @Test fun listTypingRestoresNameOnFailure() {
         failReply=true; start(); returnToList()
         ui.onNodeWithTag("friend-row-seed-lin").performClick()
-        ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
+        assertTypingHeader("seed-lin")
         allowBody.complete(Unit)
         ui.waitUntil(20000){!vm.isReplying("seed-lin")}
         assertRoleTitle("seed-lin")
+        ui.onNodeWithTag("chat-status").assertDoesNotExist()
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("replying-label",useUnmergedTree=true).assertDoesNotExist()
     }
@@ -190,6 +202,11 @@ class ChatReplyStreamingUiTest {
     private fun assertRoleTitle(role: String) {
         val title = ui.onNodeWithTag("chat-title").assertTextEquals(vm.friends.first { it.id == role }.name)
         verifyTextSize(title, 22)
+    }
+
+    private fun assertTypingHeader(role: String) {
+        assertRoleTitle(role)
+        ui.onNodeWithTag("chat-status").assertTextEquals("对方正在输入…")
     }
 
     private fun verifySweep(node: SemanticsNodeInteraction, surface: String) {
@@ -240,9 +257,10 @@ class ChatReplyStreamingUiTest {
             verifySweep(listLabel, "list")
             ui.runOnUiThread { vm.open("chat", "seed-lin") }
             ui.mainClock.advanceTimeBy(pageSettleMs)
-            val title = ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
-            verifyTextSize(title, 18)
-            verifySweep(title, "header")
+            assertTypingHeader("seed-lin")
+            val status = ui.onNodeWithTag("chat-status")
+            verifyTextSize(status, 12)
+            verifySweep(status, "header")
         } finally { ui.mainClock.autoAdvance = true }
         allowBody.complete(Unit)
         finish.complete(Unit)
@@ -257,7 +275,7 @@ class ChatReplyStreamingUiTest {
         assertRoleTitle(other)
         ui.runOnIdle { assertTrue(vm.send("第二段合成对话")) }
         ui.waitUntil(10000) { vm.activeId == other && vm.chatReplyStarted }
-        ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
+        assertTypingHeader(other)
         ui.onNodeWithTag("back").performClick()
         ui.onAllNodesWithTag("replying-label",useUnmergedTree=true).assertCountEquals(2)
         ui.runOnIdle { vm.stopReply("seed-lin") }
@@ -267,8 +285,9 @@ class ChatReplyStreamingUiTest {
         assertRoleTitle("seed-lin")
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("friend-row-$other").performClick()
-        ui.onNodeWithTag("chat-title").assertTextEquals("对方正在输入…")
+        assertTypingHeader(other)
         ui.runOnIdle { vm.stopReply(other) }
+        ui.waitUntil(15000){vm.turns.filter{it.friendId in setOf(other,"seed-lin")}.all{it.state==TurnState.SUPERSEDED}}
         assertRoleTitle(other)
         ui.onNodeWithTag("back").performClick()
         ui.onAllNodesWithTag("replying-label",useUnmergedTree=true).assertCountEquals(0)
@@ -279,6 +298,7 @@ class ChatReplyStreamingUiTest {
         ui.onNodeWithTag("friend-row-seed-lin").performClick()
         ui.runOnIdle { vm.stopReply("seed-lin") }
         assertRoleTitle("seed-lin")
+        ui.onNodeWithTag("chat-status").assertDoesNotExist()
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("replying-label",useUnmergedTree=true).assertDoesNotExist()
     }
@@ -317,6 +337,34 @@ class ChatReplyStreamingUiTest {
         ui.onNodeWithTag("thinking-text-message-${saved.id}").assert(hasScrollAction())
         screenshot("03-saved-reasoning-expanded")
         assertEquals(1,calls.get())
+    }
+    @Test fun failedAttemptKeepsExpandableReasoningUntilRetry(){
+        failReply=true
+        start()
+        ui.waitUntil(10000){vm.chatPreview?.reasoning==reasoning}
+        val turn=vm.turns.single{it.friendId=="seed-lin"}
+        allowBody.complete(Unit)
+        ui.waitUntil(20000){vm.turns.single{it.id==turn.id}.state==TurnState.FAILED}
+        val owner="${turn.id}-${turn.attempt}"
+        ui.onNodeWithTag("thinking-toggle-$owner").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-text-$owner").assertTextEquals(reasoning)
+        failReply=false
+        emitReasoning=false
+        ui.onNodeWithTag("retry-turn-${turn.id}").performScrollTo().performClick()
+        ui.waitUntil(15000){calls.get()>=2}
+        assertEquals("",vm.turns.single{it.id==turn.id}.partialReasoning)
+        finish.complete(Unit)
+        ui.waitUntil(20000){vm.turns.single{it.id==turn.id}.state==TurnState.COMPLETED && !vm.chatSending}
+    }
+
+    @Test fun cancelledReasoningRemainsOnItsOwnTurn(){
+        start()
+        ui.waitUntil(10000){vm.chatPreview?.reasoning==reasoning}
+        val turn=vm.turns.single{it.friendId=="seed-lin"}
+        ui.runOnIdle{vm.cancelChat(turn.friendId)}
+        ui.waitUntil(15000){vm.turns.single{it.id==turn.id}.state==TurnState.CANCELLED}
+        ui.onNodeWithTag("thinking-toggle-${turn.id}-${turn.attempt}").performScrollTo().performClick()
+        ui.onNodeWithTag("thinking-text-${turn.id}-${turn.attempt}").assertTextEquals(reasoning)
     }
     @Test fun cancelledEmptyTurnHasNoStatusOrRetryRow(){
         emitReasoning=false;start()
@@ -386,7 +434,7 @@ class ChatReplyStreamingUiTest {
         assertTrue(vm.chatPreview!!.tools.isEmpty())
         allowBody.complete(Unit)
         ui.waitUntil(10000){vm.chatPreview?.tools?.singleOrNull()?.state=="failed"&&vm.chatPreview?.text=="刚才没删掉，还没有找到那条消息。\n\n"&&vm.chatPreview!!.visible>=1}
-        val liveLabel=hasText("遗忘") and hasAnyAncestor(hasTestTag("reply-preview-$owner"))
+        val liveLabel=hasText("没记住") and hasAnyAncestor(hasTestTag("reply-preview-$owner"))
         ui.waitUntil(5000){ui.onAllNodes(liveLabel).fetchSemanticsNodes().isNotEmpty()}
         ui.onNode(liveLabel).performScrollTo().assertIsDisplayed()
         assertEquals(TurnState.PENDING,vm.turns.single{it.id==turn.id}.state)
@@ -397,9 +445,11 @@ class ChatReplyStreamingUiTest {
         ui.waitUntil(15000){vm.turns.single{it.friendId=="seed-lin"}.state==TurnState.COMPLETED}
         ui.onNodeWithTag("reply-preview-$owner").assertDoesNotExist()
         val receipt=vm.turns.single{it.id==turn.id}.toolActivities.single()
-        val savedLabel=hasText("遗忘") and hasAnyAncestor(hasTestTag("tool-result-${receipt.id}"))
-        ui.waitUntil(5000){ui.onAllNodes(savedLabel).fetchSemanticsNodes().isNotEmpty()}
-        ui.onNode(savedLabel).performScrollTo().assertIsDisplayed()
+        assertEquals("failed",receipt.state)
+        val messageId=requireNotNull(vm.turns.single{it.id==turn.id}.assistantMessageId)
+        ui.onNodeWithTag("chat-history").performScrollToNode(hasTestTag("reply-receipt-$messageId"))
+        ui.onNodeWithTag("reply-receipt-$messageId").assertIsDisplayed()
+        ui.onNodeWithText("没记住",useUnmergedTree=true).assertExists()
         assertEquals(2,calls.get());assertTrue(vm.messages.none{it.text=="删好了。"})
         screenshot("06-real-chat-persisted-tool-result")
     }
@@ -422,7 +472,7 @@ class ChatReplyStreamingUiTest {
         assertEquals(preview.tools.single().id,preview.thinkingBreaks.single().toolId)
         ui.onNodeWithText("先去翻翻旧记录。").assertExists()
         ui.onNodeWithText("翻完了，没找到。").assertExists()
-        val liveLabel=hasText("遗忘") and hasAnyAncestor(hasTestTag("reply-preview-$owner"))
+        val liveLabel=hasText("没记住") and hasAnyAncestor(hasTestTag("reply-preview-$owner"))
         ui.waitUntil(5000){ui.onAllNodes(liveLabel).fetchSemanticsNodes().isNotEmpty()}
         ui.onNode(liveLabel).assertExists()
         assertEquals(TurnState.PENDING,vm.turns.single{it.id==turn.id}.state)

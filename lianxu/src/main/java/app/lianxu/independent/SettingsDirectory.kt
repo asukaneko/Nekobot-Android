@@ -46,7 +46,7 @@ private val SettingsMuted:androidx.compose.ui.graphics.Color @Composable get()=M
             DirectoryDivider()
             DirectoryRow("memory","记忆规则",tag="settings-memory-rules"){vm.open("settings-memory")}
             DirectoryDivider()
-            DirectoryRow("delay","回复延迟",tag="settings-reply-delay",value=if(seconds==0)"立刻回复" else "等 ${seconds} 秒"){editing=true}
+            DirectoryRow("delay","回复延迟",tag="settings-reply-delay",value=if(seconds==0)"立刻回复" else "${seconds} 秒"){editing=true}
             DirectoryDivider()
             DirectoryRow("tools","工具包",tag="settings-toolbox"){vm.open("toolbox")}
         }
@@ -69,7 +69,7 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
 }
 
 @Composable internal fun DirectoryGroup(content:@Composable ColumnScope.()->Unit){
-    val shape=RoundedCornerShape(18.dp)
+    val shape=RoundedCornerShape(UiSpace.radius)
     Column(Modifier.fillMaxWidth().clip(shape).background(Paper).border(.5.dp,Line,shape),content=content)
 }
 
@@ -77,11 +77,16 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
     HorizontalDivider(Modifier.padding(start=64.dp,end=14.dp),thickness=.5.dp,color=Line)
 }
 
+/**
+ * 设置目录与所属子页的行：整行可点、不画导航尾箭头，当前值靠右。
+ * 2026-12-12 全局 UI 整理·批次一按批准稿统一标题、行高与次级信息。
+ * 角色资料等页面在批准稿里保留尾箭头，用 chevron=true 打开。
+ */
 @Composable internal fun DirectoryRow(icon:String,title:String,description:String="",tag:String,descriptionTag:String="",value:String="",
-    enabled:Boolean=true, versionBadge:String?=null, onClick:()->Unit) {
+    enabled:Boolean=true, versionBadge:String?=null, chevron:Boolean=false, onClick:()->Unit) {
     val hasDescription = description.isNotBlank()
     val summaryTag = if (descriptionTag.isEmpty()) Modifier else Modifier.testTag(descriptionTag)
-    Row(Modifier.fillMaxWidth().heightIn(min=if (hasDescription) 64.dp else 54.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min=if (hasDescription) 66.dp else 56.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick).testTag(tag).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
         DirectoryBadge(icon);Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(title,color=SettingsInk,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Medium)
@@ -90,9 +95,9 @@ internal fun modelDirectorySummary(loaded:Boolean,readError:Boolean,configs:List
         if (versionBadge != null) Text(versionBadge,
             Modifier.widthIn(max=140.dp).background(ConfigSuccess.copy(alpha=.12f),RoundedCornerShape(50)).padding(horizontal=9.dp,vertical=3.dp),
             color=ConfigSuccess,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-        if(value.isNotEmpty()) Text(value,Modifier.widthIn(max=140.dp).then(if (hasDescription) Modifier else summaryTag),
-            color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
-        Spacer(Modifier.width(10.dp));Text("›",color=Muted,fontSize=19.sp)
+        if(value.isNotEmpty()) Text(value,Modifier.widthIn(max=150.dp).then(if (hasDescription) Modifier else summaryTag).padding(start=8.dp),
+            color=SettingsMuted,style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+        if (chevron) { Spacer(Modifier.width(10.dp)); Text("›",color=SettingsMuted,fontSize=19.sp) }
     }
 }
 

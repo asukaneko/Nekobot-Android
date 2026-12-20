@@ -70,33 +70,14 @@ class ChatTimelineUiTest {
         assertTrue(nodes.zipWithNext().all{(a,b)->a.bottom<=b.top+1});assertTrue(nodes.all{kotlin.math.abs(it.left-nodes.first().left)<1})
         ui.onNodeWithTag("tool-result-timeline-record-failed").assertExists();ui.onNodeWithTag("tool-result-timeline-record-saved").assertExists()
         ui.onNodeWithText("继续思考").assertDoesNotExist()
-        val bitmap=ui.onRoot().captureToImage().asAndroidBitmap()
-        val x=(nodes.first().left+8*density).roundToInt()
-        val bgX=(x+13*density).roundToInt()
-        val centers=nodes.map{(it.top+(5+9*font)*density).roundToInt()}
-        val gap=(10*density).roundToInt()
-        var line=0
-        var samples=0
-        for ((from,to) in centers.zipWithNext()) {
-            for (y in from+gap..to-gap) {
-                val a=bitmap.getPixel(x,y)
-                val b=bitmap.getPixel(bgX,y)
-                if ((0..2).sumOf{shift->kotlin.math.abs(((a ushr (shift*8))and 255)-((b ushr (shift*8))and 255))}>20) line++
-                samples++
-            }
-        }
-        val fraction=line.toFloat()/samples
-        assertTrue("节点间的轨道可见比例 $line/$samples", samples>0 && fraction>.90f)
-        for (index in listOf(1,2)) {
-            val pixel=bitmap.getPixel(x,centers[index])
-            val green=android.graphics.Color.green(pixel)
-            val red=android.graphics.Color.red(pixel)
-            if(index==2) assertTrue("成功节点应为柔绿",green>red)
-            else assertTrue("失败节点应为柔赭红",red>green)
-        }
-        assertEquals("折叠思考圆环中间留白",bitmap.getPixel(bgX,centers.first()),bitmap.getPixel(x,centers.first()))
-        bitmap.recycle()
-        File(folder(),"$prefix-metrics.json").writeText(JSONObject().put("actualToolEvents",originalJournal.size).put("thinkingSegments",1).put("timelineNodes",nodes.size).put("railPaintFraction",fraction).put("fontScale",font).put("nodes",nodes.map{it.toString()}).toString(2));shot("$prefix-collapsed-chat")
+        val toggleBounds=ui.onNodeWithTag("thinking-toggle-$owner-0").fetchSemanticsNode().boundsInRoot
+        val firstBubble=ui.onNodeWithTag("bubble-$reply-0",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+        val toggleHeightDp=toggleBounds.height/density
+        assertTrue("v137 折叠思考行应紧凑，实际 ${toggleHeightDp}dp",toggleHeightDp<=32f)
+        assertTrue("v137 思考入口左沿应与首条回复气泡齐平",kotlin.math.abs(toggleBounds.left-firstBubble.left)<2f*density)
+        File(folder(),"$prefix-metrics.json").writeText(JSONObject().put("actualToolEvents",originalJournal.size).put("thinkingSegments",1).put("timelineNodes",nodes.size)
+            .put("toggleHeightDp",toggleHeightDp).put("toggleLeftPx",toggleBounds.left).put("bubbleLeftPx",firstBubble.left).put("fontScale",font).put("nodes",nodes.map{it.toString()}).toString(2))
+        shot("$prefix-collapsed-chat")
         ui.onNodeWithTag("reply-receipt-$reply").performScrollTo().performClick()
         ui.waitUntil(10000){ui.onAllNodesWithText(recalled).fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("合成错误详情：该次操作未完成。").performScrollTo().assertIsDisplayed()

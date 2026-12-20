@@ -40,6 +40,13 @@ internal fun canonicalJson(value:Any?):String=when(value){
 }
 
 class MemoryBatchRepository(private val repo:ProcessingRepository) {
+    // Android 8 treats SQL starting with ROL as a full transaction rollback.
+    // The leading empty statement lets SQLite handle the named savepoint itself.
+    private fun SQLiteDatabase.discardSavepoint(name:String) {
+        execSQL(";ROLLBACK TO $name")
+        execSQL("RELEASE $name")
+    }
+
     data class Review(val batchId:String,val current:StoredMemory,val savedVersion:Int,val acknowledged:Boolean)
     private fun reviewDigest(db:SQLiteDatabase,work:MemoryWork,m:StoredMemory):String {
         val ops=db.rawQuery("SELECT op_key,digest,result_version FROM memory_operations WHERE batch_id=? AND result_id=? ORDER BY op_key",arrayOf(work.id,m.id)).use{c->buildString{while(c.moveToNext())append("${c.getString(0)}:${c.getString(1)}:${c.getInt(2)};")}}
@@ -120,6 +127,43 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
     suspend fun applied(work:MemoryWork):List<String> = repo.read{db->db.rawQuery("SELECT op_key FROM memory_operations WHERE batch_id=? ORDER BY op_key",arrayOf(work.id)).use{c->buildList{while(c.moveToNext())add(c.getString(0))}}}
     suspend fun appliedOperations(work:MemoryWork):List<JSONObject> = repo.read{db->db.rawQuery("SELECT json FROM memory_operations WHERE batch_id=? ORDER BY op_key",arrayOf(work.id)).use{c->buildList{while(c.moveToNext())add(JSONObject(c.getString(0)))}}}
     suspend fun pending(friendId:String):MemoryWork?=repo.read{pendingWork(it,friendId)}
+    /** A disappearing chat owner must leave a scheduled retry, terminal failure or published batch alone. */
+    suspend fun interruptRunning(work: MemoryWork, session: String): Boolean = repo.tx { db ->
+        db.update("memory_batches", ContentValues().apply {
+            put("state", "FAILED")
+            put("error", "INTERRUPTED")
+        }, "id=? AND json=? AND state='RUNNING' AND owner_session=?",
+            arrayOf(work.id, work.json().toString(), session)) == 1
+    }
+    /** Gate-timeout bail-out: gently return a RUNNING batch to PENDING without consuming a retry. */
+    suspend fun deferForBusy(work: MemoryWork, session: String): Boolean = repo.tx { db ->
+        val attempt = db.rawQuery("SELECT attempt FROM memory_batches WHERE id=? AND json=? AND state='RUNNING' AND owner_session=?",
+            arrayOf(work.id, work.json().toString(), session)).use {
+            if (!it.moveToFirst()) return@tx false
+            (it.getInt(0) - 1).coerceAtLeast(0)
+        }
+        db.update("memory_batches", ContentValues().apply {
+            put("state", "PENDING")
+            putNull("error")
+            put("attempt", attempt)
+        }, "id=? AND json=? AND state='RUNNING' AND owner_session=?",
+            arrayOf(work.id, work.json().toString(), session)) == 1
+    }
+    /** 原子重切超大旧失败批：复核通过后将旧批置为 ARCHIVED，调用方随即按最新来源重算新批。 */
+    suspend fun archiveOversizedFailedForResplit(work:MemoryWork,taskCurrent:()->Boolean):Boolean=repo.tx{db->
+        rejectUnless(taskCurrent(),"CANCELLED")
+        rejectUnless(work.targets.size>AdaptiveContext.MAX_SUMMARY_BATCH_ROUNDS,"SOURCE_CHANGED")
+        val row=db.rawQuery("SELECT json,state,error FROM memory_batches WHERE id=? AND friend_id=?",arrayOf(work.id,work.friendId)).use{
+            rejectUnless(it.moveToFirst(),"STALE_TASK")
+            Triple(it.getString(0),it.getString(1),if(it.isNull(2))"" else it.getString(2))
+        }
+        rejectUnless(row.first==work.json().toString(),"STALE_TASK")
+        rejectUnless(row.second=="FAILED"&&row.third in setOf("MODEL_TIMEOUT","SUMMARY_TIMEOUT","FORMAT"),"SOURCE_CHANGED")
+        rejectUnless(repo.sourcesMatch(db,work.targets),"SOURCE_CHANGED")
+        val ops=db.rawQuery("SELECT COUNT(*) FROM memory_operations WHERE batch_id=?",arrayOf(work.id)).use{it.moveToFirst();it.getInt(0)}
+        rejectUnless(ops==0,"SOURCE_CHANGED")
+        db.update("memory_batches",ContentValues().apply{put("state","ARCHIVED");putNull("error")},"id=? AND json=? AND state='FAILED'",arrayOf(work.id,work.json().toString()))==1
+    }
     suspend fun recoverAbandoned(session:String)=repo.tx{db->db.update("memory_batches",ContentValues().apply{put("state","FAILED");put("error","INTERRUPTED")},"state='RUNNING' AND (owner_session IS NULL OR owner_session<>?)",arrayOf(session))}
     private fun evidence(work:MemoryWork,op:JSONObject):List<MemoryEvidence> {
         val a=op.optJSONArray("evidence")?:throw ProcessingRejected("EVIDENCE")
@@ -268,7 +312,7 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
         // Optional graph errors cannot roll back a valid summary or retire an incomplete one.
         db.execSQL("SAVEPOINT optional_associations")
         try{MemoryAssociations(repo).commit(db,work);db.execSQL("RELEASE optional_associations")}
-        catch(_:Exception){db.execSQL("ROLLBACK TO optional_associations");db.execSQL("RELEASE optional_associations")}
+        catch(_:Exception){db.discardSavepoint("optional_associations")}
         true
         }
         return if(lease==null)finish() else lease.guard(finish)
@@ -290,7 +334,7 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
                 SemanticFact("N${ops.indexOf(op)+1}",m.copy(evidence=m.evidence.filter{e->work.targets.any{it.source==e.source}}),op.getString("id"),kind)
             }
             SemanticSnapshot(base,fresh)
-        }finally{db.execSQL("ROLLBACK TO semantic_preview");db.execSQL("RELEASE semantic_preview");Diagnostics.event("memory.semantic.preview.rolled_back",mapOf("character" to work.friendId,"operations" to ops.size))}
+        }finally{db.discardSavepoint("semantic_preview");Diagnostics.event("memory.semantic.preview.rolled_back",mapOf("character" to work.friendId,"operations" to ops.size))}
     }
     /** Decisions, all operations and the completion receipt publish together, or none publish. */
     internal suspend fun applySemantic(work:MemoryWork,originals:List<JSONObject>,resolved:List<JSONObject>,snapshot:SemanticSnapshot,count:Int,marker:String,configCurrent:()->Boolean,lease:ChatAttemptLease,publish:(SQLiteDatabase)->Boolean={true}):List<StoredMemory> =repo.tx{db->
@@ -321,7 +365,7 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
                 db.execSQL("SAVEPOINT memory_check_op")
                 try{apply(db,work,op,configCurrent,log=false);db.execSQL("RELEASE memory_check_op")}
                 catch(e:Exception){
-                    db.execSQL("ROLLBACK TO memory_check_op");db.execSQL("RELEASE memory_check_op")
+                    db.discardSavepoint("memory_check_op")
                     val code=(e as? ProcessingRejected)?.code?:"FORMAT"
                     if(code in setOf("SOURCE_CHANGED","STALE_TASK","CANCELLED","BATCH_REVIEW_REQUIRED"))throw e
                     issues+=MemoryRepairFeedback.Issue(name,code,MemoryRepairFeedback.hint(code,source.optString("target"),source.opt("evidence")?.toString().orEmpty()))
@@ -332,7 +376,7 @@ class MemoryBatchRepository(private val repo:ProcessingRepository) {
                 if(marker!=work.id)issues+=MemoryRepairFeedback.Issue("receipt","FORMAT","end_marker 必须等于 batch_id ${work.id}")
                 if(count!=keys.size)issues+=MemoryRepairFeedback.Issue("receipt","INCOMPLETE","operation_count=$count，但本批去重后实际为 ${keys.size} 项")
             }
-        }finally{db.execSQL("ROLLBACK TO memory_check");db.execSQL("RELEASE memory_check")}
+        }finally{db.discardSavepoint("memory_check")}
         issues
     }
     /** Why a failed attempt's batch is no longer the right batch: its cited rounds or captured memories changed. */

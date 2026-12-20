@@ -16,15 +16,11 @@ import org.junit.Assert.*
 internal suspend fun stopRemindersThroughModel(core: CompanionRepository, ledger: ChatLedger, role: String, source: Long) {
     val request = "请别再提醒我这件事了"
     val turn = ledger.begin(role, request, "synthetic")
-    val snapshot = core.snapshot(role)
-    val arguments = JSONObject().put("action", "stop_reminding").put("authorization", "current_direct_request")
-        .put("quote", request).put("targets", JSONArray().put(source))
-    val proposal = JointControl.parse(arguments, request, core.clock(), snapshot.sources.map { it.turnId }.toSet(), null)
-    assertTrue(core.accept(turn, proposal, snapshot) { true })
-    val after = core.snapshot(role)
-    assertTrue(ledger.finishWithMemory(turn.id, turn.attempt, requireNotNull(proposal.controlReply()),
-        expectedStamp = ledger.context(turn.id).stamp, onCompleted = { core.finish(it, turn, after, proposal) }
-    ) { core.current(core.store.readableDatabase, after) })
+    for(item in core.queuedForRole(role).filter{it.source==source}){
+        val args=JSONObject().put("action","cancel").put("id","R"+requireNotNull(item.number))
+        assertEquals(true,AppointmentTool.run(ProcessingRepository(core.store),turn,args,core.clock(),{null}){true}["success"])
+    }
+    assertTrue(ledger.finish(turn.id,turn.attempt,"已取消待发提醒"))
 }
 
 /** All IDs, bodies, clocks and credentials are synthetic. No external request. */
@@ -42,16 +38,24 @@ class CompanionPipelineAndroidTest {
     @Before fun setup()=runBlocking{
         database="companion-phase1-${System.nanoTime()}.db";store=Store(context,database);core=CompanionRepository(store){now};ledger=ChatLedger(store)
         store.add(listOf(Friend("a","合成角色甲","合成设定"),Friend("b","合成角色乙","合成设定")),false)
+        store.savePreference(QuietHours.KEY,QuietHours(enabled=false).encode())
         core.setPolicy("a",true,CompanionRuntime.owner)
     }
     @After fun close(){store.close();context.deleteDatabase(database)}
     private suspend fun event(text:String,role:String="a",reconsider:Boolean=false,relation:String="none",reply:String="合成回复"):ChatTurn {
         core.beginInput(role)
         val t=ledger.begin(role,text,config.id)
+        now=maxOf(now,store.readableDatabase.rawQuery("SELECT created FROM messages WHERE id=?",arrayOf(t.userMessageId.toString())).use{it.moveToFirst();it.getLong(0)})
         val p=ExperienceProposal(quote=text,memory=text,emotion="happy",valence=1,relationship=relation,reconsider=if(reconsider)Reconsideration("合成事件结束后关心",now+900_000,now+7_200_000)else null)
         val s=core.snapshot(role);assertTrue(core.accept(t,p,s){true});assertTrue(core.accept(t,p,s){true})
         val after=core.snapshot(role)
         assertTrue(ledger.finishWithMemory(t.id,t.attempt,reply,expectedStamp=ledger.context(t.id).stamp,onCompleted={core.finish(it,t,after,p)}){core.current(store.readableDatabase,after)})
+        // Model accounting no longer schedules contacts. Exercise a migrated, source-bound reminder.
+        if(reconsider && after.policy=="enabled")ProcessingRepository(store).tx{db->
+            val old=requireNotNull(p.reconsider)
+            val id=ContactSchedule.add(db,role,"remind",old.notBefore,old.reason,ContactSchedule.allocate(db,role))
+            db.execSQL("UPDATE companion_opportunities SET source_id=?,revision=?,expires_at=? WHERE id=?",arrayOf<Any>(t.userMessageId,1,old.expiresAt,id))
+        }
         return t
     }
     @Test fun withdrawalChecksCurrentEvidenceAndInvalidatesDependentCandidates():Unit=runBlocking{

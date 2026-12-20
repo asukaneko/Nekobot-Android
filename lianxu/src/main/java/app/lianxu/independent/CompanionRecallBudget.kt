@@ -243,9 +243,13 @@ internal class CompanionRecallBudget(
         }
     }
 
+    /**
+     * 关系事件按 events 整条返回，和原话、记忆一样是真实命中：只要这一页有事件，
+     * 就不能当成“一条都没命中”，预算与状态判定都要把它算上。
+     */
     @Suppress("UNCHECKED_CAST")
     private fun rows(result: Map<*, *>): List<Pair<String, Map<String, Any>>> =
-        listOf("messages", "results", "memories").flatMap { key ->
+        ROW_FIELDS.flatMap { key ->
             (result[key] as? List<*>)?.mapNotNull { (it as? Map<String, Any>)?.let { row -> key to row } }.orEmpty()
         }
 
@@ -340,7 +344,7 @@ internal class CompanionRecallBudget(
         val fields = rows(result).groupBy({ it.first }, { it.second })
         val output = result.filterKeys { it !in fields }.toMutableMap()
         output[if(adaptive)"context_limited" else "budget_limited"] = true
-        output["note"] = if(adaptive)"本次剩余模型上下文只能放下这些原文片段，尚未展示的部分并非没有。" else "这次先翻到这些，还有一些没看完。"
+        output["note"] = if(adaptive)"本次剩余模型上下文只能放下这些内容，尚未展示的部分并非没有。" else "这次先翻到这些，还有一些没看完。"
         fields.keys.forEach { output[it] = emptyList<Map<String, Any>>() }
         if (size(output) > allowance) return stopped("先用已经想起来的事回答，记不清就直说")
         for ((field, entries) in fields) {
@@ -348,6 +352,8 @@ internal class CompanionRecallBudget(
             for (entry in entries) {
                 output[field] = selected + entry
                 if (size(output) <= allowance) { selected += entry; continue }
+                // 关系事件是一整条结构化事实：放不下就整条不带，绝不切某一件事的正文。
+                if (field == EVENTS_FIELD) break
                 val textKey = if (entry["content"] is String) "content" else "snippet"
                 val body = entry[textKey] as? String
                 if (!body.isNullOrEmpty()) {
@@ -380,14 +386,24 @@ internal class CompanionRecallBudget(
         const val EMPTY_NOTE = "这次没有找到相关内容；没找到不代表这件事没有发生过。"
         internal fun totalLimit(tokens: Int, maxContext: Int) = minOf(tokens, (maxContext * CONTEXT_SHARE).toInt())
         internal fun perCallAllowance(remaining: Int, room: Int, perCall: Int = PER_CALL_TOKENS) = minOf(remaining, room, perCall)
-        internal fun recallStatus(result: Map<*, *>, rows: List<Map<*, *>>): String = when {
-            result["success"] == false -> "error"
-            result["recall_stopped"] == true -> (result["status"] as? String) ?: "quota_exhausted"
-            result["budget_limited"] == true || result["context_limited"] == true || rows.any { it["truncated"] == true } -> "truncated"
-            // 全部命中都已在参考资料里：这是“找到了”，不能写成“没找到”。
-            rows.isNotEmpty() && rows.all { it["in_reference"] == true } -> "already_in_context"
-            rows.isEmpty() && result["visible_duplicates"] == null -> "empty"
-            else -> "found"
+        /** 关系事件在结果里的字段名：整条结构化事实，不走原话/记忆的片段去重。 */
+        private const val EVENTS_FIELD = "events"
+        /** 一页资料真正装着命中的字段：原话、记忆，以及整条返回的关系事件。 */
+        private val ROW_FIELDS = listOf("messages", "results", "memories", EVENTS_FIELD)
+        /** 工具已经说清的终态：额度、重复查询、上下文不足和错误照原样交出，不改写成没找到。 */
+        private val terminalStatuses = setOf("error", "quota_exhausted", "context_full", "duplicate_query", "disabled")
+        internal fun recallStatus(result: Map<*, *>, rows: List<Map<*, *>>): String {
+            val declared = result["status"] as? String
+            return when {
+                result["success"] == false -> "error"
+                result["recall_stopped"] == true -> declared ?: "quota_exhausted"
+                declared != null && declared in terminalStatuses -> declared
+                result["budget_limited"] == true || result["context_limited"] == true || rows.any { it["truncated"] == true } -> "truncated"
+                // 全部命中都已在参考资料里：这是“找到了”，不能写成“没找到”。
+                rows.isNotEmpty() && rows.all { it["in_reference"] == true } -> "already_in_context"
+                rows.isEmpty() && result["visible_duplicates"] == null -> "empty"
+                else -> "found"
+            }
         }
         // 多入口、并行工具和恢复后的实例共用锁，避免同一剩余额度被同时消费。
         private val mutex = Mutex()

@@ -86,7 +86,7 @@ class ReplyLedgerTest {
     @Test fun contractSaysLookItUpBeforeRevisiting(){
         val system=replySystem()
         assertTrue("更早的旧事要先查工具","relation_event_search" in system)
-        assertTrue("查不到就坦诚，不编编号","不编编号" in system)
+        assertTrue("查到的编号引用才稳妥，不编造","查到编号再引用" in system)
         assertTrue("近期变化对应的工具编号可以直接用","最近关系变化旁的消息编号可以直接用" in system)
     }
 

@@ -95,12 +95,12 @@ class InteriorPagesUiTest {
     }
     private fun open(page:String,id:String=first.id){ui.runOnIdle{vm.open(page,id)};ui.waitForIdle()}
 
-    @Test fun contactsShowOneCreateActionBelowRoleList() {
+    @Test fun contactsShowCreateActionInHeader() {
         ui.onNodeWithTag("tab-1").performClick()
         ui.onNodeWithTag("add-menu").assertDoesNotExist()
         ui.onNodeWithText("全部角色 · ${vm.friends.size} 位").assertIsDisplayed()
-        val create=ui.onNodeWithText("创建新角色")
-        create.performScrollTo().assertIsDisplayed()
+        val create=ui.onNodeWithTag("contacts-create")
+        create.assertIsDisplayed()
         shot("polish-contacts")
         create.performClick()
         ui.onNodeWithTag("friend-name").performScrollTo().assertIsDisplayed()
@@ -152,7 +152,7 @@ class InteriorPagesUiTest {
         ui.onNodeWithText("取消").performClick();ui.onNodeWithTag("back").performClick()
         ui.onNodeWithText("我写的").performClick();shot("21-memory-mine")
         ui.onNodeWithText("她记下的").performClick()
-        ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-maintenance").performClick();shot("22-memory-maintenance")
+        ui.onNodeWithTag("memory-maintenance").performClick();shot("22-memory-maintenance")
         ui.dismissMemoryMaintenance()
         open("settings-memory");shot("26-memory-rules")
         open("role-archive");shot("27-backup-diagnostics")
@@ -160,7 +160,7 @@ class InteriorPagesUiTest {
         open("settings-info");shot("29-about")
         ui.onNodeWithText("第三方致谢").performScrollTo();shot("30-about-details")
         ui.runOnIdle{vm.home();vm.tab=3};shot("32-my-profile")
-        ui.onNodeWithText("保存资料").performScrollTo();shot("33-my-profile-fields")
+        ui.onNodeWithTag("profile-save").assertIsDisplayed().assertHasClickAction();shot("33-my-profile-fields")
         ui.runOnIdle{vm.home();vm.tab=0}
         repeat(4){ui.onNodeWithTag("add-menu").performClick();ui.onNodeWithText("创建角色").performClick();ui.onNodeWithTag("back").performClick()}
         ui.onNodeWithTag("home-title").assertTextEquals("恋叙")

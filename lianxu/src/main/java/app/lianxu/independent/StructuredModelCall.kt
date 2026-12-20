@@ -13,13 +13,13 @@ import kotlinx.coroutines.withContext
 internal class StructuredModelCall(private val client:TextChatClient) {
     companion object { const val MAX_ATTEMPTS=3;const val REQUEST_TIMEOUT_MS=120_000 }
     suspend fun <T> generate(stage:String,config:ModelConfig,key:String,messages:List<WireMessage>,
-        active:()->Boolean={true},execute:(suspend(TextChatRequest)->TextChatResult)?=null,repairHint:(String)->String={""},inputReserve:Int=0,invalidOutput:ChatFailure=ChatFailure.STRUCTURED_FORMAT,refreshMessages:(suspend()->List<WireMessage>?)?=null,validate:(String)->T):T {
+        active:()->Boolean={true},execute:(suspend(TextChatRequest)->TextChatResult)?=null,repairHint:(String)->String={""},inputReserve:Int=0,invalidOutput:ChatFailure=ChatFailure.STRUCTURED_FORMAT,refreshMessages:(suspend()->List<WireMessage>?)?=null,attemptLimit:Int=MAX_ATTEMPTS,validate:(String)->T):T {
         var feedback=""
         val errors=linkedSetOf<String>()
         var candidate:String?=null
         require(inputReserve>=0)
         fun fits(items:List<WireMessage>)=items.sumOf{ConservativeTokens.tokens(it.content).toLong()}+config.outputTokens+inputReserve<=config.contextTokens
-        for(attempt in 1..MAX_ATTEMPTS){
+        for(attempt in 1..attemptLimit){
             currentCoroutineContext().ensureActive()
             if(!active())throw CompanionModelFailure(ChatFailure.SOURCE_CHANGED)
             val correction=if(feedback.isBlank())emptyList()else listOf(WireMessage("system",feedback))
@@ -34,7 +34,7 @@ internal class StructuredModelCall(private val client:TextChatClient) {
             }
             val request=TextChatRequest(outgoing,outputLimit=config.outputTokens,timeoutMillis=REQUEST_TIMEOUT_MS,jsonObject=true)
             val result=withContext(Diagnostics.linkedContext(mapOf("stage" to stage,"model_attempt" to attempt))){
-                Diagnostics.event("companion.structured.attempt",mapOf("stage" to stage,"model_attempt" to attempt,"maximum" to MAX_ATTEMPTS))
+                Diagnostics.event("companion.structured.attempt",mapOf("stage" to stage,"model_attempt" to attempt,"maximum" to attemptLimit))
                 execute?.invoke(request)?:client.complete(config,key,request)
             }
             currentCoroutineContext().ensureActive()

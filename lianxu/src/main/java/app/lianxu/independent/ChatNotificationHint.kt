@@ -86,8 +86,8 @@ internal fun ChatNotificationHint(vm: AppState) {
             Text("聊天通知未开启", style = MaterialTheme.typography.titleSmall, color = Ink)
             Text("开启后，可在通知栏查看回复进度。", style = MaterialTheme.typography.bodySmall, color = Muted)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { visible = false }) { Text("暂不", color = Muted) }
-                TextButton(onClick = {
+                SoftTextButton(onClick = { visible = false }) { Text("暂不", color = Muted) }
+                SoftTextButton(onClick = {
                     visible = false
                     blockedChatNotifications(context)?.let { openNotificationSettings(context, it.channelId) }
                 }) { Text("去设置") }

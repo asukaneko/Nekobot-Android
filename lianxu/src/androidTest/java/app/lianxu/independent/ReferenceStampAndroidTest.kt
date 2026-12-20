@@ -6,6 +6,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReferenceStampAndroidTest {
+    @Test fun v3IgnoresToolSwitchesButCoreRulesAndLegacyV2StayStrict()=runBlocking {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="reference-v3-${System.nanoTime()}.db"
+        val store=Store(context,name)
+        try {
+            store.add(listOf(Friend("a","A","Synthetic")),false)
+            val repo=ProcessingRepository(store);val ledger=ChatLedger(store);val companion=CompanionRepository(store)
+            val turn=ledger.begin("a","question","local");assertTrue(ledger.finish(turn.id,1,"answer"))
+            val db=store.readableDatabase
+            val v3=repo.referenceStamp(db,"a")
+            assertTrue(v3.startsWith("v3:"))
+            val digest=ReferenceStamp::class.java.declaredMethods.first{it.name=="digest"&&it.parameterTypes.size==4}.apply{isAccessible=true}
+            val legacyDigest=digest.invoke(ReferenceStamp,repo,db,"a",true) as String
+            val v2="v2:${Long.MIN_VALUE}:${Long.MAX_VALUE}:$legacyDigest"
+            assertTrue(repo.tx{dbx->ReferenceStamp.current(repo,dbx,"a",v2)})
+            assertTrue(repo.tx{dbx->ReferenceStamp.restore(repo,dbx,"a",v2)}!!.startsWith("v3:"))
+            val rules=repo.memoryRules().first
+            repo.saveMemoryTools(recall=!rules.proactiveRecall,write=!rules.immediateWrite)
+            assertTrue("v3 ignores the two tool switches",repo.referenceCurrent("a",v3))
+            assertFalse("old v2 remains strict about full rules",repo.tx{dbx->ReferenceStamp.current(repo,dbx,"a",v2)})
+            assertNull(repo.tx{dbx->ReferenceStamp.restore(repo,dbx,"a",v2)})
+            repo.saveMemoryRules(rules.copy(recentRounds=41))
+            assertFalse("core rule change still invalidates v3",repo.referenceCurrent("a",v3))
+        } finally { store.close();context.deleteDatabase(name) }
+    }
+
     @Test fun retiredVersionsBlocksAndAssistantDeletionUseDistinctValidityRules()=runBlocking {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val name="reference-${System.nanoTime()}.db"

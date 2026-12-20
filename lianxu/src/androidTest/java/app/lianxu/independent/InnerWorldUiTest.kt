@@ -75,11 +75,11 @@ class InnerWorldUiTest {
         ui.onNodeWithTag("role-inner-world-open").performScrollTo()
         shot("profile")
         ui.onNodeWithTag("role-inner-world-open").performClick()
-        awaitTag("mood-inner-note")
+        awaitTag("mood-hero")
         ui.onNodeWithTag("mood-hero").assertIsDisplayed()
-        (0..2).forEach { ui.onNodeWithTag("relationship-tab-button-$it").assertIsDisplayed() }
+        (0..1).forEach { ui.onNodeWithTag("relationship-tab-button-$it").assertIsDisplayed() }
         ui.onNodeWithTag("learning-open-search").assertDoesNotExist()
-        ui.onNodeWithText("更多").assertDoesNotExist()
+        ui.onNodeWithText("管理").assertDoesNotExist()
         shot("mood")
         val header = ui.onNodeWithTag("inner-header")
         val title = ui.onNodeWithText("林间")
@@ -104,7 +104,7 @@ class InnerWorldUiTest {
         swipe("learning-list", true)
         tabs[2].assertIsSelected()
         ui.onNodeWithTag("learning-open-search").assertDoesNotExist()
-        ui.onNodeWithText("更多").assertIsDisplayed()
+        ui.onNodeWithText("管理").assertIsDisplayed()
         ui.onAllNodesWithContentDescription("返回").assertCountEquals(1)
         assertEquals(positions, bounds())
         shot("memory")

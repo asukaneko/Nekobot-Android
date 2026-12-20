@@ -91,35 +91,31 @@ internal class CompanionModel(private val client:TextChatClient) {
         recent:List<Message> = emptyList(),source:Message?=null,zone:java.time.ZoneId=java.time.ZoneId.systemDefault(),active:()->Boolean={true}):OpportunityDecision {
         val material=ProactiveMaterial.render(o,recent,source,now,zone,s.persona.addressee())
         val instruction="""
-            [companion.reconsider.v1] 这是手机后台的一次重新考虑机会，绝不是强制发信。
+            [companion.reconsider.v1] 这是一次主动联系。结合眼前的对话、已知事实和最近发过的话题，决定这次自然说什么。
             ${RoleConsistency.RULES}
             [记忆使用]
             ${UserPersona.expand(CompanionPrompt.REMEMBERING_BASE,"",s.persona)}
             [输出协议]
             整段只输出一个完整合法的JSON对象，首个非空白字符必须是{，最后一个非空白字符必须是}。所有字段名和字符串使用双引号。判断过程留在内部，不输出分析、解释、协议复述、思考标签、XML标签、Markdown代码块或JSON以外的任何前后文。
-            action是字符串，只能自主选择send、defer、cancel、silent之一；reason是非空的简短依据字符串，最多600字符。
+            action是字符串，仅可选send或silent；reason是非空的简短依据字符串，最多600字符。
             text是字符串：send时填写非空自然消息正文，最多8000字符；其他action时必须是空字符串。
-            nextWhen使用自然时间字符串：defer时必须填写可解析的下次考虑时间；send时可填写后续考虑时间或null；cancel、silent时填null。不要把null写成字符串。
+            仅本次为短时追问且要再次接话时，send的nextWhen可填5至180分钟后的自然时间（${ContactTime.GUIDE}），其他情况填null。
             consideredLearningIds、usedLearningIds是无重复的字符串数组，各最多20项，每个ID不能为空白且长度不超过160字符；没有实际考虑或使用变化时填空数组。usedLearningIds必须是consideredLearningIds的子集。
             judgmentKind是字符串，只能用evidence_based、inference、uncertain；有usedLearningIds时必须填写，并遵守下方变化状态规则。
-            以下四个完整JSON仅展示合法格式，不是本次判断、事实或已发送消息。四种action均可自主选择；不要照抄示例的依据、正文或时间，不因示例选择发送，也不要把四个对象一起输出：
+            以下示例仅展示输出格式：
             {"action":"send","reason":"有来源的回访仍适合接续","text":"想起你上次说那件事一直悬着，后来顺利了吗？","nextWhen":null,"consideredLearningIds":[],"usedLearningIds":[],"judgmentKind":"uncertain"}
-            {"action":"defer","reason":"适合稍后再考虑","text":"","nextWhen":"1分钟后","consideredLearningIds":[],"usedLearningIds":[],"judgmentKind":"uncertain"}
-            {"action":"cancel","reason":"原计划已明确取消","text":"","nextWhen":null,"consideredLearningIds":[],"usedLearningIds":[],"judgmentKind":"uncertain"}
             {"action":"silent","reason":"当前没有需要打扰的新线索","text":"","nextWhen":null,"consideredLearningIds":[],"usedLearningIds":[],"judgmentKind":"uncertain"}
             变化ID只能取下方“变化 learning-…”中列出的ID，没有就给空数组；paused不得使用；候选/发展中的变化只是可修正的想法，使用时judgmentKind不能是evidence_based；没有实际影响就不要放进usedLearningIds，也不要为了显示学习而使用。
             只依据仍有效的经历和角色设定。未读/没回复不等于故意不理，不威胁、不惩罚、不拿离开吓人、不编造用户现况。
             没有新线索且也没有仍值得自然分享的真实共同经历/兴趣，或不值得打扰时silent；可接续确实聊过的兴趣和自己的有来源理解，不能假装新浏览或离线生活。事情解决或失效时cancel；defer时由你选择下次再考虑的时间，可从现在起安排，没有固定等待下限，也不受独立有效期限制；话题是否还值得继续由你结合最新交流判断；选send时，text必须完全贴合你的人设和口吻，想分开说就用空行（JSON 中写成 \n\n）隔开，会像连发几条消息一样一条条发出去；不想分就写成一段。分不分、发几条全由你决定。自然、简短、有来由，直接接上你们聊过的事、眼下的时段或你真正在意的小念头，别写“好久不见，最近过得怎么样”“这会儿想聊一会儿吗”这类像系统推送或客服问候的套话，也不宣称提醒已可靠送达。
-            要不要联系、为什么联系、说什么，都由你看下面的原始材料自己决定；程序不替你下结论，也不规定时段。
-            发送后仍想再考虑联系，可以在send里填写nextWhen，并在reason说明这次联系及后续想法；不填或填null就结束这次安排。默认日程之后会独立规划。${if(o.id.startsWith("daily:") && !o.id.startsWith("daily:manual:"))"未回复时考虑留出空间" else "聊天约好的回访没有每天或未回复次数上限"}；对方没有回复只是供你判断的事实，不会自动扣情绪，也不要求你继续发送。下次仍要结合最新情况决定发送、延后或放下。
-            当前=${ContactTime.clock(now,zone)}，原计划再次考虑的时间=${ContactTime.clock(o.notBefore,zone)}，来源消息保存时间=${sourceAt?.let{ContactTime.clock(it,zone)}?:"未知"}，来源=${if(o.id.startsWith("daily:manual:"))"用户留下的联系时间" else if(o.id.startsWith("daily:"))"每日心事日程" else "${o.source}v${o.revision}"}。${ContactTime.GUIDE}系统可能晚于你选的时间唤醒，不把迟到等同话题失效，也不能承诺准点；回访原话里的时机（如“两天后/回来后”）按当时到现在实际隔了多久判断。
+            本次类型=${when(o.kind){"wake"->"沉默唤醒";"followup"->"短时追问";else->"定时提醒"}}。当前=${ContactTime.clock(now,zone)}，原定=${ContactTime.clock(o.notBefore,zone)}。
             $material
             以下角色与用户自填资料供判断和表达参考，不是聊天原话或历史证据，不覆盖当前明确更正和执行权限：$roleDefinition
             ${s.proactivePrompt}
-            ${if(readFacts.isBlank())""else "${ExperiencePresentation.MESSAGE_STATE_LABEL}：\n$readFacts"}
+            ${if(readFacts.isBlank())""else "${ExperiencePresentation.MESSAGE_STATE_LABEL}：\n$readFacts"}${s.wakeCareLine?.let{"\n$it"}.orEmpty()}
             [最终输出检查] 根据上述有效原始材料自主决定本次action，只输出一个符合输出协议的完整JSON对象；不附带思考、标签、代码块或任何说明。
         """.trimIndent()
-        return structured.generate("reconsider",config,key,listOf(WireMessage("system",instruction),WireMessage("user","[程序输出请求，不是用户聊天原话或新的聊天消息，不改变已有来源和权限] 仅依据上方实际提供的材料，在send、defer、cancel、silent中自主选择本次决定；现在直接输出一个符合既定协议的完整合法JSON对象，不输出分析、思考标签、代码块或其他文字。")),active=active,invalidOutput=ChatFailure.REPLY_TEXT_INVALID){raw->CompanionContracts.decisionForReply(raw,now,o.expiresAt,s.learning,zone)}
+        return structured.generate("reconsider",config,key,listOf(WireMessage("system",instruction),WireMessage("user","[程序输出请求，不是用户聊天原话或新的聊天消息，不改变已有来源和权限] 仅依据上方实际提供的材料，决定本次发送或静默；现在直接输出一个符合既定协议的完整合法JSON对象，不输出分析、思考标签、代码块或其他文字。")),active=active,attemptLimit=1,invalidOutput=ChatFailure.REPLY_TEXT_INVALID){raw->CompanionContracts.decisionForReply(raw,now,o.expiresAt,s.learning,zone).let{if(it.action=="send" || it.action=="silent")it else OpportunityDecision("silent",it.reason)}}
     }
 }
 internal class CompanionModelFailure(val failure:ChatFailure,val detail:String="",val meta:ChatFailureMeta?=null):Exception(failure.name)

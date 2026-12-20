@@ -44,8 +44,8 @@ class SystemBarContrastUiTest {
         }
         ui.runOnIdle{vm.open("processing-role","seed-lin")}
         ui.waitUntil(15000){ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithText("更多").performClick()
-        ui.onNodeWithTag("memory-candidates").performClick()
+        ui.waitUntil(15000){ui.onAllNodesWithTag("memory-review-shortcut").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("memory-review-shortcut").performClick()
         ui.onNodeWithText("1 条等你确认").assertIsDisplayed()
         ui.onNodeWithText("来源可核对").assertIsDisplayed()
         ui.onNodeWithText("目前记着").assertIsDisplayed()

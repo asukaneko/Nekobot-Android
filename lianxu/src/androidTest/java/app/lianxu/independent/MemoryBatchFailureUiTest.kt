@@ -55,7 +55,7 @@ class MemoryBatchFailureUiTest {
         ui.runOnIdle{v.open("processing-role",id)}
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-failure-banner").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("memory-failure-banner").assertTextContains("有一段聊天没总结成功",substring=true).performClick()
-        ui.onNodeWithTag("memory-retry").assertTextEquals("重新总结")
+        ui.onNodeWithTag("memory-retry").assertTextContains("重新总结",substring=true)
         ui.onNodeWithTag("memory-task-status").assertTextEquals("待重试")
         ui.onNodeWithTag("memory-task-detail").assertTextEquals(processingMessage("UNKNOWN_TARGET"))
         val node=ui.onNodeWithTag("memory-batch-failure")

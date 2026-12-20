@@ -25,6 +25,19 @@ class BackupArchiveTest {
             }
         }
     }
+    @Test fun qualitativeArchiveHasVersionThreeAndRequiresTheWholeEvidenceLedger(){
+        val full=root()
+        val tables=JsonObject().apply{for(key in listOf("inner_events","inner_evidence","inner_legacy"))add(key,JsonArray())}
+        full.getAsJsonArray("roles").add(JsonObject().apply{add("tables",tables);add("preferences",JsonObject())})
+        val packed=bytes(full)
+        ZipInputStream(packed.inputStream()).use{zip->
+            assertEquals("manifest.json",zip.nextEntry.name)
+            assertEquals(3,JsonParser.parseReader(zip.reader()).asJsonObject["version"].asInt)
+        }
+        BackupArchive.read(packed.inputStream()).use{assertTrue(it.roles.single().asJsonObject["tables"].asJsonObject.has("inner_evidence"))}
+        tables.remove("inner_evidence")
+        assertTrue(runCatching{BackupArchive.read(bytes(full).inputStream()).close()}.isFailure)
+    }
     private fun oldTablesArchive(rows: String, hash: String? = null): ByteArray {
         val json = """{"scope":"all","roles":[{"tables":{"companion_uses":[$rows],"memory_history":[$rows],"message_history":[$rows],"messages":[{"body":"保留"}]},"preferences":{}}],"models":[],"selections":{},"preferences":{},"includesKeys":false}""".toByteArray()
         val digest = hash ?: RoleArchive.hash(json)

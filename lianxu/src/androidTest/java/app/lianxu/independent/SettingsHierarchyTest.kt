@@ -160,7 +160,9 @@ class SettingsHierarchyTest {
         ui.onNodeWithTag("config-overview").assertIsDisplayed();ui.onNodeWithTag("config-editor").assertDoesNotExist()
         shot("02-model-secondary-real-app")
         ui.onNodeWithTag("config-edit-${b.id}").performClick()
-        ui.onNodeWithTag("config-default-${b.id}").performScrollTo().performClick()
+        ui.onNodeWithTag("config-more").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithTag("config-more-sheet").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("config-default-${b.id}").assertIsDisplayed().performClick()
         ui.waitUntil(10000){models.defaultId==b.id&&!models.saving}
         ui.onNodeWithTag("config-back").performClick();ui.onNodeWithTag("config-back").performClick()
         ui.onNodeWithTag("settings-model-summary",useUnmergedTree=true).assertTextEquals(b.name)

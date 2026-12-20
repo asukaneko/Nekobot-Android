@@ -7,19 +7,15 @@ import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 import java.io.File
-import java.security.KeyStore
 import java.net.InetAddress
 import javax.net.ssl.*
 import kotlin.concurrent.thread
 
 /** Synthetic TLS certificate and key only. Never changes the app trust store or network security policy. */
 class LocalTlsMock(private val status:Int=200,private val body:String="{\"data\":[{\"id\":\"synthetic-model\"}]}",private val delay:Long=0):AutoCloseable {
-    private val ks=KeyStore.getInstance("PKCS12").apply {InstrumentationRegistry.getInstrumentation().context.assets.open("localhost-test.p12").use {load(it,"synthetic-test-only".toCharArray())}}
-    private val km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {init(ks,"synthetic-test-only".toCharArray())}
-    private val serverContext=SSLContext.getInstance("TLS").apply {init(km.keyManagers,null,null)}
-    private val trust=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {init(ks)}
-    val clientContext:SSLContext=SSLContext.getInstance("TLS").apply {init(null,trust.trustManagers,null)}
-    private val server=serverContext.serverSocketFactory.createServerSocket(0,5,InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+    private val tls=LoopbackTls()
+    val clientContext:SSLContext=tls.client
+    private val server=tls.serverSockets.createServerSocket(0,5,InetAddress.getByName("127.0.0.1")) as SSLServerSocket
     val base="https://localhost:${server.localPort}/v1"
     @Volatile var calls=0;private set
     @Volatile var bearerSeen=false;private set

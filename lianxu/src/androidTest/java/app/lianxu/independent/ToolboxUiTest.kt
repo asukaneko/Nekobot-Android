@@ -86,7 +86,7 @@ class ToolboxUiTest {
     @Test fun allFiveCardsNavigateAndOldControlsAreReallyMoved(){
         val old=MemoryRules(52,19,17,proactiveRecall=false,immediateWrite=true,recallRounds=8,recallTokens=6000,recallPerCall=2000,adaptiveContext=true,reviewRounds=7)
         runBlocking{vm.processing.saveMemoryRules(old);vm.processing.read{ChatImages.setEnabled(it,true)}}
-        home();ui.onNodeWithTag("toolbox-subtitle").assertTextEquals("为陪伴增添更多可能");shot("01-toolbox-compact")
+        home();ui.onNodeWithText("内置能力").assertIsDisplayed();shot("01-toolbox-compact")
         ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("tool-card-stickers"))
         ui.onNodeWithTag("tool-card-stickers").performClick();ui.onNodeWithTag("sticker-import").assertIsDisplayed();back()
         ui.onNodeWithTag("toolbox-list").performScrollToNode(hasTestTag("tool-card-image"))
@@ -99,7 +99,7 @@ class ToolboxUiTest {
         ui.onNodeWithTag("memory-tools-save").performClick();ui.waitUntil(10000){runBlocking{vm.processing.memoryRules().first==old.copy(proactiveRecall=true,immediateWrite=false)}};ui.waitUntil(10000){ui.onAllNodesWithTag("memory-tools-status").fetchSemanticsNodes().isNotEmpty()};shot("03-memory-tools");back()
         ui.onNodeWithTag("tool-card-video").performClick()
         ui.waitUntil(10000){runCatching{ui.onNodeWithTag("video-mode-frames").assertIsSelected();true}.getOrDefault(false)}
-        ui.onNodeWithText("智能均匀抽帧（推荐）").assertIsDisplayed()
+        ui.onNodeWithText("均匀抽帧").assertIsDisplayed()
         ui.onNodeWithTag("video-mode-original").performClick()
         ui.waitUntil(10000){runBlocking{ToolboxPreferences.videoMode(vm.processing.store)==ToolboxPreferences.VideoMode.ORIGINAL}};shot("04-video-settings");back()
         ui.onNodeWithTag("tool-card-video").performClick()

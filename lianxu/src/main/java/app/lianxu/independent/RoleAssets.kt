@@ -55,8 +55,12 @@ internal class RoleAssets(private val repo:ProcessingRepository){
     suspend fun put(id:String,value:Asset)=repo.tx{db->
         require(RoleArchive.entryName(value.path)==value.path&&value.path.length<=240)
         require(value.kind in setOf("avatar","attachment")&&value.mime.length in 1..100&&(value.kind!="avatar" || value.bytes.size<=AVATAR_INPUT_LIMIT))
-        db.insertWithOnConflict("role_assets",null,ContentValues().apply{put("friend_id",id);put("path",value.path);put("kind",value.kind);put("mime",value.mime);put("data",value.bytes)},android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE)
+        if (value.kind == "avatar") db.delete("role_assets", "friend_id=? AND kind='avatar' AND path<>?", arrayOf(id,value.path))
+        db.replaceOrThrow("role_assets",null,ContentValues().apply{put("friend_id",id);put("path",value.path);put("kind",value.kind);put("mime",value.mime);put("data",value.bytes)})
         Unit
+    }
+    suspend fun clearAvatar(id: String) = repo.tx { db ->
+        db.delete("role_assets", "friend_id=? AND kind='avatar'", arrayOf(id))
     }
     suspend fun list(id:String)=repo.read{db->db.rawQuery("SELECT path,kind,mime,length(data) FROM role_assets WHERE friend_id=? ORDER BY path",arrayOf(id)).use{c->buildList{while(c.moveToNext())add(Asset(c.getString(0),c.getString(1),c.getString(2),read(db,id,c.getString(0),c.getInt(3))))}}}
     suspend fun avatar(id:String)=repo.read{db->db.rawQuery("SELECT path,kind,mime,length(data) FROM role_assets WHERE friend_id=? AND kind=? ORDER BY path LIMIT 1",arrayOf(id,"avatar")).use{c->if(c.moveToFirst() && c.getLong(3) in 1..AVATAR_INPUT_LIMIT.toLong())Asset(c.getString(0),c.getString(1),c.getString(2),read(db,id,c.getString(0),c.getInt(3))) else null}}

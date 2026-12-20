@@ -61,11 +61,11 @@ private val runningDark = BannerColors(Color(0xFF233027), Color(0xFF3E5745), Col
                 color = colors.accent, trackColor = track)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(if (guard.primary == "去核对") details else retry, Modifier.heightIn(min = 48.dp).testTag("chat-summary-retry"),
+                SoftButton(if (guard.primary == "去核对") details else retry, Modifier.heightIn(min = 48.dp).testTag("chat-summary-retry"),
                     contentPadding = PaddingValues(horizontal = 12.dp), colors = ButtonDefaults.buttonColors(colors.accent, colors.onAccent)) {
                     Text(guard.primary)
                 }
-                Button(if (guard.sendBlocked) models else details,
+                SoftButton(if (guard.sendBlocked) models else details,
                     Modifier.heightIn(min = 48.dp).testTag(if (guard.sendBlocked) "chat-summary-model" else "chat-summary-detail"),
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     colors = ButtonDefaults.buttonColors(track, colors.secondary)) {

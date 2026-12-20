@@ -1,8 +1,12 @@
 package app.lianxu.independent
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,10 +17,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -58,6 +66,19 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
     }
 }
 
+@Composable internal fun ChatReasoningPanel(owner:String,textProvider:()->String,hasReasoning:Boolean,inProgress:Boolean,modifier:Modifier=Modifier,defaultExpanded:Boolean=false){
+    if(!hasReasoning)return
+    Column(modifier,verticalArrangement=Arrangement.spacedBy(4.dp)){
+        ChatThinkingCard(owner,textProvider,hasReasoning,inProgress,Modifier.fillMaxWidth(),defaultExpanded)
+    }
+}
+
+internal fun chatThinkingInterleaved(hasReasoning:Boolean,breaks:List<ChatThinkingBreak>,tools:List<ChatToolActivity>):Boolean{
+    if(!hasReasoning||breaks.isEmpty())return false
+    val byId=tools.associateBy{it.id}
+    return breaks.any{breakItem->byId[breakItem.toolId]?.state!=ChatToolActivity.SUPERSEDED}
+}
+
 /**
  * One entry per real text segment or tool receipt, in its recorded order. When the model returns
  * no text after a call, no second thinking entry is invented.
@@ -80,32 +101,69 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
     }
 }
 
+@Composable internal fun ChatThinkingStream(owner:String,textProvider:()->String,hasReasoning:Boolean,inProgress:Boolean,breaks:List<ChatThinkingBreak>,tools:List<ChatToolActivity>,modifier:Modifier=Modifier,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null){
+    if(!hasReasoning)return
+    val text=textProvider()
+    if(text.isBlank())return
+    ChatThinkingStream(owner,text,inProgress,breaks,tools,modifier,loadMemory=null,loadRecall=loadRecall)
+}
+
 /** One collapsible piece of native model text. Never creates a message, a memory or a source. */
 @Composable private fun ChatThinkingCard(owner:String,text:String,inProgress:Boolean,modifier:Modifier=Modifier,defaultExpanded:Boolean=false,first:Boolean=true,last:Boolean=true){
     if(text.isBlank())return
+    ChatThinkingCardBody(owner,text,inProgress,modifier,defaultExpanded,first,last)
+}
+
+@Composable private fun ChatThinkingCard(owner:String,textProvider:()->String,hasText:Boolean,inProgress:Boolean,modifier:Modifier=Modifier,defaultExpanded:Boolean=false,first:Boolean=true,last:Boolean=true){
+    if(!hasText)return
+    val text=textProvider()
+    if(text.isBlank())return
+    ChatThinkingCardBody(owner,text,inProgress,modifier,defaultExpanded,first,last)
+}
+
+@Composable private fun ChatThinkingCardBody(owner:String,text:String,inProgress:Boolean,modifier:Modifier,defaultExpanded:Boolean,first:Boolean,last:Boolean){
     val initiallyExpanded = inProgress || defaultExpanded
     var expanded by rememberSaveable(owner, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
-    val faint=Muted.copy(alpha=.82f)
+    val reduced = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
+    val breath = if (inProgress && !reduced) {
+        rememberInfiniteTransition(label = "思考文字呼吸").animateFloat(
+            0.55f, 0.90f,
+            infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "思考透明度"
+        )
+    } else null
+    val headerColor = when {
+        !inProgress -> Muted.copy(alpha = 0.76f)
+        reduced -> Muted.copy(alpha = 0.78f)
+        else -> Muted.copy(alpha = breath?.value ?: 0.78f)
+    }
+    val lineColor = Muted.copy(alpha = if (Paper.luminance() < .5f) 0.30f else 0.24f)
+    val bodyColor = Muted.copy(alpha = 0.86f)
     val kind = if (inProgress) TimelineMarkerKind.THINKING_LIVE else TimelineMarkerKind.THINKING_IDLE
     ChatTimelineNode("thinking-$owner",kind,modifier,first,last){
     Column(Modifier.testTag("thinking-card-$owner"),verticalArrangement=Arrangement.spacedBy(4.dp)){
         Row(Modifier.fillMaxWidth().clickable(role=Role.Button){expanded=!expanded}.testTag("thinking-toggle-$owner")
             .semantics{contentDescription=if(expanded)"收起思考过程"else"展开思考过程";stateDescription=if(expanded)"已展开"else"已收起"}
-            .heightIn(min=28.dp).padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
-            Text("思考内容",style=MaterialTheme.typography.labelSmall.copy(fontSize=13.sp,lineHeight=18.sp),color=faint)
-            TimelineChevron(expanded, faint)
+            .heightIn(min=24.dp).padding(vertical=2.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)){
+            Text("思考内容",style=MaterialTheme.typography.labelSmall.copy(fontSize=12.sp,lineHeight=16.sp),color=headerColor)
+            ThinkingChevron(expanded, headerColor)
         }
         TimelineReveal(expanded){
             val scroll = rememberScrollState()
-            val shape = RoundedCornerShape(11.dp)
-            val paper = timelinePaper
-            val edge = paper.compositeOver(ChatPageBackground)
-            Box(Modifier.fillMaxWidth().heightIn(max=340.dp).clip(shape).background(paper)
-                .border(.5.dp, Line.copy(alpha=.55f), shape).testTag("thinking-scroll-$owner")
-                .padding(horizontal=12.dp, vertical=10.dp)) {
-                SelectionContainer {
-                    Text(text, Modifier.fillMaxWidth().verticalScroll(scroll).testTag("thinking-text-$owner"),
-                        style=MaterialTheme.typography.bodySmall, color=faint)
+            val edge = ChatPageBackground
+            Box(Modifier.fillMaxWidth().heightIn(max=320.dp).testTag("thinking-scroll-$owner")
+                .drawBehind{
+                    drawLine(lineColor,Offset(1.dp.toPx(),2.dp.toPx()),Offset(1.dp.toPx(),size.height-2.dp.toPx()),
+                        strokeWidth=1.5.dp.toPx(),cap=StrokeCap.Round)
+                }
+                .padding(start=10.dp,top=2.dp,bottom=2.dp,end=4.dp)) {
+                val textModifier=Modifier.fillMaxWidth().verticalScroll(scroll).testTag("thinking-text-$owner")
+                if(inProgress){
+                    Text(text, textModifier, style=MaterialTheme.typography.bodySmall.copy(lineHeight=19.sp), color=bodyColor)
+                }else{
+                    SelectionContainer {
+                        Text(text, textModifier, style=MaterialTheme.typography.bodySmall.copy(lineHeight=19.sp), color=bodyColor)
+                    }
                 }
                 if (scroll.canScrollBackward) Spacer(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(18.dp)
                     .background(Brush.verticalGradient(listOf(edge, edge.copy(alpha=0f)))))
@@ -118,38 +176,77 @@ internal fun chatThinkingParts(text:String,breaks:List<ChatThinkingBreak>,tools:
 }
 
 /** [visible]: how many reply bubbles have been let out so far; the rest wait their turn (she is still typing). */
-@Composable internal fun ChatReplyDraft(preview:ChatReplyPreview?,turn:ChatTurn,modifier:Modifier=Modifier,visible:Int=Int.MAX_VALUE,viewport:androidx.compose.ui.geometry.Rect=androidx.compose.ui.geometry.Rect.Zero,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,entrance:ChatBubbleEntranceTracker?=null,onShown:(Int)->Unit={}){
+@Composable internal fun ChatReplyDraft(preview:ChatReplyPreview?,turn:ChatTurn,friend:Friend,modifier:Modifier=Modifier,bubbleWidth:androidx.compose.ui.unit.Dp=320.dp,visible:Int=Int.MAX_VALUE,viewport:androidx.compose.ui.geometry.Rect=androidx.compose.ui.geometry.Rect.Zero,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,entrance:ChatBubbleEntranceTracker?=null,store:Store?=null,onShown:(Int,Boolean)->Unit={_,_->},reasoningProvider:()->String={preview?.reasoning.orEmpty()}){
+    ChatReplyDraft(preview?.meta(),turn,friend,modifier,bubbleWidth,visible,viewport,loadRecall,entrance,store,onShown,reasoningProvider)
+}
+
+@Composable internal fun ChatReplyDraft(preview:ChatReplyPreviewMeta?,turn:ChatTurn,friend:Friend,modifier:Modifier=Modifier,bubbleWidth:androidx.compose.ui.unit.Dp=320.dp,visible:Int=Int.MAX_VALUE,viewport:androidx.compose.ui.geometry.Rect=androidx.compose.ui.geometry.Rect.Zero,loadRecall:(suspend(List<ChatToolActivity>)->List<RecallContentPart>)?=null,entrance:ChatBubbleEntranceTracker?=null,store:Store?=null,onShown:(Int,Boolean)->Unit={_,_->},reasoningProvider:()->String={""}){
     // Never display an old attempt after retry, cancellation, or a role/page switch.
     val current=preview?.takeIf{turn.state==TurnState.PENDING&&it.turnId==turn.id&&it.attempt==turn.attempt}
     val owner="${turn.id}-${turn.attempt}"
     val tools=current?.tools
     val items=tools?:turn.toolActivities
     // Once there is thinking to cut into, receipts move out of the card and into the chat flow.
-    val interleaved=current?.let{it.reasoning.isNotBlank()&&chatThinkingParts(it.reasoning,it.thinkingBreaks,tools.orEmpty())!=null}==true
-    Column(modifier.testTag("reply-preview-$owner"),verticalArrangement=Arrangement.spacedBy(8.dp)){
-        ChatToolActivities(items,Modifier.fillMaxWidth(),capsules=!interleaved,loadRecall=loadRecall)
+    val interleaved=current?.let{chatThinkingInterleaved(it.hasReasoning,it.thinkingBreaks,tools.orEmpty())}==true
+    val shown=current?.bubbles?.take(visible).orEmpty()
+    val hasUpper=items.isNotEmpty()||current?.hasReasoning==true
+    val statusText=when(current?.phase){
+        ChatReplyPhase.REPLYING->"正在回复…"
+        ChatReplyPhase.THINKING->"正在接收回复…"
+        else->"正在请求回复…"
+    }
+    @Composable fun Upper(mod:Modifier){
+        ChatToolActivities(items,mod,capsules=!interleaved,loadRecall=loadRecall)
         current?.let{
-            if(interleaved)ChatThinkingStream(owner,it.reasoning,it.phase!=ChatReplyPhase.REPLYING,it.thinkingBreaks,tools.orEmpty(),Modifier.fillMaxWidth(),loadRecall=loadRecall)
-            else ChatReasoningPanel(owner,it.reasoning,it.phase!=ChatReplyPhase.REPLYING,Modifier.fillMaxWidth())
+            if(it.hasReasoning){
+                if(interleaved)ChatThinkingStream(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,it.thinkingBreaks,tools.orEmpty(),mod,loadRecall=loadRecall)
+                else ChatReasoningPanel(owner,reasoningProvider,true,it.phase!=ChatReplyPhase.REPLYING,mod)
+            }
         }
-        val shown=current?.bubbles?.take(visible).orEmpty()
-        if(shown.isNotEmpty()){
-            Column(Modifier.testTag("reply-draft-$owner").semantics(mergeDescendants=true){text=androidx.compose.ui.text.AnnotatedString(shown.joinToString("\n\n"))},verticalArrangement=Arrangement.spacedBy(5.dp)){
+    }
+    Column(modifier.testTag("reply-preview-$owner"),verticalArrangement=Arrangement.spacedBy(4.dp)){
+        if(shown.isEmpty()){
+            // 等待/思考中：头像占据顶部左侧，状态列与现有一致。
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
+                Avatar(friend,32)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f,fill=false).widthIn(max=bubbleWidth),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Upper(Modifier.widthIn(max=bubbleWidth))
+                    Text(statusText,Modifier.testTag("turn-state-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
+                }
+            }
+        }else{
+            // 已冒出气泡：思考/工具/状态左缩进 40dp 与气泡左边对齐；每条预览气泡各自带角色头像。
+            if(hasUpper){
+                Row(Modifier.fillMaxWidth().padding(start=40.dp),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
+                    Column(Modifier.widthIn(max=bubbleWidth),verticalArrangement=Arrangement.spacedBy(4.dp)){ Upper(Modifier.widthIn(max=bubbleWidth)) }
+                }
+            }
+            val sticker=current?.sticker
+            val stickerIndex=current?.stickerIndex
+            Column(Modifier.testTag("reply-draft-$owner").semantics(mergeDescendants=true){text=androidx.compose.ui.text.AnnotatedString(shown.joinToString("\n\n"))},verticalArrangement=Arrangement.spacedBy(12.dp)){
                 shown.forEachIndexed{index,segment->
-                    Surface(modifier=Modifier.testTag("bubble-draft-$owner-$index").onGloballyPositioned{
+                    val avatarTag=if(index==0)"reply-avatar-draft-$owner" else "reply-avatar-draft-$owner-$index"
+                    val bubble=Modifier.testTag("bubble-draft-$owner-$index").onGloballyPositioned{
                         val bounds=androidx.compose.ui.geometry.Rect(it.localToWindow(androidx.compose.ui.geometry.Offset.Zero),androidx.compose.ui.geometry.Size(it.size.width.toFloat(),it.size.height.toFloat()))
-                        if(viewport!=androidx.compose.ui.geometry.Rect.Zero&&bounds.overlaps(viewport))onShown(index+1)
-                    }.bubbleEntrance(owner,index,draft=true) { entrance?.draft(owner,index)==true },shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
-                        Text(segment,Modifier.padding(UiSpace.bubble).clearAndSetSemantics{},style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                        val overlap=viewport!=androidx.compose.ui.geometry.Rect.Zero&&bounds.overlaps(viewport)
+                        if(overlap)onShown(index+1,sticker!=null)
+                    }.then(Modifier.bubbleEntrance(owner,index,draft=true) { entrance?.draft(owner,index)==true && index>=(current?.visible ?: 0) })
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Start,verticalAlignment=Alignment.Top){
+                        Avatar(friend,32,Modifier.testTag(avatarTag))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f,fill=false).widthIn(max=bubbleWidth),horizontalAlignment=Alignment.Start){
+                            if(index==stickerIndex && sticker!=null && store!=null) {
+                                StickerArt(store,sticker.hash,"表情包：${sticker.label}",bubble.size(116.dp).clip(RoundedCornerShape(12.dp)),360)
+                            } else Surface(modifier=bubble,shape=RoundedCornerShape(topStart=6.dp,topEnd=18.dp,bottomStart=18.dp,bottomEnd=18.dp),color=ChatRoleBubble){
+                                Text(segment,Modifier.padding(UiSpace.bubble).clearAndSetSemantics{},style=MaterialTheme.typography.bodyLarge,color=ChatRoleText)
+                            }
+                        }
                     }
                 }
             }
+            Text(statusText,Modifier.padding(start=40.dp).testTag("turn-state-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
         }
-        Text(when(current?.phase){
-            ChatReplyPhase.REPLYING->"正在回复…"
-            ChatReplyPhase.THINKING->"正在接收回复…"
-            else->"正在请求回复…"
-        },Modifier.testTag("turn-state-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
     }
 }
 

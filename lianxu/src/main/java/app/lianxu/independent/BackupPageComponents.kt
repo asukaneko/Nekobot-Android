@@ -96,7 +96,7 @@ import androidx.compose.ui.unit.dp
                     Text(body,style=MaterialTheme.typography.bodyMedium,color=Muted)
                 }
             }
-            Button(close,Modifier.fillMaxWidth().heightIn(min=UiSpace.action).testTag("backup-help-close"),
+            SoftButton(close,Modifier.fillMaxWidth().heightIn(min=UiSpace.action).testTag("backup-help-close"),
                 colors=ButtonDefaults.buttonColors(containerColor=Accent,contentColor=MaterialTheme.colorScheme.onSecondaryContainer)) { Text("知道了") }
         }
     }

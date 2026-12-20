@@ -15,7 +15,11 @@ internal data class ReceivedChatReply(
     val recordAccepted:Boolean,
     val replyLayout:String?=null,
     val voiceTarget:VoiceTarget?=null,
-    val sticker:StickerSnapshot?=null
+    val sticker:StickerSnapshot?=null,
+    val followMinutes:Int=0,
+    val stickerShown:Boolean=false,
+    /** Compact same-turn research source snapshot; null on old receipts and when no source was retrieved. */
+    val research:ReceivedResearchSnapshot?=null
 ) {
     companion object {
         fun create(db:SQLiteDatabase){
@@ -31,6 +35,18 @@ internal data class ReceivedChatReply(
 }
 
 internal data class ReceivedMemoryEffects(val recalls:Map<String,RecallSource>, val at:Long,val rulesStamp:String)
+/** Restorable compact source snapshot for a saved inline research reply (summaries only, at most three). */
+internal data class ReceivedResearchSnapshot(
+    val taskId:String,
+    val attempt:Int=0,
+    val revision:Long=0,
+    val progress:ResearchProgress=ResearchProgress(),
+    val sources:List<ResearchEvidence> = emptyList(),
+    val stamp:String="",
+    val backend:String="",
+    val question:String="",
+    val steps:Int=0
+)
 internal data class ReceivedObservation(val ref:ChatImageRef,val revision:Long,val model:String,val text:String)
 internal data class ReceivedImageEffects(
     val sensitive:Boolean,val route:String,val revisions:Map<Long,Long>,val used:List<ChatImageRef>,

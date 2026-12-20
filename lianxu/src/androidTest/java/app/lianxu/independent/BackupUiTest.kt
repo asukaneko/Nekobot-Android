@@ -62,7 +62,18 @@ class BackupUiTest {
     }
     private fun returnFromPicker(){ui.waitUntil(30000){pickerResults.isNotEmpty()&&ui.onAllNodesWithTag("backup-progress").fetchSemanticsNodes().isEmpty()};ui.runOnIdle{requireNotNull(pickerResults.poll()).invoke()}}
     private fun waitSaved(previous:Int){returnFromPicker();try{ui.waitUntil(30000){saves.size>previous&&ui.onAllNodesWithText("已保存。备份和详细日志可能含私密资料，请妥善保管。").fetchSemanticsNodes().isNotEmpty()}}catch(t:Throwable){println("synthetic_namespace=${fixture.namespace} saves=${saves.size} previous=$previous");println(ui.onRoot().printToString());shot("failed-save");throw t}}
-    private fun open(mode:String){openUri=saves.last();ui.onNodeWithTag("archive-open").performScrollTo().performClick();returnFromPicker();ui.waitUntil(30000){ui.onAllNodesWithTag("archive-mode-add").fetchSemanticsNodes().isNotEmpty()};ui.onNodeWithTag(if(mode=="ADD")"archive-mode-add"else"archive-mode-replace").performClick();ui.onNodeWithTag("archive-preview").performScrollTo().performClick();ui.waitUntil(30000){ui.onAllNodesWithTag("archive-impact").fetchSemanticsNodes().isNotEmpty()}}
+    private fun openFile(mode:String){
+        openUri=saves.last()
+        ui.onNodeWithTag("archive-open").performScrollTo().performClick()
+        returnFromPicker()
+        ui.waitUntil(30000){ui.onAllNodesWithTag("archive-mode-add").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag(if(mode=="ADD") "archive-mode-add" else "archive-mode-replace").performClick()
+    }
+    private fun previewRange(){
+        ui.onNodeWithTag("archive-preview").performScrollTo().performClick()
+        ui.waitUntil(30000){ui.onAllNodesWithTag("archive-impact").fetchSemanticsNodes().isNotEmpty()}
+    }
+    private fun open(mode:String){openFile(mode);previewRange()}
     private fun exportAll(keys:Boolean){val n=saves.size;ui.onNodeWithTag("backup-export-all").performScrollTo().performClick();ui.onNodeWithText("是否包含 API 密钥？").assertExists();assertEquals(n,saves.size);ui.onNodeWithTag(if(keys)"backup-with-keys"else"backup-without-keys").performClick();if(keys){ui.onNodeWithTag("backup-password").performTextInput("synthetic-test-password");ui.onNodeWithTag("backup-password-again").performTextInput("synthetic-test-password");ui.onNodeWithTag("backup-password-ok").performClick()};waitSaved(n)}
     private fun shot(label:String){ui.mainClock.advanceTimeBy(600);ui.waitForIdle();instrument.waitForIdleSync();SystemClock.sleep(350);val b=if(label=="replace-confirm"||label=="role-picker-in-page"||label=="backup-help-sheet")instrument.uiAutomation.takeScreenshot()else ui.onNodeWithTag("backup-test-container").captureToImage().asAndroidBitmap();File(instrument.targetContext.filesDir,"backup-ui-$label.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()}
     private fun sheetShot(label:String) {
@@ -101,15 +112,36 @@ class BackupUiTest {
         val night=instrument.targetContext.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         show(dark=night)
-        exportAll(false)
-        open("ADD")
-        ui.onNodeWithTag("archive-import").performScrollTo().assertIsEnabled()
+        ui.onNodeWithTag("backup-role-entry").performClick()
+        ui.onNodeWithTag("archive-export-seed-lin").performScrollTo().performClick()
+        ui.onNodeWithTag("archive-export").performClick()
+        waitSaved(0)
+        openFile("ADD")
+        val preview=ui.onNodeWithTag("archive-preview")
+        val confirm=ui.onNodeWithTag("archive-import")
+        confirm.assertDoesNotExist()
+        preview.performScrollTo().assertIsDisplayed().assertIsEnabled().assertTextEquals("查看导入范围")
+        sheetShot("import-step1-preview-only")
+        previewRange()
+        preview.assertDoesNotExist()
+        confirm.performScrollTo().assertIsDisplayed().assertIsEnabled().assertTextEquals("确认新增角色")
         ui.onAllNodesWithText("新增角色").onFirst().assertExists()
         ui.onAllNodesWithText("条 · 记忆",substring=true).onFirst().assertExists()
-        val left=ui.onNodeWithTag("archive-preview").fetchSemanticsNode().boundsInRoot
-        val right=ui.onNodeWithTag("archive-import").fetchSemanticsNode().boundsInRoot
-        assertTrue(left.right<=right.left)
-        sheetShot("polish-preview")
+        ui.onNodeWithTag("role-archive-page").performTouchInput { swipeUp() }
+        confirm.assertIsDisplayed()
+        sheetShot("import-step2-confirm-only")
+
+        ui.onNodeWithTag("backup-choose-mode").performScrollTo().performClick()
+        ui.onNodeWithTag("archive-mode-replace").performClick()
+        confirm.assertDoesNotExist()
+        preview.performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithTag("archive-target-seed-lin").performScrollTo().performClick()
+        previewRange()
+        preview.assertDoesNotExist()
+        confirm.performScrollTo().assertIsEnabled().assertTextEquals("确认覆盖导入")
+        ui.onNodeWithTag("archive-target-seed-an").performScrollTo().performClick()
+        confirm.assertDoesNotExist()
+        preview.performScrollTo().assertIsDisplayed().assertIsEnabled()
     }
 
     @Test fun lightSheetsPreserveSelectionsAndCancelSafely() = verifySheets(false)

@@ -42,6 +42,13 @@ suspend fun ProcessingRepository.deleteMemory(friend:String,id:String)=tx{db->
     store.memorySummary.requireEditable(friend)
     val old=memory(db,friend,id)?:throw ProcessingRejected("SOURCE_CHANGED")
     rejectUnless(!old.userDeleted,"SOURCE_CHANGED")
+    deleteMemory(db,old)
+}
+
+internal fun ProcessingRepository.deleteMemory(db:SQLiteDatabase,old:StoredMemory){
+    ContactSchedule.cancelMemory(db,old.friendId,old.id)
+    val friend=old.friendId
+    val id=old.id
     db.delete("memory_current","friend_id=? AND id=?",arrayOf(friend,id))
     val roleBatches="batch_id IN (SELECT id FROM memory_batches WHERE friend_id=?)"
     db.delete("memory_batch_reviews","memory_id=? AND $roleBatches",arrayOf(id,friend))

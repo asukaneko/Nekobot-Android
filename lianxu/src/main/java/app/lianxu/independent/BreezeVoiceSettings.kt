@@ -61,7 +61,7 @@ import kotlinx.coroutines.launch
                 }
                 HorizontalDivider(color=Line)
                 Text("绑定音色")
-                OutlinedButton({picking=true},enabled=catalog.third && voices.isNotEmpty(),modifier=Modifier.testTag("voice-choose")) {
+                SoftOutlinedButton({picking=true},enabled=catalog.third && voices.isNotEmpty(),modifier=Modifier.testTag("voice-choose")) {
                     Text(voices.find{it.id==selected}?.name ?: "选择音色")
                 }
                 if(!catalog.third || voices.isEmpty()) Text("请前往「大模型配置 → 语音」连接 BreezeBlue，再打开「AI 语音」准备音色。",color=Muted)
@@ -80,6 +80,6 @@ import kotlinx.coroutines.launch
                     }
                 }
             }
-        },confirmButton={TextButton({picking=false}){Text("关闭")}})
+        },confirmButton={SoftTextButton({picking=false}){Text("关闭")}})
     }
 }

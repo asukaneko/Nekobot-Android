@@ -45,10 +45,10 @@ class ProcessingUiTest {
         ui.onNodeWithTag("chat-role-detail").performClick();ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-2").performClick()
         ui.onNodeWithText("我写的").performClick();ui.onNodeWithTag("memory-add").performClick();ui.onNodeWithTag("memory-text").performTextInput("喜欢安静的花园");hideIme();ui.onNodeWithTag("memory-core").performClick();ui.onNodeWithTag("memory-save").performClick()
         ui.waitUntil(10000){runBlocking{vm().processing.memories(id).size==1}};ui.activityRule.scenario.recreate()
-        ui.onNodeWithTag("memory-list").performScrollToNode(hasText("喜欢安静的花园"));ui.onNodeWithText("喜欢安静的花园").assertExists();ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-maintenance").performClick();ui.onNodeWithTag("memory-retry").performScrollTo().performTouchInput{doubleClick(delayMillis=40)}
+        ui.onNodeWithTag("memory-list").performScrollToNode(hasText("喜欢安静的花园"));ui.onNodeWithText("喜欢安静的花园").assertExists();ui.onNodeWithTag("memory-maintenance").performClick();ui.onNodeWithTag("memory-retry").performScrollTo().performTouchInput{doubleClick(delayMillis=40)}
         ui.waitUntil(10000){runBlocking{vm().processing.candidates(id).size==1}};assertEquals(1,memoryCalls.get())
         ui.onNodeWithTag("memory-task-status").performScrollTo();shot("03-memory-status-real-app")
-        ui.dismissMemoryMaintenance();ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-candidates").performClick();ui.onNodeWithText("采用并人工确认").performScrollTo();shot("03b-memory-conflict-real-app")
+        ui.dismissMemoryMaintenance();ui.waitUntil(10000){ui.onAllNodesWithTag("memory-review-shortcut").fetchSemanticsNodes().isNotEmpty()};ui.onNodeWithTag("memory-review-shortcut").performClick();ui.onNodeWithText("采用并人工确认").performScrollTo();shot("03b-memory-conflict-real-app")
         ui.onNodeWithText("保留原内容").performClick();ui.waitUntil(10000){runBlocking{vm().processing.candidates(id).isEmpty()}}
         ui.onNodeWithTag("back").performClick()
         ui.onNodeWithTag("processing-relationship").assertDoesNotExist()

@@ -134,9 +134,7 @@ class CloseoutAcceptanceUiTest {
             state.refreshProcessing()
         }
         ui.runOnIdle { state.open("processing-role", "source-ui") }
-        ui.onNodeWithText("更多",substring=true).performClick();ui.onNodeWithTag("memory-maintenance").performClick()
-        ui.onNodeWithTag("processing-sources").assertDoesNotExist()
-        ui.onNodeWithTag("core-budget-status").performClick()
+        ui.onNodeWithTag("memory-maintenance").performClick()
         ui.onNodeWithTag("processing-sources").performScrollTo().performClick()
         ui.onNodeWithText("编辑 / 撤回原话").performClick()
         ui.onNodeWithText("我的原话").assertIsDisplayed()

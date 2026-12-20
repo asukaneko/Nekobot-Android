@@ -11,6 +11,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 
+@Composable private fun RelationPaper(content:@Composable ColumnScope.()->Unit){
+    Surface(Modifier.fillMaxWidth(),color=Paper,shape=RoundedCornerShape(20.dp),border=BorderStroke(.5.dp,Line)){
+        Column(Modifier.padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
+    }
+}
+
 internal fun parameterTitle(name:String)=name+"想换一种方式找你"
 internal fun parameterLines(old:RelationParameters,proposal:RelationParameterProposal):List<String>{
     if(!RelationParameterRules.activeProposal(proposal.values))return emptyList()
@@ -44,12 +50,12 @@ internal class ParameterCards {
             parameterLines(state.parameters,proposal).forEach{line->Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Text(line.substringBefore("："),Modifier.weight(1f),color=Muted);Text(line.substringAfter("："),color=Ink)}}
             Row(Modifier.height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 PrimaryAction("就这样",Modifier.weight(1f).fillMaxHeight(),enabled=!busy,onClick={act{vm.companion.confirmRelationshipParameters(friend.id,proposal,true)}})
-                OutlinedButton(enabled=!busy,modifier=Modifier.weight(1f).fillMaxHeight(),border=BorderStroke(.5.dp,Line),onClick={act{vm.companion.confirmRelationshipParameters(friend.id,proposal,false)}}){Text("不用改",color=Ink)}
+                SoftOutlinedButton(enabled=!busy,modifier=Modifier.weight(1f).fillMaxHeight(),border=BorderStroke(.5.dp,Line),onClick={act{vm.companion.confirmRelationshipParameters(friend.id,proposal,false)}}){Text("不用改",color=Ink)}
             }
         }else if(receipt!=null){
             if(receipt.undone)Text("已撤销",color=Muted,style=MaterialTheme.typography.bodySmall)
             else Surface(color=Paper,shape=RoundedCornerShape(20.dp),border=BorderStroke(.5.dp,Line)){
-                Row(Modifier.padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){Text("✓ 已改，从现在起生效 ·",style=MaterialTheme.typography.bodySmall);TextButton(enabled=!busy,onClick={act{vm.companion.changeRelationshipParameters(friend.id,receipt.old,state.label,receipt.source)}}){Text("撤销",color=GreenText)}}
+                Row(Modifier.padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){Text("✓ 已改，从现在起生效 ·",style=MaterialTheme.typography.bodySmall);SoftTextButton(enabled=!busy,onClick={act{vm.companion.changeRelationshipParameters(friend.id,receipt.old,state.label,receipt.source)}}){Text("撤销",color=GreenText)}}
             }
         }
         if(error)Text("保存失败，请重试。")

@@ -118,7 +118,7 @@ class BrowserResearchPermissionTest {
             AppServices.researchSource=null
             AppServices.createTextClient={object:TextChatClient {
                 override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult {
-                    val input=request.messages.last().content
+                    val input=request.researchNote() ?: request.messages.last().content
                     modelInputs.add(input)
                     return TextChatResult.Success(if("请回到恋叙前台" in input) "这页要等你回到前台再读。" else "核验标记在正文里。")
                 }

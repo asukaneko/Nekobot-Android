@@ -9,6 +9,15 @@ class MemoryRecallTest {
         MemoryRecall.Edge(friend,s,sv,t,1,kind,reason,"exact source quote","exact target quote","synthetic-batch")
     private fun select(q:String,rows:List<StoredMemory>,edges:List<MemoryRecall.Edge> = emptyList(),limit:Int=15)=MemoryRecall.select("a",q,rows,edges,limit)
 
+    @Test fun hanScriptAndLatinBoundariesSurviveMixedQueries() {
+        val query = "故宮，藏书 𠀀林 A9"
+        assertEquals(1.0, MemoryRecall.relevance(query, "故宮，藏书 𠀀林 a9"), 0.000001)
+        assertEquals(0.0, MemoryRecall.relevance("故，宮", "故宮"), 0.0)
+        assertTrue(MemoryRecall.relevance("𠀀林", "𠀀林") > 0.0)
+        assertEquals(3, ProcessingRepository.keywordScore("故宮，藏书 A9", "故宮藏书 a9"))
+        assertEquals(0, ProcessingRepository.keywordScore("故，宮", "故宮"))
+    }
+
     @Test fun unavailableStrongHitsLeaveSlotsForAvailableDirectAndAssociatedHits() {
         val rows = listOf(m("faded","spring"),m("blank","spring"),m("direct","spring"),
             m("linked","Saturday"),m("core","garden",core=true),m("foreign","garden",friend="b"))
@@ -22,6 +31,78 @@ class MemoryRecallTest {
         assertEquals(listOf("direct","linked"),two.map { it.memory.id })
         assertEquals(listOf("faded","linked"),two.last().path)
         assertTrue(MemoryRecall.select("a","garden",rows,edges,1,vectors) { false }.isEmpty())
+    }
+
+    @Test fun thresholdsAndCooldownUseEffectiveDirectWithoutBreakingDiagnostics(){
+        fun hits(q:String,text:String,last:Long?=null,vector:Double=0.0)=MemoryRecall.select("a",q,listOf(m("m",text)),emptyList(),1,
+            mapOf("m@1" to vector),minDirect=.12,lastRecalledAt=last?.let{mapOf("m" to it)}?:emptyMap(),now=400_000_000L)
+        assertTrue(hits("我们 那个","我们 那个").isEmpty())
+        assertTrue(hits("我们那个","我们那个").isEmpty())
+        assertTrue(hits("garden","garden "+"filler ".repeat(100)).isEmpty())
+        assertTrue(hits("2026-10-26","约在2026-10-26").single().direct>=1)
+        val fresh=MemoryRecallState(400_000_000L,0,120.0,100.0)
+        assertNull(fresh.lastRecalledAt)
+        assertEquals(.16,hits("x","y",fresh.lastRecalledAt,.16).single().direct,1e-9)
+        assertTrue(hits("x","y",399_999_999L,.16).isEmpty())
+        for((age,cost) in listOf(0L to .12,86_400_000L to .06,259_200_000L to 0.0,-1L to 0.0)){
+            val selected=hits("garden","garden",400_000_000L-age)
+            assertEquals(1-cost,selected.single().direct,1e-9)
+            MemoryRecall.diagnostics(selected)
+        }
+    }
+
+    @Test fun pureGraphCoolingScalesBothHops(){
+        val rows=listOf(m("root","garden"),m("one","tea"),m("two","berries"),m("fresh","milk"))
+        val edges=listOf(edge("root","one"),edge("one","two"),edge("root","fresh"))
+        val now=400_000_000L
+        fun hits(age:Long)=MemoryRecall.select("a","garden",rows,edges,4,
+            lastRecalledAt=mapOf("one" to now-age,"two" to now-age),now=now)
+        val baseline=hits(259_200_000L).associateBy{it.memory.id}
+        assertEquals(3,baseline.getValue("two").path.size)
+        for((age,factor) in listOf(0L to .5,86_400_000L to .75,259_200_000L to 1.0)){
+            val result=hits(age)
+            MemoryRecall.diagnostics(result)
+            for(id in listOf("one","two")){
+                val hit=result.single{it.memory.id==id}
+                assertEquals(0.0,hit.direct,0.0)
+                assertEquals(baseline.getValue(id).score*factor,hit.score,1e-9)
+            }
+            if(factor<1)assertTrue(result.indexOfFirst{it.memory.id=="fresh"}<result.indexOfFirst{it.memory.id=="one"})
+        }
+    }
+
+    @Test fun fixedWindowSkipsOnlyAssociationsThatDoNotFit(){
+        val direct=PromptReference("关键词记忆","记得",memoryId="d",related=true)
+        val small=direct.copy(label="关联记忆",memoryId="s",associated=true)
+        val large=small.copy(memoryId="l",text="长".repeat(500))
+        fun build(refs:List<PromptReference>,capacity:Int)=CompanionPrompt.build(Friend("a","朋友",""),
+            RolePrompts(),emptyList(),"你好",refs,capacity=capacity,outputLimit=512,now=java.time.Instant.EPOCH)
+        val fit=(build(listOf(direct,small),16000) as PromptBuild.Ready).estimatedInputTokens+512
+        val ready=build(listOf(direct,large,small),fit) as PromptBuild.Ready
+        assertEquals(listOf(direct,small),ready.selectedReferences)
+        val base=(build(listOf(direct),16000) as PromptBuild.Ready).estimatedInputTokens+512
+        assertTrue(build(listOf(direct,large),base-1) is PromptBuild.Blocked)
+    }
+
+    @Test fun graphSeatsSurviveBothPromptBudgets(){
+        val rows=listOf(m("root","garden"),m("direct","garden"),m("b","tea"),m("c","coffee"),m("d","milk"))
+        val edges=listOf("b","c","d").map{edge("root",it)}
+        fun hits(e:List<MemoryRecall.Edge>)=MemoryRecall.select("a","garden",rows,e,2,minDirect=.12,associationSlots=2)
+        assertEquals(2,hits(emptyList()).size)
+        val recalled=hits(edges)
+        assertEquals(listOf("direct","root","b","c"),recalled.map{it.memory.id})
+        val refs=recalled.map{PromptReference(it.memory.id,it.memory.text,memoryId=it.memory.id,related=true,
+            priority=if(it.via==null)it.score else .08,associated=it.via!=null)}
+        val built=CompanionPrompt.build(Friend("a","朋友",""),RolePrompts(),emptyList(),"garden",refs,relatedLimit=2) as PromptBuild.Ready
+        assertEquals(refs,built.selectedReferences)
+        val directRoom=refs.filterNot{it.associated}.sumOf(AdaptiveContext::cost)
+        val weaker=refs.filter{it.associated}.map{it.copy(memoryId="weak-"+it.memoryId,associated=false,priority=.35)}
+        fun packed(room:Int)=AdaptiveContext.references("garden",refs+weaker,room).map{it.memoryId}
+        assertEquals(listOf("direct","root"),packed(directRoom))
+        assertEquals(listOf("direct","root","b","c"),packed(refs.sumOf(AdaptiveContext::cost)))
+        val cooled=MemoryRecall.select("a","garden",rows,edges,2,minDirect=.12,lastRecalledAt=mapOf("b" to 10),now=11,associationSlots=2)
+        MemoryRecall.diagnostics(cooled)
+        assertTrue(cooled.filter{it.via!=null}.all{it.score>=it.direct})
     }
 
     @Test fun scoresAllCandidatesIncludingBestAfterNinetySix(){

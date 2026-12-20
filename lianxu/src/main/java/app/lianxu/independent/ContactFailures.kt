@@ -41,7 +41,7 @@ internal object ContactFailures {
                 ChatFailure.MISSING_CONFIG,ChatFailure.INVALID_CONFIG,ChatFailure.MISSING_MEMORY_MODEL,ChatFailure.GO_ENDPOINT_UNVERIFIED->ContactFailureKind.MODEL_CONFIG
                 // Same rule as chat: only a real "cannot reach the service" is a network problem.
                 ChatFailure.NETWORK->ContactFailureKind.NETWORK
-                ChatFailure.UNAUTHORIZED,ChatFailure.FORBIDDEN,ChatFailure.PAYMENT,ChatFailure.RATE_LIMIT,ChatFailure.REDIRECT,ChatFailure.SERVER,ChatFailure.REJECTED,ChatFailure.FORMAT,ChatFailure.STREAM_LIMIT,ChatFailure.STREAM_PROTOCOL,ChatFailure.STRUCTURED_FORMAT,ChatFailure.REPLY_TEXT_INVALID,ChatFailure.TRUNCATED,ChatFailure.UNSUPPORTED_TOOLS->ContactFailureKind.MODEL_RESPONSE
+                ChatFailure.UNAUTHORIZED,ChatFailure.FORBIDDEN,ChatFailure.PAYMENT,ChatFailure.RATE_LIMIT,ChatFailure.REDIRECT,ChatFailure.SERVER,ChatFailure.REJECTED,ChatFailure.FORMAT,ChatFailure.STREAM_LIMIT,ChatFailure.STREAM_PROTOCOL,ChatFailure.STRUCTURED_FORMAT,ChatFailure.REPLY_TEXT_INVALID,ChatFailure.TRUNCATED,ChatFailure.UNSUPPORTED_TOOLS,ChatFailure.CONTENT_FILTERED->ContactFailureKind.MODEL_RESPONSE
                 else->ContactFailureKind.OTHER
             }
             e=e.cause

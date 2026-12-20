@@ -136,13 +136,19 @@ internal object ProactiveLearningUse {
 
 /** Read means an opportunity to see content, never understanding or consent.
  * Short bubbles need 90% of their height; long bubbles need the first viewport-sized
- * segment. Horizontal clipping/focus and a 600ms continuous dwell are checked by UI. */
+ * segment. Horizontal clipping/focus and a 600ms continuous dwell are checked by UI.
+ * A bubble may start slightly above the top edge (fractional offsets, a long message pinned
+ * to the bottom) and still count as seen; scrolling far past its beginning never does. */
 internal object MessageVisibility {
+    /** Share of the viewport a bubble may start above the top edge and still be readable. */
+    private const val TOP_ALLOWANCE = .1f
     fun eligible(top:Float,bottom:Float,left:Float,right:Float,viewportTop:Float,viewportBottom:Float,
         viewportLeft:Float,viewportRight:Float,foreground:Boolean,focused:Boolean):Boolean {
         if(!foreground||!focused||bottom<=top||right<=left||viewportBottom<=viewportTop)return false
-        val required=min(bottom-top,(viewportBottom-viewportTop)*.8f)
+        val viewport=viewportBottom-viewportTop
+        val required=min(bottom-top,viewport*.8f)
         val visible=max(0f,min(bottom,viewportBottom)-max(top,viewportTop))
-        return top>=viewportTop-1f&&visible>=required*.9f&&left>=viewportLeft-1f&&right<=viewportRight+1f
+        val topAllowance=maxOf(1f,viewport*TOP_ALLOWANCE)
+        return top>=viewportTop-topAllowance&&visible>=required*.9f&&left>=viewportLeft-1f&&right<=viewportRight+1f
     }
 }

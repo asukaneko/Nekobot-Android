@@ -64,7 +64,7 @@ class MemoryVectorTest {
         db.execSQL("INSERT INTO preferences VALUES('retained-setting','kept')")
         db.version=22;store.close()
         store=Store(c,name);repo=ProcessingRepository(store)
-        assertEquals(25,store.readableDatabase.version)
+        assertEquals(28,store.readableDatabase.version)
         assertEquals("kept",store.preference("retained-setting",""))
         assertEquals("",store.preference("memory-vectors-v1:a",""))
         assertEquals(m.id,repo.memories("a").single().id)

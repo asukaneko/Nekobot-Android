@@ -21,7 +21,7 @@ internal object ContactTime {
     fun parse(raw:String,now:Long,zone:ZoneId=ZoneId.systemDefault()):Long {
         val text=raw.trim();require(text.length in 1..80){"INVALID_CONTACT_TIME"}
         if(text=="现在")return now
-        val relative=Regex("(半|[零一二两三四五六七八九十百]+|[0-9]+(?:\\.[0-9]+)?)(秒|分钟|小时|天|周)后").matchEntire(text)
+        val relative=Regex("(半|[零一二两三四五六七八九十百]+|[0-9]+(?:\\.[0-9]+)?)\\s*(秒|分钟|小时|天|周)后").matchEntire(text)
         if(relative!=null){
             val number=relative.groupValues[1]
             val amount=when{number=="半"->BigDecimal("0.5");number.first().isDigit()->BigDecimal(number);else->BigDecimal(chinese(number))}
@@ -30,11 +30,16 @@ internal object ContactTime {
             return Math.addExact(now,amount.multiply(BigDecimal(unit)).longValueExact())
         }
         val localNow=Instant.ofEpochMilli(now).atZone(zone)
-        val day=Regex("(今天|明天|后天)\\s+([0-9]{1,2}:[0-9]{2})").matchEntire(text)
+        val day=Regex("(今天|明天|后天)\\s+([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)").matchEntire(text)
         val local=if(day!=null){
             val date=localNow.toLocalDate().plusDays(when(day.groupValues[1]){"今天"->0L;"明天"->1L;else->2L})
-            LocalDateTime.of(date,LocalTime.parse(day.groupValues[2],DateTimeFormatter.ofPattern("H:mm").withResolverStyle(ResolverStyle.STRICT)))
-        }else LocalDateTime.parse(text,DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT))
+            val clock=DateTimeFormatter.ofPattern(if(day.groupValues[2].count{it==':'}==2)"H:mm:ss" else "H:mm").withResolverStyle(ResolverStyle.STRICT)
+            LocalDateTime.of(date,LocalTime.parse(day.groupValues[2],clock))
+        }else {
+            val formats=listOf("uuuu-MM-dd HH:mm:ss","uuuu-MM-dd'T'HH:mm:ss","uuuu-MM-dd'T'HH:mm","uuuu-MM-dd HH:mm")
+            formats.firstNotNullOfOrNull{format->runCatching{LocalDateTime.parse(text,DateTimeFormatter.ofPattern(format).withResolverStyle(ResolverStyle.STRICT))}.getOrNull()}
+                ?:throw IllegalArgumentException("INVALID_CONTACT_TIME")
+        }
         val offsets=zone.rules.getValidOffsets(local)
         require(offsets.size==1){"AMBIGUOUS_OR_MISSING_LOCAL_TIME"}
         return local.toInstant(offsets.single()).toEpochMilli().also{require(it>=now){"CONTACT_TIME_IN_PAST"}}

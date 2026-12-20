@@ -10,12 +10,35 @@ import java.io.IOException
 
 internal object ChatVoiceDelivery {
     val pending = MutableStateFlow(emptySet<String>())
+    /** Same pending keys grouped by role; kept in step with [pending] under the object lock. */
+    val pendingByRole = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val revision = MutableStateFlow(0L)
     private val scope = CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val tails = mutableMapOf<String, Job>()
+    private val activeIds = mutableSetOf<String>()
     val definition = OrderedChatReply.definition
     fun key(role:String,turn:String,attempt:Int,text:String) = stableDigest(listOf(role,turn,attempt.toString(),text).joinToString("\u0000"))
     fun file(context:Context,id:String) = File(File(context.cacheDir,"lianxu-reply-audio"),"$id.mp3")
+
+    private fun addPending(role:String,id:String) {
+        pending.update { it+id }
+        pendingByRole.update { current ->
+            current + (role to ((current[role] ?: emptySet()) + id))
+        }
+    }
+    private fun removePending(role:String,id:String) {
+        pending.update { it-id }
+        pendingByRole.update { current ->
+            val left=(current[role] ?: emptySet()) - id
+            if(left.isEmpty()) current-role else current+(role to left)
+        }
+    }
+    /** Pre-register a whole batch before any synthesis coroutine starts, so the UI never sees a text frame. */
+    @Synchronized fun registerPending(context:Context,role:String,ids:Collection<String>) {
+        val missing=ids.distinct().filterNot { file(context,it).isFile }
+        if(missing.isEmpty())return
+        missing.forEach { addPending(role,it) }
+    }
 
     private fun safeReason(stage: VoiceStage, e: Exception): VoiceReason = when {
         e is BreezeBlueSpeechException -> when (e.code) {
@@ -41,7 +64,7 @@ internal object ChatVoiceDelivery {
 
     @Synchronized internal fun submitFile(file:File, role:String, id:String, valid:()->Boolean,
         trace:VoiceTrace?, visibility:(suspend ()->VoiceStatus)?, decode:(File)->Unit, synthesize:suspend()->ByteArray) {
-        if(id in pending.value) return
+        if(id in activeIds) return
         fun outcome(status:VoiceStatus, reason:VoiceReason?=null) {
             if (trace == null) return
             ChatVoiceDiagnostics.outcome(trace,status,reason)
@@ -51,13 +74,15 @@ internal object ChatVoiceDelivery {
             }
         }
         if(file.isFile) {
+            if(id in pending.value) { removePending(role,id);revision.update{it+1} }
             trace?.record(VoiceStage.CACHE,VoiceStatus.CACHE_HIT)
             outcome(VoiceStatus.AUDIO_READY)
             return
         }
+        activeIds+=id
         val before=tails[role]
         trace?.record(VoiceStage.QUEUE, VoiceStatus.STARTED)
-        pending.update { it+id }
+        addPending(role,id)
         val job=scope.launch(start=CoroutineStart.LAZY) {
             var temp: File?=null
             var stage=VoiceStage.QUEUE
@@ -104,10 +129,13 @@ internal object ChatVoiceDelivery {
                 val reason=if(stage==VoiceStage.CACHE && e is IllegalStateException) VoiceReason.RENAME_FAILED else safeReason(stage,e)
                 end(VoiceStatus.FAILED,reason)
                 outcome(VoiceStatus.TEXT_FALLBACK,reason)
-            } finally {temp?.delete();pending.update{it-id};revision.update{it+1}}
+            } finally {temp?.delete();synchronized(this@ChatVoiceDelivery){activeIds.remove(id);removePending(role,id);revision.update{it+1}}}
         }
         tails[role]=job
-        job.invokeOnCompletion { synchronized(this){if(tails[role]===job) tails.remove(role)} }
+        job.invokeOnCompletion { synchronized(this@ChatVoiceDelivery){
+            if(activeIds.remove(id) && id in pending.value){removePending(role,id);revision.update{it+1}}
+            if(tails[role]===job) tails.remove(role)
+        }}
         job.start()
     }
 }

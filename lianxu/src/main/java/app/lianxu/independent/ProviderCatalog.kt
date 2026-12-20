@@ -23,11 +23,16 @@ internal object ProviderCatalog {
         "gemini"->ProviderInfo("Gemini AI Studio","google 谷歌 gemini ai studio",setOf("gemini-embedding-001"))
         "qianfan"->ProviderInfo("百度千帆","baidu qianfan 文心 ernie",setOf("embedding-v1","tao-8k","bge-large-zh","bge-large-en","qwen3-embedding-0.6b","qwen3-embedding-4b"))
         "openai"->ProviderInfo("OpenAI","openai chatgpt",setOf("text-embedding-3-small","text-embedding-3-large","text-embedding-ada-002"))
-        "opencode-go"->ProviderInfo("OpenCode Go","opencode go opencodego",sessionHeader=true)
+        "opencode-go"->ProviderInfo("OpenCode Go","opencode go opencodego",setOf("text-embedding-3-small","qwen3-embedding-8b"),sessionHeader=true)
         "opendesign-go"->ProviderInfo("OpenDesign Go","opendesign opendesigngo corouter amr-link")
+        "anthropic"->ProviderInfo("Anthropic","claude anthropic")
+        "custom-anthropic"->ProviderInfo("自定义 Anthropic 兼容","custom anthropic claude 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
+        "custom-responses"->ProviderInfo("自定义 OpenAI Responses 兼容","custom responses openai 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
         "custom"->ProviderInfo("自定义服务","custom openai-compatible 兼容 自定义 手填",chat=ProviderCapability.UNKNOWN)
         else->ProviderInfo(p.label.substringBefore(" · "),p.id)
     }
+    /** Free-form presets whose address and model ID are typed by the user. */
+    fun isManual(p:ProviderPreset)=p.id=="custom"||p.id=="custom-anthropic"||p.id=="custom-responses"
     fun matches(p:ProviderPreset,query:String):Boolean {
         val words=query.trim().split(Regex("\\s+")).filter{it.isNotBlank()}
         val hay="${p.label} ${p.id} ${p.base} ${info(p).aliases}"
@@ -52,10 +57,13 @@ internal object ProviderCatalog {
         val expected=base==p.base.trimEnd('/') || (p.id=="bailian-cn"&&base.matches(Regex("https://[A-Za-z0-9-]+\\.cn-beijing\\.maas\\.aliyuncs\\.com/compatible-mode/v1")))
         return if(expected&&id in info(p).textModels)ProviderModelKind.TEXT_EMBEDDING else ProviderModelKind.UNKNOWN
     }
-    fun configurations(configs:List<ModelConfig>,purpose:ModelPurpose,current:String,includeUnknown:Boolean=false):List<ModelConfig> = configs.filter{c->
-        c.id==current || if(purpose==ModelPurpose.EMBEDDING)modelKind(c)==ProviderModelKind.TEXT_EMBEDDING||(includeUnknown&&modelKind(c)==ProviderModelKind.UNKNOWN)
-        else modelKind(c)==ProviderModelKind.UNKNOWN
-    }
+    fun isEmbedding(c: ModelConfig) = c.embedding || modelKind(c) == ProviderModelKind.TEXT_EMBEDDING
+
+    fun configurations(configs: List<ModelConfig>, purpose: ModelPurpose, current: String): List<ModelConfig> =
+        configs.filter { config ->
+            config.id == current || (modelKind(config) != ProviderModelKind.OTHER_PROTOCOL &&
+                isEmbedding(config) == (purpose == ModelPurpose.EMBEDDING))
+        }
 }
 internal fun providerMatches(p:ProviderPreset,query:String)=ProviderCatalog.matches(p,query)
 internal object ProviderRequestMetadata {

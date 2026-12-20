@@ -27,18 +27,30 @@ class ModelAccess(private val vault:ModelVault){
         val selected = vault.selectionStamp(purpose)
         selected.isNotEmpty() && stamp == researchStamp(purpose,selected)
     }
-    private fun reviewPurpose()=reviewPurposeFor(vault.purposeId(ModelPurpose.REVIEW))
+    private fun reviewPurpose()=reviewPurposeFor(vault.purposeId(ModelPurpose.REVIEW),vault.purposeId(ModelPurpose.MEMORY))
+    private fun reviewStamp(purpose:ModelPurpose,selected:String)=listOf(purpose.key,selected,
+        vault.purposeRevision(ModelPurpose.REVIEW),if(purpose==ModelPurpose.CHAT)vault.purposeRevision(ModelPurpose.MEMORY) else "").joinToString(":")
+    suspend fun effectiveReviewTarget()=withContext(Dispatchers.IO){AppMutationGate.read{
+        val purpose=reviewPurpose()
+        val config=vault.list().find{it.id==vault.purposeId(purpose)}
+        val origin=when(purpose){ModelPurpose.REVIEW->"独立回顾";ModelPurpose.MEMORY->"沿用记忆模型";else->"沿用聊天模型"}
+        if(config==null) "$origin · 未配置" else "$origin · ${config.name}（${config.modelId}）"
+    }}
     suspend fun reviewCredential()=readSelectedCredential(::reviewPurpose){purpose->
-        storedCredential(purpose)?.let{ModelCredential(it.config,it.key,purpose.key+":"+it.stamp)}
+        storedCredential(purpose)?.let{ModelCredential(it.config,it.key,reviewStamp(purpose,it.stamp))}
     }
     fun reviewCurrent(stamp:String):Boolean=AppMutationGate.read {
         val purpose=reviewPurpose()
         val selected=vault.selectionStamp(purpose)
-        selected.isNotEmpty() && stamp==purpose.key+":"+selected
+        selected.isNotEmpty() && stamp==reviewStamp(purpose,selected)
     }
     fun current(purpose:ModelPurpose,stamp:String)=stamp.isNotEmpty()&&vault.selectionStamp(purpose)==stamp
 }
-internal fun reviewPurposeFor(selection:String?)=if(selection.isNullOrBlank()) ModelPurpose.CHAT else ModelPurpose.REVIEW
+internal fun reviewPurposeFor(reviewId:String?,memoryId:String?)=when{
+    !reviewId.isNullOrBlank()->ModelPurpose.REVIEW
+    !memoryId.isNullOrBlank()->ModelPurpose.MEMORY
+    else->ModelPurpose.CHAT
+}
 
 internal suspend fun readSelectedCredential(select:()->ModelPurpose,read:(ModelPurpose)->ModelCredential?):ModelCredential? =
     withContext(Dispatchers.IO){AppMutationGate.read{read(select())}}

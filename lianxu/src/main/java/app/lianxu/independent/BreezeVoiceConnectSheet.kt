@@ -157,7 +157,7 @@ internal object VoiceConnectProbe {
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,imeAction=ImeAction.Done),
                     keyboardActions=KeyboardActions(onDone={ focus.clearFocus() }),
                     trailingIcon={
-                        IconButton(
+                        SoftIconButton(
                             onClick={ reveal=!reveal },
                             modifier=Modifier.testTag("voice-key-reveal")
                                 .semantics{ contentDescription=if(reveal) "隐藏密钥" else "显示密钥" }
@@ -179,8 +179,6 @@ internal object VoiceConnectProbe {
                 }
             }
 
-            Text("密钥只存在本机，不会发给别人",style=MaterialTheme.typography.bodySmall,color=Muted)
-
             if (connected) VoiceHelpLinks(false, !busy, uri::openUri)
 
             if(notice.isNotEmpty() && error==null) {
@@ -191,12 +189,12 @@ internal object VoiceConnectProbe {
             }
 
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
+                SoftOutlinedButton(
                     onClick=onDismiss,
                     enabled=!busy,
                     modifier=Modifier.weight(1f).heightIn(min=UiSpace.action).testTag("voice-cancel")
                 ) { Text("取消") }
-                Button(
+                SoftButton(
                     onClick={ submit() },
                     enabled=!busy && key.isNotBlank(),
                     colors=freshButtonColors(),
@@ -210,17 +208,17 @@ internal object VoiceConnectProbe {
                 if(confirmingDrop) {
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
                         Text("断开后角色的语音会停用，确定？",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=Muted)
-                        TextButton(
+                        SoftTextButton(
                             onClick={ disconnect() },
                             modifier=Modifier.testTag("voice-disconnect-confirm")
                         ) { Text("断开",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall) }
-                        TextButton(
+                        SoftTextButton(
                             onClick={ confirmingDrop=false },
                             modifier=Modifier.testTag("voice-disconnect-cancel")
                         ) { Text("算了",style=MaterialTheme.typography.bodySmall) }
                     }
                 } else {
-                    TextButton(
+                    SoftTextButton(
                         onClick={ confirmingDrop=true },
                         enabled=!busy,
                         modifier=Modifier.testTag("voice-disconnect")
@@ -234,13 +232,13 @@ internal object VoiceConnectProbe {
 @Composable private fun VoiceHelpLinks(guide: Boolean, enabled: Boolean, openUri: (String) -> Unit) {
     val padding = if (guide) ButtonDefaults.TextButtonContentPadding else PaddingValues(horizontal = 0.dp, vertical = 4.dp)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (guide) 0.dp else 16.dp)) {
-        TextButton({ openUri("https://breezeblue.ai/app/developer/api-keys") },
+        SoftTextButton({ openUri("https://breezeblue.ai/app/developer/api-keys") },
             enabled = enabled, modifier = Modifier.testTag("voice-key-help"), contentPadding = padding,
             colors = ButtonDefaults.textButtonColors(containerColor = if (guide) Accent else androidx.compose.ui.graphics.Color.Transparent)) {
             Text("去获取 API Key ↗", color = if (guide) MaterialTheme.colorScheme.onSecondaryContainer else Ink,
                 style = MaterialTheme.typography.bodySmall)
         }
-        TextButton({ openUri("https://breezeblue.ai/zh") }, enabled = enabled, modifier = Modifier.testTag("voice-site-help"),
+        SoftTextButton({ openUri("https://breezeblue.ai/zh") }, enabled = enabled, modifier = Modifier.testTag("voice-site-help"),
             contentPadding = padding) {
             Text("访问中文官网 ↗", color = GreenText, style = MaterialTheme.typography.bodySmall)
         }

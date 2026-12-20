@@ -33,6 +33,8 @@ class ChatImagesAndroidTest {
         return ByteArrayOutputStream().also{b.compress(format,90,it);b.recycle()}.toByteArray()
     }
     private fun image()=ChatImages.prepare(pixels().inputStream())
+    /** 默认高清轻压缩后的线上字节哈希，用于验证发送副本与本地原件分离。 */
+    private fun hdHash(source:ImageSource,mime:String="image/png",messageId:Long=1)=WholeImageDelivery.prepare(context,listOf(ChatImageRef("a",messageId,"synthetic",mime,source.hash(),1,1)),{source},{ }).use{it.images.values.single().source.hash()}
     private fun config(id:String,base:String)=ModelConfig(id,"合成$id","custom",base,id,128000,2048)
     private fun configure(base:String,aux:Boolean=false){
         vault.save(config("chat",base),"synthetic-key-only");vault.setPurpose(ModelPurpose.CHAT,"chat")
@@ -113,7 +115,7 @@ class ChatImagesAndroidTest {
             }
             val turn=ledger.begin("a",input,"chat")
             val chat=config("chat","https://example.invalid")
-            val route=ChatImageRoute(store,vault,client,turn,chat,AppMutationGate.epoch()){true}
+            val route=ChatImageRoute(store,vault,client,turn,chat,AppMutationGate.dataEpoch()){true}
             val reply=route.complete(chat,"synthetic",request(turn)) as TextChatResult.Success
             assertTrue(ledger.finishWithMemory(turn.id,1,reply.text,onCompleted={route.commit(it)}))
         }

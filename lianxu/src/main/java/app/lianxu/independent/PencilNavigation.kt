@@ -121,6 +121,22 @@ private val badgeArt=mapOf(
     Canvas(Modifier.size(box)) {
         withTransform({scale(size.width/24f,size.height/24f,pivot=Offset.Zero)}) {
             when(kind) {
+                "clock" -> {
+                    drawCircle(iconColor,9f,Offset(12f,12f),style=IconStroke)
+                    drawPath(Path().apply{moveTo(12f,6f);lineTo(12f,12f);lineTo(16f,14.5f)},iconColor,style=IconStroke)
+                }
+                "moon" -> drawPath(Path().apply{
+                    moveTo(19.9f,14.1f)
+                    cubicTo(13.3f,16f,7.6f,10f,10f,3.8f)
+                    cubicTo(5.7f,4.7f,2.8f,9f,3.9f,13.7f)
+                    cubicTo(5.8f,22.7f,17.5f,23.2f,20.5f,14f);close()
+                },iconColor,style=IconStroke)
+                "bell" -> drawPath(Path().apply{
+                    moveTo(4f,17f);quadraticTo(6.5f,14.5f,6.5f,10f)
+                    cubicTo(6.5f,2.8f,17.5f,2.8f,17.5f,10f)
+                    quadraticTo(17.5f,14.5f,20f,17f);close()
+                    moveTo(10f,20f);quadraticTo(12f,22f,14f,20f)
+                },iconColor,style=IconStroke)
                 "globe"->{
                     drawCircle(iconColor,9f,Offset(12f,12f),style=IconStroke)
                     drawOval(iconColor,Offset(8f,3f),androidx.compose.ui.geometry.Size(8f,18f),style=IconStroke)
@@ -179,6 +195,12 @@ private val badgeArt=mapOf(
                     drawPath(Path().apply {moveTo(12f,17f);lineTo(12f,18.5f);cubicTo(12f,22f,6f,22f,6f,18.5f)},iconColor,style=IconStroke)
                 }
                 "search"->{drawCircle(iconColor,6.5f,Offset(10f,10f),style=IconStroke);drawLine(iconColor,Offset(14.6f,14.6f),Offset(20.5f,20.5f),IconStroke.width,cap=StrokeCap.Round)}
+                "key"->{
+                    drawCircle(iconColor,4.2f,Offset(8f,12f),style=IconStroke)
+                    drawLine(iconColor,Offset(12.2f,12f),Offset(21f,12f),IconStroke.width,cap=StrokeCap.Round)
+                    drawLine(iconColor,Offset(17f,12f),Offset(17f,15.5f),IconStroke.width,cap=StrokeCap.Round)
+                    drawLine(iconColor,Offset(20f,12f),Offset(20f,14.8f),IconStroke.width,cap=StrokeCap.Round)
+                }
                 "model"->{
                     drawPath(Path().apply {addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(6f,6f,18f,18f),2.5f,2.5f))},iconColor,style=IconStroke)
                     for(p in listOf(9f,15f)) {

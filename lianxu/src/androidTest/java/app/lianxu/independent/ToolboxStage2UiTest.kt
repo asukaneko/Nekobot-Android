@@ -64,9 +64,9 @@ class ToolboxStage2UiTest {
         ui.onNodeWithTag("net-switch-read").performClick()
         ui.waitUntil(5000){registry.snapshot().read!=wasRead}
         shot("02-network")
-        ui.onNodeWithText("她会怎么用").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("静态正文读不到时，她可以临时打开公开网页，读取渲染后的文字。").performScrollTo().assertIsDisplayed()
-        shot("03-examples")
+        ui.onNodeWithText("静态正文读不到时，临时打开公开网页读取").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("仅读取公开内容",substring=true).performScrollTo().assertIsDisplayed()
+        shot("03-browser-scope")
         ui.onNodeWithTag("net-search-config").performScrollTo().performClick()
         for(provider in listOf("bocha","tavily")){
             ui.onNodeWithTag("net-provider-"+provider).performClick()
@@ -175,5 +175,87 @@ class ToolboxStage2UiTest {
         ui.onNodeWithTag("external-confirm-remove").performClick()
         ui.waitUntil(5000){registry.snapshot().plugins.isEmpty()}
         waitEnabled("tool-card-network")
+    }
+
+    private fun captureFullScreen(name:String){
+        ui.waitForIdle()
+        val i=InstrumentationRegistry.getInstrumentation()
+        val bitmap=checkNotNull(i.uiAutomation.takeScreenshot())
+        try {
+            assertEquals(1080,bitmap.width)
+            assertEquals(2400,bitmap.height)
+            File(i.targetContext.filesDir,"$name.png").outputStream().use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))
+            }
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun networkPagePutsSearchKeyFirstAndGuidesBothProvidersWithCopy(){
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val clipboard=context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        ui.onNodeWithTag("tool-card-network").performClick()
+        waitEnabled("net-search-config")
+        waitEnabled("net-switch-search")
+
+        ui.onNodeWithText("查资料").assertIsDisplayed()
+        ui.onNodeWithTag("net-switch-browser").assertIsDisplayed()
+        ui.onNodeWithTag("net-switch-read").assertIsDisplayed()
+        ui.onNodeWithText("未读原文",substring=true).assertDoesNotExist()
+        ui.onNodeWithTag("net-search-status",useUnmergedTree=true).assertTextEquals("待填写")
+
+        val keyBounds=ui.onNodeWithTag("net-search-config").getUnclippedBoundsInRoot()
+        val switchBounds=ui.onNodeWithTag("net-switch-search").getUnclippedBoundsInRoot()
+        assertTrue("net-search-config ($keyBounds) should be immediately below net-switch-search ($switchBounds)",
+            switchBounds.bottom <= keyBounds.top && keyBounds.bottom <= ui.onNodeWithTag("net-switch-read").getUnclippedBoundsInRoot().top)
+        captureFullScreen("network-page-top-key")
+
+        ui.onNodeWithTag("net-search-config").performClick()
+        waitEnabled("net-provider-key")
+        ui.onNodeWithText("博查开放平台（新手 3 步）").assertIsDisplayed()
+        ui.onNodeWithTag("net-provider-url").assertTextEquals("https://open.bochaai.com")
+        ui.onNodeWithText("国内直连 · 中文更准").assertIsDisplayed()
+        ui.onNodeWithText("海外资料 · 有免费额度").assertIsDisplayed()
+        ui.onNodeWithText("API KEY 管理",substring=true).assertIsDisplayed()
+        captureFullScreen("network-sheet-bocha")
+
+        ui.onNodeWithTag("net-provider-tavily").performClick()
+        ui.waitUntil(5000){registry.snapshot().provider=="tavily"}
+        ui.waitUntil(5000){ui.onAllNodesWithText("Tavily 控制台（新手 3 步）").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("net-provider-url").assertTextEquals("https://app.tavily.com")
+        ui.onNodeWithText("tvly-",substring=true).assertIsDisplayed()
+        captureFullScreen("network-sheet-tavily")
+
+        ui.onNodeWithTag("net-provider-copy-url").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithText("已复制官网地址").fetchSemanticsNodes().isNotEmpty()}
+        assertEquals("https://app.tavily.com",clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+        ui.onNodeWithTag("net-provider-bocha").performClick()
+        ui.waitUntil(5000){registry.snapshot().provider=="bocha"}
+        ui.onNodeWithTag("net-provider-copy-url").performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithText("已复制官网地址").fetchSemanticsNodes().isNotEmpty()}
+        assertEquals("https://open.bochaai.com",clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+        ui.onNodeWithTag("net-provider-tavily").performClick()
+        ui.waitUntil(5000){registry.snapshot().provider=="tavily"}
+        ui.onNodeWithTag("net-provider-key").performTextInput("fixture-tavily")
+        ui.onNodeWithTag("net-save-key").performScrollTo().performClick()
+        waitEnabled("net-test-search")
+        ui.onNodeWithTag("net-test-search").performScrollTo().performClick()
+        ui.waitUntil(5000){ui.onAllNodesWithText("测试完成，收到 1 条搜索结果").fetchSemanticsNodes().isNotEmpty()}
+
+        ui.onNodeWithContentDescription("关闭").performClick()
+        ui.waitUntil(5000){
+            runCatching { ui.onNodeWithTag("net-search-status",useUnmergedTree=true).assertTextEquals("已保存"); true }.getOrDefault(false)
+        }
+
+        ui.onNodeWithTag("net-search-config").performClick()
+        waitEnabled("net-clear-key")
+        ui.onNodeWithTag("net-clear-key").performScrollTo().performClick()
+        ui.onNodeWithText("清除").performClick()
+        ui.waitUntil(5000){"tavily" !in registry.snapshot().keyed}
+        ui.onNodeWithContentDescription("关闭").performClick()
+        ui.waitUntil(5000){
+            runCatching { ui.onNodeWithTag("net-search-status",useUnmergedTree=true).assertTextEquals("待填写"); true }.getOrDefault(false)
+        }
     }
 }

@@ -27,6 +27,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
@@ -38,7 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.resume
 
-internal data class BrowserRenderedPage(val title: String, val url: String, val text: String)
+internal data class BrowserRenderedPage(val title: String, val url: String, val text: String, val images: List<PageImage> = emptyList())
 
 internal interface BrowserPageRenderer {
     suspend fun render(activity: Activity, url: String, isCurrent: () -> Boolean, onOpened: () -> Unit, onGone: () -> Unit): BrowserRenderedPage
@@ -343,10 +344,14 @@ internal class SystemBrowserPageRenderer(private val wire: PublicWebTransport = 
             BrowserRenderIpc.MSG_GONE -> onGone?.invoke()
             BrowserRenderIpc.MSG_DONE -> {
                 val d = message.data
+                val images = runCatching {
+                    ResearchImages.browser(JSONArray(d.getString(BrowserRenderIpc.KEY_IMAGES).orEmpty()))
+                }.getOrDefault(emptyList())
                 result.complete(BrowserRenderedPage(
                     d.getString(BrowserRenderIpc.KEY_TITLE).orEmpty(),
                     d.getString(BrowserRenderIpc.KEY_FINAL).orEmpty(),
-                    d.getString(BrowserRenderIpc.KEY_TEXT).orEmpty()
+                    d.getString(BrowserRenderIpc.KEY_TEXT).orEmpty(),
+                    images
                 ))
             }
             BrowserRenderIpc.MSG_ERROR -> {

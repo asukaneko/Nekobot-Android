@@ -126,10 +126,10 @@ import kotlinx.coroutines.flow.first
         onDismissRequest={if(!locked())exitDialog=false},title={Text("暂时离开？")},
         text={Column(verticalArrangement=Arrangement.spacedBy(UiSpace.small)){
             Text("可以保留本次草稿，回来继续填写。")
-            TextButton(onClick={if(!locked()){currentOnDraft(RoleCreationDraft());exitDialog=false;onExit()}},modifier=Modifier.testTag("create-discard")){Text("放弃草稿并退出")}
+            SoftTextButton(onClick={if(!locked()){currentOnDraft(RoleCreationDraft());exitDialog=false;onExit()}},modifier=Modifier.testTag("create-discard")){Text("放弃草稿并退出")}
         }},
-        confirmButton={TextButton(onClick={if(!locked()){exitDialog=false;onExit()}},modifier=Modifier.testTag("create-keep-exit")){Text("保留草稿并退出")}},
-        dismissButton={TextButton(onClick={if(!locked())exitDialog=false}){Text("继续填写")}}
+        confirmButton={SoftTextButton(onClick={if(!locked()){exitDialog=false;onExit()}},modifier=Modifier.testTag("create-keep-exit")){Text("保留草稿并退出")}},
+        dismissButton={SoftTextButton(onClick={if(!locked())exitDialog=false}){Text("继续填写")}}
     )
     Box(Modifier.fillMaxSize().testTag("role-creation-guide")){
         if (draft.step == RoleCreationStep.MODEL) {
@@ -140,9 +140,9 @@ import kotlinx.coroutines.flow.first
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()){
             notice()
             Row(Modifier.fillMaxWidth().heightIn(min=64.dp).padding(horizontal=UiSpace.small),verticalAlignment=Alignment.CenterVertically){
-                IconButton(onClick={previous()},enabled=enabled&&!saved,modifier=Modifier.size(UiSpace.action).testTag("create-back").semantics{contentDescription="返回"}){ControlIcon("back",Ink)}
+                SoftIconButton(onClick={previous()},enabled=enabled&&!saved,modifier=Modifier.size(UiSpace.action).testTag("create-back").semantics{contentDescription="返回"}){ControlIcon("back",Ink)}
                 Text("创建角色",Modifier.weight(1f).padding(horizontal=UiSpace.small),style=MaterialTheme.typography.titleMedium)
-                TextButton(onClick={leave()},enabled=enabled&&!saved,modifier=Modifier.heightIn(min=UiSpace.action).testTag("create-cancel")){Text("取消")}
+                SoftTextButton(onClick={leave()},enabled=enabled&&!saved,modifier=Modifier.heightIn(min=UiSpace.action).testTag("create-cancel")){Text("取消")}
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal=UiSpace.page,vertical=UiSpace.small).clipToBounds()){
                 val travel=with(LocalDensity.current){maxHeight.toPx()*2f}
@@ -210,8 +210,8 @@ import kotlinx.coroutines.flow.first
                                 RoleCreationStep.MODEL -> Unit // Rendered separately above.
                                 RoleCreationStep.CONFIRM->{
                                     if(draft.polished!=null)Row{
-                                        TextButton(onClick={if(canNavigate()){focus.clearFocus();keyboard?.hide();onDraft(draft.copy(usePolished=true))}},enabled=enabled&&!saved,modifier=Modifier.testTag("create-select-polished")){Text(if(draft.usePolished)"已选润色稿"else"使用润色稿")}
-                                        TextButton(onClick={if(canNavigate()){focus.clearFocus();keyboard?.hide();onDraft(draft.copy(usePolished=false))}},enabled=enabled&&!saved,modifier=Modifier.testTag("create-select-original")){Text(if(draft.usePolished)"使用原文"else"已选原文")}
+                                        SoftTextButton(onClick={if(canNavigate()){focus.clearFocus();keyboard?.hide();onDraft(draft.copy(usePolished=true))}},enabled=enabled&&!saved,modifier=Modifier.testTag("create-select-polished")){Text(if(draft.usePolished)"已选润色稿"else"使用润色稿")}
+                                        SoftTextButton(onClick={if(canNavigate()){focus.clearFocus();keyboard?.hide();onDraft(draft.copy(usePolished=false))}},enabled=enabled&&!saved,modifier=Modifier.testTag("create-select-original")){Text(if(draft.usePolished)"使用原文"else"已选原文")}
                                     }
                                     val value=draft.polished
                                     if(draft.usePolished&&value!=null){
@@ -292,7 +292,7 @@ import kotlinx.coroutines.flow.first
                     Text("全局聊天模型", style = type.labelLarge)
                     Text(status, Modifier.testTag("create-global-model"), style = type.bodySmall, color = Muted)
                 }
-                OutlinedButton(
+                SoftOutlinedButton(
                     onClick = onConfigure, enabled = enabled,
                     modifier = Modifier.widthIn(max = buttonMaxWidth).heightIn(min = UiSpace.action).testTag("create-model-config"),
                     shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color(0xFFCFBEA6)),
@@ -309,7 +309,7 @@ import kotlinx.coroutines.flow.first
         Column(verticalArrangement = Arrangement.spacedBy(UiSpace.small)) {
             if (polisher?.running == true) {
                 Text("正在润色，可以取消或使用原文继续。", Modifier.testTag("create-polish-running"), style = type.bodyMedium)
-                TextButton(onClick = { polisher.cancel() }, enabled = enabled, modifier = Modifier.heightIn(min = UiSpace.action).testTag("create-polish-cancel")) { Text("取消润色") }
+                SoftTextButton(onClick = { polisher.cancel() }, enabled = enabled, modifier = Modifier.heightIn(min = UiSpace.action).testTag("create-polish-cancel")) { Text("取消润色") }
             } else if (polisher?.modelLabel != null) {
                 PrimaryAction(if (draft.polished == null) "润色并预览" else "重新润色", enabled = enabled && polisher.checked,
                     modifier = Modifier.fillMaxWidth().testTag("create-polish"), onClick = onPolish)
@@ -318,9 +318,9 @@ import kotlinx.coroutines.flow.first
                 Text(it, Modifier.testTag("create-polish-message"), style = type.bodyMedium, color = MaterialTheme.colorScheme.error)
             }
             if (draft.polished != null) {
-                TextButton(onClick = { onPreview(true) }, enabled = enabled, modifier = Modifier.heightIn(min = UiSpace.action).testTag("create-view-polished")) { Text("查看已有润色稿") }
+                SoftTextButton(onClick = { onPreview(true) }, enabled = enabled, modifier = Modifier.heightIn(min = UiSpace.action).testTag("create-view-polished")) { Text("查看已有润色稿") }
             }
-            Button(
+            SoftButton(
                 onClick = { onPreview(false) }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("create-use-original"),
                 shape = RoundedCornerShape(16.dp),

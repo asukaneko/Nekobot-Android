@@ -27,6 +27,99 @@ class MemorySummaryGuardAndroidTest {
         return TextChatResult.Success(JSONObject().put("batch_id",d.getString("batch_id")).put("character_id","a").put("operations",ops).put("operation_count",ops.length()).put("complete",true).put("end_marker",d.getString("batch_id")).toString())
     }
     private fun engine(client:TextChatClient,timeout:Long=300000)=MemoryEngine(scope,repo,ModelAccess(vault),client,{},timeout)
+    private suspend fun prepareAutoSummary() {
+        repo.saveMemoryRules(MemoryRules(1, 1))
+        val ledger = ChatLedger(store)
+        val t = ledger.begin("a", "another synthetic fact", "synthetic")
+        assertTrue(ledger.finish(t.id, t.attempt, "another synthetic reply"))
+        assertEquals(2, repo.recentSourceCount("a"))
+    }
+    private suspend fun interruptAutoSummary(explicitStop: Boolean, recover: Boolean = false) {
+        val entered = CompletableDeferred<Unit>()
+        val old = engine(object : TextChatClient {
+            override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        })
+        withTimeout(10_000) {
+            if (recover) old.recover() else old.afterChat("a")
+            entered.await()
+            if (explicitStop) {
+                old.cancel("a")
+                scope.coroutineContext.job.children.toList().joinAll()
+            }
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+        assertEquals(emptySet<String>(), store.memorySummary.roles.value)
+        assertEquals(2, repo.recentSourceCount("a"))
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+    private suspend fun awaitIdle() = withTimeout(10_000) {
+        while (true) {
+            val children = scope.coroutineContext.job.children.toList()
+            if (children.isEmpty()) break
+            children.joinAll()
+        }
+    }
+    @Test fun ownerGoneDuringAutomaticSummaryResumesSameBatchOnceOnReopen(): Unit = runBlocking {
+        prepareAutoSummary()
+        val originals = repo.sources("a")
+        interruptAutoSummary(explicitStop = false)
+        assertEquals(ProcessingRepository.TaskStatus("FAILED", 1, "INTERRUPTED"), repo.memoryStatus("a"))
+        val batch = MemoryBatchRepository(repo).pending("a")!!.id
+        val calls = mutableListOf<String>()
+        val reopened = engine(object : TextChatClient {
+            override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
+                calls.add(JSONObject(request.messages.last().content).getString("batch_id"))
+                return receipt(request, true)
+            }
+        })
+        reopened.recover()
+        awaitIdle()
+        reopened.afterChat("a")
+        awaitIdle()
+        assertEquals(listOf(batch), calls)
+        assertEquals("COMMITTED", repo.memoryStatus("a").state)
+        assertEquals(2, repo.memoryStatus("a").attempt)
+        assertEquals(1, repo.recentSourceCount("a"))
+        assertEquals(originals, repo.sources("a"))
+        assertNull(MemoryBatchRepository(repo).failure("a"))
+    }
+    @Test fun explicitStopDoesNotRestartOnReopenOrOnNextChat(): Unit = runBlocking {
+        prepareAutoSummary()
+        interruptAutoSummary(explicitStop = true)
+        assertEquals(ProcessingRepository.TaskStatus("FAILED", 1, "CANCELLED"), repo.memoryStatus("a"))
+        var calls = 0
+        val reopened = engine(object : TextChatClient {
+            override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
+                calls++
+                return receipt(request)
+            }
+        })
+        reopened.recover()
+        awaitIdle()
+        assertEquals("MANUAL_RETRY", reopened.catchUp("a").code)
+        assertEquals(0, calls)
+        assertEquals(2, repo.recentSourceCount("a"))
+    }
+    @Test fun repeatedOwnerLossHonorsTheAttemptLimitAndShowsTheFailure(): Unit = runBlocking {
+        prepareAutoSummary()
+        repeat(MemoryRepairFeedback.MAX_ATTEMPTS) { attempt ->
+            interruptAutoSummary(explicitStop = false, recover = attempt > 0)
+            assertEquals("INTERRUPTED", repo.memoryStatus("a").error)
+        }
+        assertEquals("INTERRUPTED", MemoryBatchRepository(repo).failure("a")?.code)
+        val reopened = engine(object : TextChatClient {
+            override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult =
+                error("interruption must respect the automatic retry limit")
+        })
+        reopened.recover()
+        awaitIdle()
+        assertEquals("MANUAL_RETRY", reopened.catchUp("a").code)
+        assertEquals(MemoryRepairFeedback.MAX_ATTEMPTS, repo.memoryStatus("a").attempt)
+        assertEquals(2, repo.recentSourceCount("a"))
+    }
     @Test fun repositoriesRejectAllManualWritesWithoutAUiAndOtherRoleStaysEditable()=runBlocking {
         val m=repo.manualSave("a",null,"manual",MemoryCategory.STATE_FACT,true,true,MemoryAbout.USER)
         val source=repo.sources("a").single();val impact=SourceChanges(repo).preview("a",source.source.turnId,"user","edited",false)

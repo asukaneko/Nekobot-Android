@@ -18,15 +18,22 @@ class RelationshipAndroidTest {
             val p=ExperienceProposal(quote=words,memory=words,relationInput=RelationInput(ref,now,now/RelationshipProjector.DAY,"关于关系",.3,0.0,0.0,0.0))
             assertTrue(core.accept(t,p,head){true});assertTrue(ledger.finish(t.id,t.attempt,"嗯"));repo.tx{core.finish(it,t,head,p)}
             val before=core.relationship("r").state
+            // e3b0851（定性内心事件底座）起，关系六维数值材料不再进入回复/主动联系提示词：
+            // 提示词由经历、当前权限与交流边界、定性内心事件组成；同一份投影只剩 RelationshipView.modelMaterial，
+            // 供界面与真实模型验收读取。这里同时核对“投影仍然完整”和“提示词不再注入已退役的旧材料”。
+            val material=core.relationship("r").modelMaterial
+            assertTrue(material.contains(RelationshipSummary.mood(before).sentence));assertTrue(material.contains(RelationshipSummary.trust(before.trust)))
+            assertTrue(material.contains(words));assertTrue(material.contains(ExperiencePresentation.reference(ref)))
+            assertTrue(material.contains("状态依据"));assertFalse(material.contains(RelationshipPrompt.LABEL))
             for(adaptive in listOf(false,true)){
                 repo.saveMemoryRules(MemoryRules(adaptiveContext=adaptive))
                 val s=core.snapshot("r",query=words,tokenBudget=20000)
                 val reply=if(adaptive)CompanionPrompt.replyReferences(s.references).joinToString("\n"){it.label+"\n"+it.text}else s.replyPrompt
                 for(text in listOf(reply,s.proactivePrompt)){
-                    assertEquals(1,Regex.fromLiteral(RelationshipPrompt.LABEL).findAll(text).count())
-                    assertTrue(text.contains(RelationshipSummary.mood(before).sentence));assertTrue(text.contains(RelationshipSummary.trust(before.trust)))
+                    assertFalse("关系状态已退役，不再进入提示词",text.contains(RelationshipPrompt.LABEL))
+                    assertFalse(text.contains("状态依据"))
                     assertTrue(text.contains(words));assertTrue(text.contains(ExperiencePresentation.reference(ref)))
-                    assertTrue(text.contains("状态依据"));assertFalse(text.contains("当前关系小结"));assertFalse(text.contains("主动交流语气："))
+                    assertFalse(text.contains("当前关系小结"));assertFalse(text.contains("主动交流语气："))
                 }
                 assertEquals(before,core.relationship("r").state)
             }
@@ -59,8 +66,11 @@ class RelationshipAndroidTest {
             val before=core.relationship("r").state;assertEquals(.27,before.disappointment,0.0)
             store.close();store=Store(context,"$name.db");core=CompanionRepository(store){clock}
             assertEquals(before,core.relationship("r").state)
-            assertTrue(core.snapshot("r").references.single{it.label==RelationshipPrompt.LABEL}.mandatory)
-            assertTrue(core.snapshot("r").prompt.contains("对先前的落空还有点在意"))
+            // 关系状态自 e3b0851 起不再作为强制提示引用进入模型提示词，改由“当前权限与交流边界”承担强制引用；
+            // 状态/依据仍在 RelationshipView.modelMaterial 中，供界面与真实模型验收读取。
+            assertFalse("关系状态已退役，不再作为强制提示引用",core.snapshot("r").references.any{it.label==RelationshipPrompt.LABEL})
+            assertTrue(core.snapshot("r").references.single{it.label=="当前权限与交流边界"}.mandatory)
+            assertTrue(core.relationship("r").modelMaterial.contains("对先前的落空还有点在意"))
             clock=origin+118*RelationshipProjector.HOUR;add("电影真好看，谢谢你陪我",c=.6,fulfills=promise)
             // The first small positive impact fades for 98 hours with a 14-day half-life.
             // Fulfilment then adds .22 * .6 of the remaining trust capacity (independent arithmetic).

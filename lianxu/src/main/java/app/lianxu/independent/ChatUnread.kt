@@ -15,7 +15,7 @@ internal object ChatUnread {
     }
 
     fun settled(messages: List<Message>, pending: Set<Long>) =
-        messages.filter { !it.mine && it.text != "【已撤回】" && it.id !in pending }
+        messages.filter { !it.mine && !it.deleted && it.id !in pending }
 
     fun initial(messages: List<Message>, unreadReceipts: Set<Long>): Long {
         val earliest = messages.filter { it.id in unreadReceipts }.minOfOrNull { it.id }

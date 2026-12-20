@@ -40,6 +40,69 @@ class CompleteBackupAndroidTest {
         f.vault.save(config(),"synthetic-key-original");f.vault.setPurpose(ModelPurpose.CHAT,"service")
     }
     /** 带密钥的备份必须用备份密码封存（至少 BackupKeySeal.MIN_PASSWORD 位）；这里用一条 16 位以上的合成密码。 */
+    @Test fun fullBackupRestoresIdleAndLegacyRoundSettings()=runBlocking {
+        val key=ReplyAccountingQueue.LOCAL_PREFIX+"a"
+        val target=fixture()
+        f.store.setPreference(key,"1000")
+        for(minutes in listOf<Int?>(null,0,30)){
+            val saved=MemoryRules(reviewRounds=7,reviewIdleMinutes=minutes?:15)
+            val json=saved.json().put("version",3)
+            if(minutes==null)json.remove("reviewIdleMinutes")
+            f.store.setPreference(MemoryRules.KEY,json.toString())
+            roundTrip(target,all=true)
+            assertEquals(saved,target.repo.memoryRules().first)
+            assertEquals("",target.store.preference(key,""))
+        }
+    }
+    @Test fun fullBackupRestoresThinkingKeysAndLegacyOmissions() = runBlocking {
+        val fixtures = listOf(
+            ModelConfig("effort", "合成强度", "opendesign-go", ProviderPresets.get("opendesign-go").base,
+                "minimax-m4", 128000, 8192, thinkingMode = "medium"),
+            ModelConfig("enabled", "合成开启", "mimo", ProviderPresets.get("mimo").base,
+                "mimo-v2.6-pro", 128000, 8192, thinkingMode = "on"),
+            ModelConfig("disabled", "合成关闭", "mimo", ProviderPresets.get("mimo").base,
+                "mimo-v2.6-pro", 128000, 8192, thinkingMode = "off"),
+            config("legacy")
+        )
+        fixtures.forEach { f.vault.save(it, "synthetic-only") }
+        val target = fixture()
+        f.backup.export().use { exported ->
+            val legacy = exported.root["models"].asJsonArray.map { it.asJsonObject["config"].asJsonObject }
+                .single { it["id"].asString == "legacy" }
+            legacy.remove("thinkingMode")
+            legacy.remove("thinkingCustom")
+            pack(exported).use { archive ->
+                target.backup.commit(target.backup.preview(archive, "REPLACE"), true)
+            }
+        }
+        for (original in fixtures) {
+            val restored = target.vault.list().single { it.id == original.id }
+            assertEquals(original.thinkingMode, restored.thinkingMode)
+            assertTrue(restored.matchesReceivedStamp(stableDigest(original.toString())))
+        }
+    }
+
+    @Test fun fullBackupRoundTripsExplicitVectorAndDefaultsLegacyChat() = runBlocking {
+        val vector = config("relay-vector").copy(embedding = true)
+        f.vault.save(vector, "synthetic-only")
+        f.vault.setPurpose(ModelPurpose.EMBEDDING, vector.id)
+        val target = fixture()
+        f.backup.export().use { exported ->
+            val configs = exported.root["models"].asJsonArray.associate {
+                val config = it.asJsonObject["config"].asJsonObject
+                config["id"].asString to config
+            }
+            assertTrue(configs.getValue(vector.id)["embedding"].asBoolean)
+            assertFalse(configs.getValue("service").has("embedding"))
+            pack(exported).use { archive -> target.backup.commit(target.backup.preview(archive, "REPLACE"), true) }
+        }
+        val restored = target.vault.list().associateBy { it.id }
+        assertEquals(vector, restored[vector.id])
+        assertFalse(restored.getValue("service").embedding)
+        assertEquals("service", target.vault.purposeId(ModelPurpose.CHAT))
+        assertEquals(vector.id, target.vault.purposeId(ModelPurpose.EMBEDDING))
+    }
+
     @Test fun researchSelectionAndLegacyBackups() = runBlocking {
         val access = ModelAccess(f.vault)
         val inherited = requireNotNull(access.researchCredential())
@@ -113,6 +176,9 @@ class CompleteBackupAndroidTest {
 
     @Test fun replacingOrDeletingARoleRemovesOnlyItsPostedChatNotifications():Unit=runBlocking{
         val manager=context.getSystemService(android.app.NotificationManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
         check(manager.areNotificationsEnabled()){"此用例需要专属模拟器测试包的通知权限"}
         MessageNotifications.ensureChannel(manager)
         val ids=listOf(700001,700002)
@@ -163,7 +229,7 @@ class CompleteBackupAndroidTest {
             for(key in listOf("daily:$prefix","daily:failed:$prefix","daily:manual:$prefix",prefix)){
                 val cited=key==prefix
                 db.insertOrThrow("companion_opportunities",null,ContentValues().apply{
-                    put("id",key);put("role","a");if(cited)put("source_id",unrelated.turnId)
+                    put("id",key);put("kind",if(cited||key.startsWith("daily:manual:"))"remind" else "wake");put("role","a");if(cited)put("source_id",unrelated.turnId)
                     put("revision",if(cited)unrelated.version else 0L);put("epoch",0);put("policy_version",1);put("not_before",10);put("expires_at",20);put("reason","测试");put("state",when(key){"daily:$prefix"->"running";"daily:failed:$prefix"->"failed";else->"queued"})
                 })
             }
@@ -227,24 +293,57 @@ class CompleteBackupAndroidTest {
         var clock=at
         val core=CompanionRepository(f.store){clock}
         core.setPolicy("a",true,"test")
-        f.store.savePreference(DailyPlanSettings.KEY,DailyPlanSettings(false,480,1).encode())
-        core.addManualOpportunity("a",at+60000)
-        val manual=core.queuedForRole("a").single()
+        f.store.savePreference(ContactSchedule.WAKE,"0")
+        f.repo.tx{db->ContactSchedule.add(db,"a","remind",at+60000,"联系",ContactSchedule.allocate(db,"a"))}
         f.repo.tx{db->CompanionRepository.bump(db,"a")}
-        val planner=DailyPlanner(core)
-        assertTrue(planner.wakes().isEmpty())
-        val client=object:TextChatClient{
-            override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
-                assertTrue(request.messages.last().content.contains("用户留下的联系时间"))
-                return TextChatResult.Success("""{"points":[{"when":"明天 10:00","reason":"散步"}]}""")
+        assertEquals(1,core.queuedForRole("a").single().number)
+        assertNull(core.reconcileWake())
+    }
+    @Test fun v26FullBackupWithoutContactColumnsRestoresOldLimitAndQuietHours():Unit=runBlocking{
+        val target=fixture()
+        val core=CompanionRepository(f.store)
+        core.setPolicy("a",true,"test")
+        val oldQuiet=QuietHours(true,1335,405)
+        f.backup.export(null).use{export->
+            val prefs=export.root["preferences"].asJsonObject
+            listOf(ContactSchedule.CAP,ContactSchedule.WAKE,ContactSchedule.FOLLOW).forEach{prefs.remove(it)}
+            prefs.addProperty(DailyPlanSettings.KEY,"0,600,5")
+            prefs.addProperty(QuietHours.KEY,oldQuiet.encode())
+            export.root["roles"].asJsonArray.forEach{v->
+                val tables=v.asJsonObject["tables"].asJsonObject
+                tables["companion_state"].asJsonArray.forEach{it.asJsonObject.remove("next_r")}
+                tables["companion_opportunities"].asJsonArray.forEach{row->
+                    for(name in listOf("kind","r_number","memory_id","local_minute","request_key","repeats"))row.asJsonObject.remove(name)
+                }
             }
+            val pack=pack(export)
+            target.backup.commit(target.backup.preview(pack,"REPLACE"),true)
         }
-        repeat(2){assertEquals(1,planner.run("a",ModelAccess(f.vault),client,forceNow=true))}
-        assertEquals(2,core.queuedForRole("a").size)
-        clock=manual.notBefore
-        assertNotNull(core.claim(manual.id,"test"))
-        core.setPolicy("a",false,"test")
-        assertTrue(core.queuedForRole("a").isEmpty())
+        assertEquals("5",target.store.preference(ContactSchedule.CAP,""))
+        assertEquals("0",target.store.preference(ContactSchedule.WAKE,""))
+        assertEquals(oldQuiet.encode(),target.store.preference(QuietHours.KEY,""))
+        assertTrue(CompanionRepository(target.store).queued().isEmpty())
+    }
+    @Test fun fullRestoreResumesOnlyFutureDefinitionsAndPreservesRSequence():Unit=runBlocking{
+        val now=System.currentTimeMillis()
+        val core=CompanionRepository(f.store){now}
+        core.setPolicy("a",true,"test")
+        f.repo.tx{db->
+            ContactSchedule.add(db,"a","say",now-1000,"已经错过",ContactSchedule.allocate(db,"a"))
+            ContactSchedule.add(db,"a","say",now+3600000,"准时见",ContactSchedule.allocate(db,"a"))
+            ContactSchedule.add(db,"a","followup",now+600000,"临时追问")
+        }
+        val target=fixture()
+        roundTrip(target,all=true)
+        val role=target.store.friends().single{it.name=="合成甲"}.id
+        val restored=CompanionRepository(target.store){now}
+        assertEquals("awaiting_user_resume",restored.policy(role))
+        assertTrue(restored.queuedForRole(role).isEmpty())
+        restored.setPolicy(role,true,"test")
+        val saved=restored.queuedForRole(role).single()
+        assertEquals("准时见",saved.reason)
+        assertEquals(2,saved.number)
+        assertEquals(3,target.repo.tx{ContactSchedule.allocate(it,role)})
     }
     @Test fun dailyAgendaSurvivesBackupAsInactiveHistory()=runBlocking {
         val zone = java.time.ZoneId.systemDefault()
@@ -254,27 +353,14 @@ class CompleteBackupAndroidTest {
         core.setPolicy("a",true,"test")
         val q=QuietHours(false,1310,430)
         f.store.savePreference(QuietHours.KEY,q.encode())
-        val settings=DailyPlanSettings(true,534,3)
-        f.store.savePreference(DailyPlanSettings.KEY,settings.encode())
-        val planner=DailyPlanner(core)
-        var calls = 0
-        val client = object : TextChatClient {
-            override suspend fun complete(config: ModelConfig, key: String, request: TextChatRequest): TextChatResult {
-                assertTrue(request.messages.first().content.contains(ContactTime.GUIDE))
-                calls++
-                val json = if (calls == 1) """{"points":[{"when":"30分钟后","reason":"想到昨天的聊天"}]}""" else """{"points":[]}"""
-                return TextChatResult.Success(json)
-            }
-        }
-        planner.run("a",ModelAccess(f.vault),client)
-        val point=core.queued().single{it.id.startsWith("daily:")}
-        assertEquals(0L,point.source);assertTrue(planner.wakes().single{it.role=="a"}.due>core.clock())
-        planner.run("a",ModelAccess(f.vault),client);assertEquals(1,core.queued().count{it.id.startsWith("daily:")})
+        f.store.savePreference(ContactSchedule.CAP,"3")
+        f.repo.tx{db->ContactSchedule.add(db,"a","remind",now+1800000,"昨天的话题",ContactSchedule.allocate(db,"a"))}
+        val point=core.queued().single()
         for(all in listOf(false,true)){
             val target=fixture();roundTrip(target,all)
             val restored=CompanionRepository(target.store)
-            assertTrue(restored.queued().isEmpty());assertTrue(DailyPlanner(restored).wakes().isEmpty())
-            if(all)assertEquals(settings,DailyPlanSettings.decode(target.store.preference(DailyPlanSettings.KEY,"")))
+            assertTrue(restored.queued().isEmpty());assertNull(restored.reconcileWake())
+            if(all)assertEquals("3",target.store.preference(ContactSchedule.CAP,""))
             if(all)assertEquals(q,QuietHours.decode(target.store.preference(QuietHours.KEY,"")))
         }
         now=point.notBefore
@@ -283,7 +369,7 @@ class CompleteBackupAndroidTest {
         val sent = requireNotNull(core.conclude(due,"test",OpportunityDecision("send","接着昨天的话题",text),core.snapshot("a")){true})
         assertEquals(2,ChatBubbleSegments.forMessage(text,false).size)
         assertEquals(1,core.contactPace("a",now).streak)
-        assertTrue(planner.wakes().single{it.role=="a"}.due>now)
+        assertEquals(1,point.number)
         suspend fun reply(): Long {
             val id = turn("a", "嗯嗯好").user.id
             f.repo.tx { db -> db.execSQL("UPDATE messages SET created=? WHERE id=?", arrayOf(now, id)) }
@@ -307,45 +393,6 @@ class CompleteBackupAndroidTest {
         assertEquals(0, core.contactPace("a", now).today)
         assertEquals(0, core.contactPace("a", now).streak)
 
-        reply()
-        assertEquals(started + 4 * 3_600_000L, planner.wakes().single().due)
-        now = started + 4 * 3_600_000L - 60_000L
-        reply()
-        val idleAt = now + 30 * 60_000L
-        assertEquals(idleAt, planner.wakes().single().due)
-        now = idleAt - 1
-        planner.run("a", ModelAccess(f.vault), client)
-        assertEquals(1, calls)
-        now = idleAt
-        planner.run("a", ModelAccess(f.vault), client)
-        assertEquals(2, calls)
-        assertTrue(core.queued().isEmpty())
-        repeat(3) {
-            now += 60_000L
-            reply()
-            assertEquals(idleAt + 4 * 3_600_000L, planner.wakes().single().due)
-            planner.run("a", ModelAccess(f.vault), client)
-        }
-        assertEquals(2, calls)
-    }
-    @Test fun modelStopRemindingCancelsTheOpportunityButPreservesTheSource() = runBlocking {
-        val source = turn(body = "明天再问我读书的事").user
-        val core = CompanionRepository(f.store)
-        val ledger = ChatLedger(f.store)
-        val request = "不用再提醒我读书了"
-        val turn = ledger.begin("a", request, "service")
-        val snapshot = core.snapshot("a")
-        f.repo.tx { db ->
-            db.execSQL("""INSERT INTO companion_opportunities(id,role,source_id,revision,epoch,policy_version,not_before,expires_at,reason,state)
-                VALUES('reminder','a',?,1,0,0,0,1,'fixture','queued')""", arrayOf(source.id))
-        }
-        val args = JSONObject().put("authorization", "current_direct_request").put("action", "stop_reminding")
-            .put("quote", request).put("targets", org.json.JSONArray().put(source.id))
-        val proposal = JointControl.parse(args, request, core.clock(), snapshot.sources.map { it.turnId }.toSet(), null)
-        assertTrue(core.queued().any { it.id == "reminder" })
-        assertTrue(core.accept(turn, proposal, snapshot) { true })
-        assertFalse(core.queued().any { it.id == "reminder" })
-        assertTrue(ledger.completedMessages("a").any { it.id == source.id })
     }
 
     private suspend fun seedArchivePreferences(role: String) {
@@ -579,5 +626,56 @@ class CompleteBackupAndroidTest {
         assertTrue(roles.none{it=="a" || it=="b"})
         assertTrue(ModelVaultCache.version(f.name)>version)
         assertEquals(1,db.rawQuery("SELECT count(*) FROM sticker_assets",null).use{it.moveToFirst();it.getInt(0)})
+    }
+
+    @Test fun phaseTwoCopiesEventsWithRemappedProofAndPortableCorrection():Unit=runBlocking {
+        val turn=ChatLedger(f.store).begin("a","合成原话进入内心世界","test")
+        val core=CompanionRepository(f.store)
+        val ref=core.sourceFor(turn);assertTrue(ChatLedger(f.store).finish(turn.id,1,"合成回复"))
+        val at=System.currentTimeMillis()
+        fun event(id:String,slot:Int,text:String)=InnerEvent(id,"one",slot,"thought","care","create",null,null,"model",null,text,at,at,
+            listOf(InnerEvidence(ref,RelationshipBackup.hash("合成原话进入内心世界"))))
+        f.repo.tx{db->
+            InnerEvents.insert(db,"a",event("open",1,"先记下的念头"))
+            InnerEvents.insert(db,"a",event("private",2,"只属于私下的那一句念头"))
+            InnerEvents.insert(db,"a",event("mood",0,"平静下来").copy(kind="atmosphere",topic=null,op="set",tone=null))
+        }
+        assertTrue(core.editInner("a","private","correct"))
+        for(all in listOf(false,true)){
+            val target=fixture()
+            f.backup.export(if(all)null else "a").use{assertFalse(it.root.toString().contains("只属于私下的那一句念头"))}
+            roundTrip(target,all)
+            val role=target.store.friends().first{it.name=="合成甲"}.id
+            val state=CompanionRepository(target.store).innerWorld(role)
+            assertEquals("平静下来",state.atmosphere?.line);assertNull(state.atmosphere?.tone)
+            assertEquals("先记下的念头",state.thoughts.single().line);assertNotEquals("open",state.thoughts.single().id)
+            assertEquals(role,state.thoughts.single().evidence.single().ref.characterId)
+            assertEquals("合成原话进入内心世界",target.store.message(state.thoughts.single().evidence.single().ref.turnId)?.text)
+            target.repo.read{db->assertEquals(1,android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM inner_events WHERE role=? AND op='correct'",arrayOf(role)).toInt())}
+        }
+    }
+
+    @Test fun fullBackupRoundTripsRoleCardAndDropsDerivedResearchPrefs():Unit=runBlocking {
+        val card=RoleCard("住在海边的编辑",listOf("慢热","读书"),"喜欢雨天整理旧稿")
+        f.store.setPreference(RoleCardStore.key("a"),RoleCardStore.encode(card))
+        f.store.setPreference(ResearchJournal.PREFIX+"derived-task","opaque-progress")
+        f.store.setPreference(ResearchDelivery.PREFIX+"derived-task","opaque-layout")
+        f.backup.export(null).use { export ->
+            val rootPrefs=export.root["preferences"].asJsonObject
+            assertFalse(rootPrefs.has(ResearchJournal.PREFIX+"derived-task"))
+            assertFalse(rootPrefs.has(ResearchDelivery.PREFIX+"derived-task"))
+            val rolePrefs=export.root["roles"].asJsonArray.map{it.asJsonObject}.single{it["character"].asJsonObject["id"].asString=="a"}["preferences"].asJsonObject
+            assertEquals(RoleCardStore.encode(card),rolePrefs[RoleCardStore.key("a")]?.asString)
+            assertFalse(rolePrefs.has(ResearchJournal.PREFIX+"derived-task"))
+            assertFalse(rolePrefs.has(ResearchDelivery.PREFIX+"derived-task"))
+        }
+        val target=fixture()
+        roundTrip(target,true)
+        val restored=target.store.friends().mapNotNull { fr ->
+            val raw=target.store.preference(RoleCardStore.key(fr.id),"")
+            if(raw.isNotEmpty()) RoleCardStore.decode(raw) else null
+        }.single()
+        assertEquals(card,restored)
+        assertEquals(0,target.repo.read{db->db.rawQuery("SELECT count(*) FROM preferences WHERE key LIKE 'research-progress:%' OR key LIKE 'research-layout:%'",null).use{it.moveToFirst();it.getInt(0)}})
     }
 }

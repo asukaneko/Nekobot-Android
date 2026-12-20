@@ -6,6 +6,7 @@ internal data class LearningRecord(
     val evidence:List<LearningEvidence>,
     val changes:List<LearningChange>,
     val origin:String=state.origin,
+    val factCount:Int=evidence.filter{it.mine && it.kind=="fact"}.distinctBy{it.messageId}.size,
 )
 
 internal data class LearningEvidence(
@@ -27,7 +28,7 @@ internal data class LearningChange(
 
 /** A read-only presentation of the same valid projection used by conversations. */
 internal suspend fun CompanionRepository.learningRecords(role:String):List<LearningRecord> = ProcessingRepository(store).read { db ->
-    val context=roleContext(db,role)
+    val context=roleContext(db,role,innerReview=true)
     if(context.learning.isEmpty())return@read emptyList()
     val current=context.learning.associateBy{it.id}
     val entries=context.entries.associateBy{it.source.turnId}
@@ -58,6 +59,8 @@ internal suspend fun CompanionRepository.learningRecords(role:String):List<Learn
         }
     }
     fun evidence(refs:List<RoleEvidence>)=refs.mapNotNull(::readEvidence).distinctBy{it.messageId to it.kind}
+    val facts=mutableMapOf<String,MutableSet<Long>>()
+    val scopes=mutableMapOf<String,String>()
     val contents=mutableMapOf<String,String>()
     val changes=mutableMapOf<String,MutableList<LearningChange>>()
     for(entry in context.entries.sortedBy{it.source.turnId}){
@@ -72,6 +75,11 @@ internal suspend fun CompanionRepository.learningRecords(role:String):List<Learn
             if(accepted){
                 val content=if(change.phase=="pause")requireNotNull(previous)else change.content
                 contents[change.id]=content
+                val proofs=facts.getOrPut(change.id){mutableSetOf()}
+                if(change.basis!="confirm" || scopes[change.id]!=change.scope)proofs.clear()
+                scopes[change.id]=change.scope
+                if(entry.zone!=null && entry.zone!="UTC" && change.evidence.any{it.layer=="fact" && it.source==entry.source})
+                    proofs.add(entry.source.turnId)
                 val reason=when(change.phase){
                     "propose" -> "根据这次交流提出，尚待后续经历验证。"
                     "revise" -> "根据新的交流依据修订内容。"
@@ -96,6 +104,6 @@ internal suspend fun CompanionRepository.learningRecords(role:String):List<Learn
     context.learning.map { state ->
         val history=changes[state.id].orEmpty().toList()
         LearningRecord(state,history.lastOrNull()?.created ?: message(state.source.turnId)?.created,
-            history.flatMap{it.evidence}.distinctBy{it.messageId to it.kind},history)
+            history.flatMap{it.evidence}.distinctBy{it.messageId to it.kind},history,factCount=facts[state.id].orEmpty().size)
     }.sortedWith(compareByDescending<LearningRecord>{it.updatedAt?:Long.MIN_VALUE}.thenBy{it.state.id})
 }

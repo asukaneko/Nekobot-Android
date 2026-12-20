@@ -41,6 +41,7 @@ internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFac
         Diagnostics.registerSecret(credential.key);val start=System.nanoTime()
         Diagnostics.event("embedding.http.request",mapOf("endpoint" to credential.config.baseUrl,"provider" to credential.config.providerId,"model" to credential.config.modelId,"input_count" to texts.size,"input_chars" to texts.map{it.length},"timeout_ms" to timeout),secrets=listOf(credential.key))
         require(ProviderCatalog.modelKind(credential.config)!=ProviderModelKind.OTHER_PROTOCOL){"embedding_protocol_not_adapted"}
+        require(!ProviderRequestMetadata.blockedGoPreset(credential.config)){"go_endpoint_unverified"}
         require(ConfigRules.validate(credential.config,credential.key)==null&&texts.size in 1..2048)
         diagnosticRequest?.phase("open_connection_object")
         val c=try{factory.open(URL(credential.config.baseUrl.trimEnd('/')+"/embeddings"))}catch(e:Exception){diagnosticRequest?.failure("embedding.http.open_failed",e);throw e}
@@ -50,6 +51,7 @@ internal class HttpsMemoryEmbeddingClient(private val factory:HttpsConnectionFac
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             c.instanceFollowRedirects=false;c.connectTimeout=timeout;c.readTimeout=timeout;c.requestMethod="POST";c.doOutput=true
             val p=ProviderPresets.get(credential.config.providerId);c.setRequestProperty(p.authHeader,if(p.authHeader=="Authorization")"Bearer ${credential.key}" else credential.key)
+            if(ProviderRequestMetadata.verifiedGoBase(credential.config.baseUrl)){c.setRequestProperty("User-Agent",ProviderRequestMetadata.USER_AGENT);c.setRequestProperty("x-opencode-session","lianxu-embedding")}
             c.setRequestProperty("Content-Type","application/json; charset=utf-8")
             val bytes=JSONObject().put("model",credential.config.modelId).put("input",JSONArray(texts)).toString().toByteArray(Charsets.UTF_8)
             failureStage="request_size"

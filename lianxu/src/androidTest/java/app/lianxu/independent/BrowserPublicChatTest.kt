@@ -112,7 +112,8 @@ class BrowserPublicChatTest {
         val originalRenderer=OnDemandBrowser.rendererFactory
         val rendererCount=AtomicInteger()
         try {
-            LocalServerSocket(args.getString("keySocket")).use { server ->
+            val server = LocalServerSocket(args.getString("keySocket"))
+            try {
                 File(pages.folder,"socket-ready").writeText(args.getString("keySocket")!!)
                 server.accept().use { peer ->
                     check(peer.peerCredentials.uid in setOf(0,2000))
@@ -120,6 +121,8 @@ class BrowserPublicChatTest {
                     peer.outputStream.flush()
                     token=peer.inputStream.bufferedReader().readLine()
                 }
+            } finally {
+                server.close()
             }
             val transport=ToolboxNetwork(pages.wire)
             ToolRegistry.network=object : ToolboxApi by transport {

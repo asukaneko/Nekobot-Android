@@ -12,7 +12,7 @@ internal data class RoleGoal(val description:String,val origin:String,val state:
 internal data class RoleChoice(val id:String,val action:String,val reason:String,val evidence:List<RoleEvidence>)
 internal data class RoleJudgment(val position:String,val kind:String,val evidence:List<RoleEvidence>)
 internal data class RoleFeedback(val actionMessage:Long,val verdict:String,val quote:String)
-internal data class RoleLearning(val id:String,val kind:String,val scope:String,val content:String,val phase:String,val evidence:List<RoleEvidence>,val resultQuote:String?=null,val origin:String="chat",val lightRevision:Boolean=false) {
+internal data class RoleLearning(val id:String,val kind:String,val scope:String,val content:String,val phase:String,val evidence:List<RoleEvidence>,val resultQuote:String?=null,val origin:String="chat",val lightRevision:Boolean=false,val basis:String?=null,val factQuote:String?=null) {
     // Gson uses this constructor for older proposals which omit origin.
     private constructor():this("","","","","",emptyList())
 }
@@ -22,8 +22,10 @@ internal data class RoleUnderstanding(val schemaVersion:Int=1,val appraisal:Role
     fun selectedChoice()=choices.singleOrNull{it.id==selected}
 }
 internal data class RoleActualAction(val source:SourceRef,val action:String,val situation:String,val replyId:Long,val reply:String,val usedLearningIds:List<String>,val consideredLearningIds:List<String>,val goalOrigin:String,val readAt:Long?,val requestedAt:Long?)
-internal data class RoleEntry(val source:SourceRef,val flow:RoleUnderstanding,val action:RoleActualAction?,val claimKind:String="reported_event",val at:Long=0)
-internal data class RoleLearningState(val id:String,val kind:String,val scope:String,val content:String,val state:String,val source:SourceRef,val version:Int=1,val supportingResults:Set<Long> = emptySet(),val reason:String="",val origin:String="chat",@Transient val temperature:LearningHeat=LearningHeat(),@Transient val pinned:Boolean=false,@Transient val heat:Double=35.0,@Transient val pausedAt:Long=0){
+internal data class RoleEntry(val source:SourceRef,val flow:RoleUnderstanding,val action:RoleActualAction?,val claimKind:String="reported_event",val at:Long=0,val zone:String?=null)
+internal data class RoleLearningState(val id:String,val kind:String,val scope:String,val content:String,val state:String,val source:SourceRef,val version:Int=1,val supportingResults:Set<Long> = emptySet(),val reason:String="",val origin:String="chat",@Transient val temperature:LearningHeat=LearningHeat(),@Transient val pinned:Boolean=false,@Transient val heat:Double=35.0,@Transient val pausedAt:Long=0,val evidenceDays:Set<String>?=null,val explicit:Boolean=false,val legacyZone:Boolean=false){
+    val eligible get()=state!="paused" && state!="faded" && (evidenceDays==null || pinned || explicit || evidenceDays.size>=2)
+    val evidenceLabel get()=when { evidenceDays==null || legacyZone->"旧记录"; explicit->"你明确说过"; evidenceDays.size>=2->"已成默契";else->"观察中" }
     val dots get()=if(pinned || heat>=70)3 else if(heat>=40)2 else 1
     val familiarity get()=when(state){"paused"->"已暂停";"faded"->"已淡出";else->listOf("刚了解","挺上心","已记牢")[dots-1]}
 }
@@ -60,8 +62,16 @@ internal object RoleLearningProjector {
             val flow=entry.flow
             flow.learning?.let{change->
                 val previous=states[change.id]
+                val zone=entry.zone?.takeUnless{it=="UTC"}?.let{runCatching{java.time.ZoneId.of(it)}.getOrNull()}
+                val date=java.time.Instant.ofEpochMilli(entry.at).atZone(zone?:java.time.ZoneOffset.UTC).toLocalDate().toString()
+                val keepsLegacy=previous!=null && previous.evidenceDays==null && change.basis=="confirm" && previous.scope==change.scope
+                val days=if(change.basis==null || keepsLegacy)null else buildSet<String> {
+                    if(change.phase=="revise" && change.basis=="confirm" && change.scope==previous?.scope)addAll(previous.evidenceDays.orEmpty())
+                    // Missing source zones cannot establish a second local calendar day.
+                    if(zone!=null)add(date)
+                }
                 when(change.phase){
-                    "propose"->if(previous==null)states[change.id]=RoleLearningState(change.id,change.kind,change.scope,change.content,"candidate",entry.source,reason="候选尚无独立结果",origin=change.origin.orEmpty().ifBlank{"chat"},temperature=LearningHeat(at=entry.at))
+                    "propose"->if(previous==null)states[change.id]=RoleLearningState(change.id,change.kind,change.scope,change.content,if(change.basis=="direct")"active" else "candidate",entry.source,reason=if(change.basis=="direct")"有明确叮嘱" else "候选尚无独立结果",origin=change.origin.orEmpty().ifBlank{"chat"},temperature=LearningHeat(at=entry.at),evidenceDays=days,explicit=change.basis=="direct",legacyZone=days!=null && zone==null)
                     "revise"->if(previous!=null){
                         val priorResults=change.evidence.filter{it.layer=="action"&&it.source.turnId!=entry.source.turnId&&actionFor(it.messageId)!=null}.mapNotNull{it.messageId}.toSet()
                         val freshEvidence=change.evidence.any{it.layer=="fact"&&it.source==entry.source}
@@ -69,8 +79,8 @@ internal object RoleLearningProjector {
                             // Rebuild in user-message order. A retry of the same message is not another confirmation.
                             if(!freshEvidence || entry.source.turnId<=previous.source.turnId)return@let
                             val anchor=controls[change.id]?.anchor(previous.temperature,entry.at) ?: previous.temperature
-                            states[change.id]=previous.copy(temperature=anchor.reinforced(entry.at),content=change.content,
-                                state="active",source=entry.source,version=previous.version+1,supportingResults=include(change.id,priorResults),
+                            states[change.id]=previous.copy(temperature=anchor.reinforced(entry.at),content=if(change.basis=="confirm")previous.content else change.content,
+                                scope=change.scope,evidenceDays=days,legacyZone=days!=null && zone==null,explicit=change.basis=="direct" || (change.basis=="confirm" && previous.explicit && change.scope==previous.scope),state=if(days!=null && days.size<2 && change.basis!="direct" && !(previous.explicit && change.basis=="confirm" && change.scope==previous.scope))"developing" else "active",source=entry.source,version=previous.version+1,supportingResults=include(change.id,priorResults),
                                 reason="这次交流中的原话印证或修订了先前的学习")
                             return@let
                         }
@@ -199,14 +209,16 @@ internal object RoleUnderstandingContract {
             val scope=l.text("scope");val content=l.text("content");val requestedId=l.text("id",empty=true,limit=160)
             val id=if(phase=="propose")"learning-"+stableDigest("${context.role}:${context.current.turnId}:${context.current.version}:$kind:$scope").take(32)else requestedId
             val previous=if(phase=="propose")null else (context.learning.singleOrNull{it.id==id}?:fail("LEARNING_TARGET"))
-            if(previous!=null){if(kind!=previous.kind||scope!=previous.scope)fail("LEARNING_SCOPE_CHANGED");dependencies+=RoleEvidence(previous.source,"interpretation",interpretationRevision=context.entries.single{it.source==previous.source}.flow.revision)}
+            if(previous!=null){if(kind!=previous.kind||scope!=previous.scope && !(learningOnly && l["basis"]?.asString in setOf("change","direct")))fail("LEARNING_SCOPE_CHANGED");dependencies+=RoleEvidence(previous.source,"interpretation",interpretationRevision=context.entries.single{it.source==previous.source}.flow.revision)}
             val result=if(learningOnly && phase=="revise" && l.get("resultQuote")?.isJsonNull==false) l.text("resultQuote").also{
                 if(it !in input)fail("LEARNING_RESULT_QUOTE")
             } else null
             val refs=evidence(l)
             val lightRevision=learningOnly && phase=="revise"
             if(lightRevision && refs.none{it.source==context.current && it.layer=="fact"})fail("LEARNING_CURRENT_FACT")
-            RoleLearning(id,kind,scope,content,phase,refs,result,lightRevision=lightRevision)
+            val basis=if(learningOnly)l.get("basis")?.asString else null
+            val quote=if(basis!=null)l.text("quote").also{if(it !in input)fail("LEARNING_FACT_QUOTE")}else null
+            RoleLearning(id,kind,scope,content,phase,refs,result,lightRevision=lightRevision,basis=basis,factQuote=quote)
         }}
         val use=part("learningUse"){
         val used=root.strings("usedLearningIds");val considered=root.strings("consideredLearningIds")
@@ -235,10 +247,11 @@ internal object RoleUnderstandingContract {
         required+=flow.appraisal?.evidence.orEmpty();required+=flow.goal?.evidence.orEmpty();required+=flow.judgment?.evidence.orEmpty()
         flow.feelings.forEach{required+=it.evidence};flow.choices.forEach{required+=it.evidence}
         flow.learning?.let{l->required+=l.evidence
+            if(l.basis!=null && (l.basis !in setOf("direct","observe","confirm","change") || l.factQuote.isNullOrBlank() || l.factQuote !in input || l.evidence.none{it.source==context.current && it.layer=="fact"}))fail("LEARNING_FACT_QUOTE")
             if(l.lightRevision && (l.phase!="revise" || l.evidence.none{it.source==context.current && it.layer=="fact"}))fail("LEARNING_CURRENT_FACT")
             if(l.resultQuote!=null && (l.phase!="revise" || l.resultQuote.isBlank() || l.resultQuote !in input))fail("LEARNING_RESULT_QUOTE")
             if(l.kind.isBlank() || (!stored && l.kind !in setOf("viewpoint","interest","habit")) || l.phase !in setOf("propose","revise","pause")||l.scope.isBlank()||l.content.isBlank())fail("INVALID_LEARNING")
-            if(l.phase!="propose"){val previous=context.learning.singleOrNull{it.id==l.id}?:fail("LEARNING_TARGET");if(l.kind!=previous.kind||l.scope!=previous.scope)fail("LEARNING_SCOPE_CHANGED");required+=RoleEvidence(previous.source,"interpretation",interpretationRevision=context.entries.single{it.source==previous.source}.flow.revision)}
+            if(l.phase!="propose"){val previous=context.learning.singleOrNull{it.id==l.id}?:fail("LEARNING_TARGET");if(l.kind!=previous.kind||l.scope!=previous.scope && l.basis !in setOf("change","direct"))fail("LEARNING_SCOPE_CHANGED");required+=RoleEvidence(previous.source,"interpretation",interpretationRevision=context.entries.single{it.source==previous.source}.flow.revision)}
         }
         flow.future?.let{required+=it.evidence}
         flow.feedback.forEach{f->val action=context.actions.singleOrNull{it.replyId==f.actionMessage}?:fail("FEEDBACK_REQUIRES_COMMITTED_ACTION");if(f.quote.isBlank()||f.quote !in input)fail("FEEDBACK_QUOTE");required+=RoleEvidence(action.source,"action",f.actionMessage);required+=RoleEvidence(context.current)}

@@ -34,15 +34,15 @@ internal fun CompanionRepository.relationshipInputs(db:SQLiteDatabase,role:Strin
         }
     }}
 
-internal fun CompanionRepository.relationship(db:SQLiteDatabase,role:String,at:Long=clock()):RelationshipView {
+internal fun CompanionRepository.relationship(db:SQLiteDatabase,role:String,at:Long=clock(),readOnly:Boolean=false):RelationshipView {
     // Also serialize first-read rebuilds. A query-time decay is never saved as an event snapshot.
     if(!db.inTransaction()){
-        return db.transaction { relationship(db,role,at) }
+        return db.transaction { relationship(db,role,at,readOnly) }
     }
     val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(role))).use{if(it.moveToFirst())RolePromptStore.decode(it.getString(0))else RolePrompts()}
     val template=RelationTemplate.named(prompts.relationTemplate)?:RelationTemplate.STEADY
     val start=runCatching{RelationStart.valueOf(prompts.relationStart)}.getOrDefault(RelationStart.NEW)
-    val rows=relationshipInputs(db,role)
+    val rows=relationshipInputs(db,role).let{records->if(readOnly)records.filter{it.at<=at} else records}
     val history=RelationStorage.read(db,role)
     val changes=history.changes.filter{it.at<=at}
     val initial=history.changes.firstOrNull()?.old?:template.parameters
@@ -52,7 +52,7 @@ internal fun CompanionRepository.relationship(db:SQLiteDatabase,role:String,at:L
     val time=clock()
     val inputs=rows+program;val contactTimes=contacts.ifEmpty{rows.map{it.at}};val reach=relationshipSent(db,role).map{it.at}
     val cache=RelationCaches.get(db,role)
-    val state=if(at<time-RelationFeeling.HISTORY_SLACK){
+    val state=if(readOnly||at<time-RelationFeeling.HISTORY_SLACK){
         // 查过去某一刻：临时按各笔算一遍，不动存下的当前感觉。
         RelationProjectionCache().project(initial,inputs,at,start,contactTimes,history.changes,reach,history.corrections,template.name,at,readOnly=true)
     } else {

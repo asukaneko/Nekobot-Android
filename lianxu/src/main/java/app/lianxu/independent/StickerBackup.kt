@@ -45,6 +45,7 @@ internal object StickerBackup {
             val seen=hashSetOf<Long>()
             val assistantTurns=tables["chat_turns"].asJsonArray.map { it.asJsonObject }
                 .filter { !it["assistant_message_id"].isJsonNull }.associate { it["assistant_message_id"].asLong to it["id"].asString }
+            val research by lazy { ResearchBackup.attachmentLayouts(tables, r["assets"].asJsonArray, files) }
             val bodies=tables["messages"].asJsonArray.associate { it.asJsonObject.let { m -> m["id"].asLong to m["body"].asString } }
             for(value in rows){
                 val v=value.asJsonObject
@@ -53,8 +54,9 @@ internal object StickerBackup {
                 val mine=v["mine"].asInt
                 require(seen.add(message) && messages[message]==mine && mine in 0..1)
                 if(mine==1) require(position==0) else {
-                    val turn=assistantTurns.getValue(message)
-                    val layout=r["preferences"].asJsonObject[OrderedChatReply.PREFIX+turn]?.asString
+                    val turn=assistantTurns[message]
+                    val layout=if (turn != null) r["preferences"].asJsonObject[OrderedChatReply.PREFIX+turn]?.asString
+                        else research.getValue(message)
                     val parts=OrderedChatReply.decode(bodies.getValue(message),layout)
                     require(position in 0..32000 && v["label"].asString.isNotBlank())
                     if(parts!=null) require(parts.getOrNull(position)?.sticker==true)

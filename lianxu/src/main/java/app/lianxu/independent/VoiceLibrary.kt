@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
     var editLine by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(Chrome).testTag("voice-studio-page")) {
         AppTopBar("音色库", back) {
-            if (connected) TextButton(onRefresh, enabled = !busy && !refreshing, modifier = Modifier.testTag("voice-library-refresh")) {
+            if (connected) SoftTextButton(onRefresh, enabled = !busy && !refreshing, modifier = Modifier.testTag("voice-library-refresh")) {
                 Text("刷新", color = GreenText)
             } else Spacer(Modifier.width(48.dp))
         }
@@ -51,7 +51,7 @@ import androidx.compose.ui.unit.dp
                         }
                         Spacer(Modifier.weight(1f))
                         if (connected) Text("下拉可同步云端音色", style = MaterialTheme.typography.bodySmall, color = Muted)
-                        else TextButton(back) { Text("返回去连接 ›", color = GreenText) }
+                        else SoftTextButton(back) { Text("返回去连接 ›", color = GreenText) }
                     }
                 }
                 item { SectionLabel(if (connected && voices.isNotEmpty()) "我的音色 · ${voices.size}" else "我的音色") }
@@ -128,7 +128,7 @@ import androidx.compose.ui.unit.dp
             Column(Modifier.fillMaxWidth().padding(horizontal = UiSpace.page).padding(bottom = 16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("试听台词", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton({ saveLine(draft); currentLine = readLine(); editLine = false }) { Text("完成") }
+                    SoftTextButton({ saveLine(draft); currentLine = readLine(); editLine = false }) { Text("完成") }
                 }
                 OutlinedTextField(draft, { value ->
                     val count = value.codePointCount(0, value.length)
@@ -136,7 +136,7 @@ import androidx.compose.ui.unit.dp
                         else value.substring(0, value.offsetByCodePoints(0, BreezeBlueSpeechProvider.MAX_TEXT))
                 }, Modifier.fillMaxWidth().testTag("voice-audition-line").semantics { contentDescription = "试听台词输入框" },
                     minLines = 2, maxLines = 4)
-                TextButton({ draft = BreezeVoiceStudio.DEFAULT_LINE }) { Text("恢复默认") }
+                SoftTextButton({ draft = BreezeVoiceStudio.DEFAULT_LINE }) { Text("恢复默认") }
             }
         }
     }

@@ -95,10 +95,10 @@ private class PendingBackup(val archive:BackupRepository.Export?=null,val bytes:
         incoming?.close();incoming=null;clearPreview();mode="";status=listOfNotNull(if(confirmed)"已按预览范围恢复，未自动请求模型。"else"已新增包内角色，当前角色和模型设置保留。",p?.relationReport?.message).joinToString("\n")
     }}
     Column(Modifier.fillMaxSize()){
-        AppTopBar("备份与诊断",{if(!busy)vm.back()},enabled=!busy,extra={IconButton({help=true},enabled=!busy,modifier=Modifier.size(UiSpace.action).testTag("backup-page-help").semantics{contentDescription=if(section==0)"备份与恢复说明"else"诊断日志说明"}){ControlIcon("info")}})
+        AppTopBar("备份与诊断",{if(!busy)vm.back()},enabled=!busy,extra={SoftIconButton({help=true},enabled=!busy,modifier=Modifier.size(UiSpace.action).testTag("backup-page-help").semantics{contentDescription=if(section==0)"备份与恢复说明"else"诊断日志说明"}){ControlIcon("info")}})
         BackupTabs(tabs, !busy)
         if(busy||error.isNotBlank()||status.isNotBlank())Column(Modifier.fillMaxWidth().padding(horizontal=UiSpace.page),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            if(busy){LinearProgressIndicator(Modifier.fillMaxWidth().testTag("backup-progress"));TextButton({lease?.cancel();job?.cancel()},modifier=Modifier.heightIn(min=UiSpace.action).testTag("backup-cancel")){Text("取消本次处理")}}
+            if(busy){LinearProgressIndicator(Modifier.fillMaxWidth().testTag("backup-progress"));SoftTextButton({lease?.cancel();job?.cancel()},modifier=Modifier.heightIn(min=UiSpace.action).testTag("backup-cancel")){Text("取消本次处理")}}
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error,modifier=Modifier.testTag("archive-error"))
             if(status.isNotBlank())Text(status,modifier=Modifier.testTag("archive-status"))
         }

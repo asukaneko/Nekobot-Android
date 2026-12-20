@@ -35,9 +35,19 @@ internal data class ExternalTool(val id:String, val name:String, val endpoint:St
 internal data class ToolSettings(val search:Boolean, val read:Boolean, val browser:Boolean, val provider:String,
     val keyed:Set<String>, val plugins:List<ExternalTool>, val browserMaxPages:Int=1, val browserAutoRepair:Boolean=true)
 internal data class ResearchTarget(val id:String,val label:String,val revision:String,val acceptsQuery:Boolean=true) {
-    fun followUpQuestion(review: String): String? {
-        if (!acceptsQuery || !review.startsWith("追查：")) return null
-        return review.removePrefix("追查：").trim().takeIf { it.length in 1..480 }
+    fun followUpQuestion(review: String): String? = followUpQuestions(review).firstOrNull()
+
+    fun followUpQuestions(review: String): Sequence<String> {
+        if (!acceptsQuery) return emptySequence()
+        return review.lineSequence().mapNotNull { line ->
+            val trimmed = line.trim()
+            val candidate = when {
+                trimmed.startsWith("追查：") -> trimmed.removePrefix("追查：").trim()
+                trimmed.startsWith("追查:") -> trimmed.removePrefix("追查:").trim()
+                else -> null
+            }
+            candidate?.takeIf { it.length in 1..480 }
+        }
     }
 }
 
@@ -286,7 +296,9 @@ internal class ToolRegistry(private val store:Store) {
                 val id = target.id.substringBefore('.')
                 val tool = target.id.substringAfter('.')
                 if (id == BILIBILI) bilibili.query(tool,question)
-                else network.queryMcp(row(doc,id).getString("endpoint"),tool,question)
+                else {
+                    network.queryMcp(row(doc,id).getString("endpoint"),tool,question)
+                }
             }
         }
         check(repo.read { target in targets(document(it)) }){"工具配置已变化"}

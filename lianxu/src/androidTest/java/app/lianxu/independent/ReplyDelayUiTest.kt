@@ -50,7 +50,11 @@ class ReplyDelayUiTest {
         try {
             last.performClick()
             ui.mainClock.advanceTimeBy(80)
-            assertTrue("选中胶囊应经过两档之间",center() in (start+1f)..(end-1f))
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                assertTrue("选中胶囊应经过两档之间",center() in (start+1f)..(end-1f))
+            } else {
+                assertEquals("系统关闭动画时直接到达选中的档位",end,center(),2f)
+            }
             ui.mainClock.advanceTimeBy(1000)
             assertEquals(end,center(),2f)
         } finally { ui.mainClock.autoAdvance=true }
@@ -88,7 +92,7 @@ class ReplyDelayUiTest {
         ui.onNodeWithTag("delay-preset-0").performClick().assertIsSelected()
         ui.onNodeWithText("保存").performClick()
         ui.waitUntil(5000){runBlocking { ReplyDelay.seconds(vm.processing.store)==0 }}
-        row.assertTextContains("发送后立刻开始回复")
+        row.assertTextContains("立刻回复")
     }
 
     @Test fun typingAndTrayPauseThenBlankRestartsFullCountdown() {

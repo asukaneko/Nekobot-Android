@@ -199,13 +199,13 @@ internal class AgentRecallToolHandler(
         val terms = recallSearchTerms(query)
         val limit = args.int("limit", DEFAULT_RESULTS).coerceIn(1, MAX_RESULTS)
         val offset=args.int("offset",0).coerceAtLeast(0)
-        val found = historyPages[query] ?: reader.searchHistory(sessionId, terms, Int.MAX_VALUE)
-            .asSequence()
-            .filter { it.id.isNotBlank() && it.role in VISIBLE_ROLES && it.content.isNotBlank() }
-            .distinctBy { it.id }
-            .sortedWith(compareByDescending<AgentHistoryMessage> { textScore(it.content, terms) }
-                .thenByDescending { it.timestamp })
-            .toList().also{historyPages[query]=it}
+        val found=historyPages.getOrPut(query){
+            reader.searchHistory(sessionId,terms,Int.MAX_VALUE)
+                .asSequence().filter { it.id.isNotBlank() && it.role in VISIBLE_ROLES && it.content.isNotBlank() }
+                .distinctBy { it.id }
+                .sortedWith(compareByDescending<AgentHistoryMessage> { textScore(it.content, terms) }.thenByDescending { it.timestamp })
+                .toList()
+        }
         val matches = mutableListOf<Map<String, Any>>()
         val budget = outputBudget()
         var used = 80
@@ -236,7 +236,9 @@ internal class AgentRecallToolHandler(
             "next_offset" to (offset+matches.size),
             "more_candidates" to (found.size > offset+matches.size),
             "page_blocked_by_capacity" to (matches.isEmpty()&&offset<found.size)
-        )
+        ) + if(found.isEmpty() && offset==0)
+            mapOf("note" to "当前会话按该关键词未搜到匹配原话，可换用更短的单个核心词再查，不要据此断定没说过。")
+        else emptyMap()
     }
 
     private suspend fun readHistory(args: Map<String, Any>): Map<String, Any> {
@@ -305,19 +307,17 @@ internal class AgentRecallToolHandler(
 }
 
 /** Limited lexical terms permit local matching even when the question is a sentence. */
+private val searchRuns=Regex("[\\p{L}\\p{N}]+")
 internal fun recallSearchTerms(query: String): List<String> {
-    val text = query.lowercase(Locale.ROOT).trim().take(120)
-    val runs = Regex("[\\p{L}\\p{N}]+")
-        .findAll(text)
-        .map { it.value }
-        .toList()
+    val text=query.lowercase(Locale.ROOT).trim().take(120)
+    val runs=searchRuns.findAll(text).map{it.value}.toList()
+    val useful=runs.filterNot{it in MemoryRecall.CHINESE_STOPWORDS}.sortedByDescending{it.length}
+    if(useful.isEmpty())return (listOf(text)+runs).filter{it.isNotBlank()}.distinct().take(16)
     return buildList {
-        if (text.isNotBlank()) add(text)
-        for (run in runs) {
-            add(run)
-            if (run.length in 3..24 && run.any { it.code in 0x3400..0x9FFF }) {
-                for (index in 0 until run.length - 1) add(run.substring(index, index + 2))
-            }
+        add(text)
+        addAll(useful)
+        for(run in useful)for(pair in run.take(24).windowed(2)){
+            if(pair.all{it.code in 0x3400..0x9FFF} && pair !in MemoryRecall.CHINESE_STOPWORDS)add(pair)
         }
     }.distinct().take(16)
 }

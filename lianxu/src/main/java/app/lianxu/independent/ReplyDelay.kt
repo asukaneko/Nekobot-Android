@@ -12,8 +12,9 @@ internal object ReplyDelay {
     const val WAIT_PREFIX = "local-reply-wait:"
     const val BATCH_PREFIX = "local-reply-batch:"
     const val DEFAULT = 2
+    const val MAX_SECONDS = 30
 
-    fun parse(value: String) = value.toIntOrNull()?.takeIf { it in 0..30 }
+    fun parse(value: String) = value.toIntOrNull()?.takeIf { it in 0..MAX_SECONDS }
     suspend fun seconds(store: Store) = parse(store.preference(KEY, "")) ?: DEFAULT
 }
 

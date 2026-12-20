@@ -25,12 +25,9 @@ class ReplyAccountingAndroidTest {
         val now=java.time.Instant.parse("2026-11-13T10:00:00Z").toEpochMilli()
         val zone=java.time.ZoneId.of("Asia/Shanghai")
         val turn=ChatLedger(store).begin("a","明天 18:00 再聊","fake")
-        val source=core.sourceFor(turn)
-        assertTrue(ImmediateContact.definition(source.turnId,now,zone).toString().contains(ContactTime.GUIDE))
-        val wire="""{"future":{"kind":"follow_up","reason":"回头聊","when":"明天 18:00","evidence":[{"source":${source.turnId},"layer":"fact"}]}}"""
-        val action=ImmediateContact.parse(wire,"明天 18:00 再聊",core.roleContext("a",source),now,zone)
-        assertEquals(true,core.contact(turn,action,core.snapshot("a"),now){true}["success"])
-        assertEquals(now+86_400_000,core.queued().single().notBefore)
+        val args=org.json.JSONObject("""{"action":"set","when":"1天后","content":"见面"}""")
+        assertEquals("R1",AppointmentTool.run(repo,turn,args,now,{null}){true}["id"])
+        assertEquals(now+86400000,core.queued().single().notBefore)
     }
     private suspend fun closed(role:String="a",text:String="合成用户原话",spoken:String="确实显示的正文"):ChatTurn {
         val ledger=ChatLedger(store);val t=ledger.begin(role,text,"fake")
@@ -55,9 +52,10 @@ class ReplyAccountingAndroidTest {
     @Test fun factOnlyReviewHeatFollowsTheValidMessageAcrossEditsWithdrawalAndForgetting()=runBlocking {
         repo.saveMemoryRules(MemoryRules(reviewRounds=1))
         suspend fun review(turn:ChatTurn,phase:String,id:String,content:String){
-            val source=turn.userMessageId
-            val response="""{"records":[{"source":$source,"record":{"备注":"附注","learning":{"phase":"$phase","id":"$id","kind":"interest","scope":"读书","content":"$content","evidence":[{"source":$source,"layer":"fact"}]}}}]}"""
-            assertTrue(processor{TextChatResult.Success(response)}.drain("a"))
+            val source=1
+            val quote=store.message(turn.userMessageId)!!.text
+            val response="""{"records":[{"source":$source,"record":{"备注":"附注","learning":{"phase":"$phase","id":"$id","kind":"interest","scope":"读书","content":"$content","basis":"confirm","quote":"$quote","evidence":[{"source":$source,"layer":"fact"}]}}}]}"""
+            assertTrue(processor{TextChatResult.Success(response)}.reviewNow("a"))
         }
         review(closed(text="想看这本书"),"propose","","偶尔一起读")
         val original=core.learningRecords("a").single().state
@@ -75,6 +73,29 @@ class ReplyAccountingAndroidTest {
         }
     }
 
+    @Test fun wakeIncludesConfirmedLearningAndRejectsRevokedEvidence():Unit=runBlocking {
+        suspend fun learn(input:String,instant:String,phase:String,id:String,basis:String) {
+            val turn=closed(text=input)
+            repo.tx{db->
+                db.execSQL("UPDATE messages SET created=? WHERE id=?",arrayOf<Any>(java.time.Instant.parse(instant).toEpochMilli(),turn.userMessageId))
+                db.execSQL("UPDATE chat_turns SET source_zone='Asia/Shanghai' WHERE id=?",arrayOf(turn.id))
+            }
+            val json="""{"records":[{"source":1,"record":{"learning":{"phase":"$phase","id":"$id","kind":"interest","scope":"读书","content":"喜欢科幻小说","basis":"$basis","quote":"科幻"}}}],"events":[]}"""
+            assertTrue(processor{TextChatResult.Success(json)}.reviewNow("a"))
+        }
+        val o=CompanionOpportunity("wake","a",0,1,0,0,0,Long.MAX_VALUE,"","queued",0,"wake")
+        val zone=java.time.ZoneId.of("Asia/Shanghai")
+        val midnight=java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant()
+        learn("喜欢科幻",midnight.minusSeconds(300).toString(),"propose","","observe")
+        val first=core.learningRecords("a").single().state
+        assertEquals("观察中",first.evidenceLabel);assertTrue(core.contactSnapshot(o,"读书",4000).learning.isEmpty())
+        learn("还是喜欢科幻",midnight.plusSeconds(300).toString(),"revise",first.id,"confirm")
+        val ready=core.contactSnapshot(o,"读书",4000)
+        assertEquals(first.id,ready.learning.single().id);assertTrue(first.id in ready.proactivePrompt)
+        assertTrue(core.current(ready));assertTrue(core.contactSnapshot(o.copy(kind="remind"),"读书",4000).learning.isEmpty())
+        core.forget("a",ready.learning.single().source.turnId)
+        assertFalse(core.current(ready));assertTrue(core.contactSnapshot(o,"读书",4000).learning.isEmpty())
+    }
     @Test fun noteOnlyReviewKeepsTheRelationshipEventAcceptedDuringChat()=runBlocking {
         repo.saveMemoryRules(MemoryRules(reviewRounds=1))
         val ledger=ChatLedger(store)
@@ -84,39 +105,25 @@ class ReplyAccountingAndroidTest {
         val accepted=requireNotNull(RelationInputContract.parse(event,source,System.currentTimeMillis(),0,emptyList()))
         assertTrue(core.accept(turn,ExperienceProposal(relationInput=accepted),core.snapshot("a")){true})
         assertTrue(ledger.finish(turn.id,turn.attempt,"我也很开心"))
-        val response="""{"records":[{"source":${source.turnId},"record":{"关系输入":null,"innerNote":"下次也想一起看"}}]}"""
-        assertTrue(processor{TextChatResult.Success(response)}.drain("a"))
-        val view=core.relationship("a")
-        assertEquals(.3,view.inputs.single{it.source==source}.p!!,0.0)
-        assertTrue(view.modelMaterial.contains("下次也想一起看"))
+        val response=atmosphere("谢谢你陪我看电影","下次也想一起看")
+        assertTrue(processor{TextChatResult.Success(response)}.reviewNow("a"))
+        assertEquals(.3,core.relationship("a").inputs.single{it.source==source}.p!!,0.0)
+        assertEquals("下次也想一起看",core.innerWorld("a").atmosphere!!.line)
     }
-    @Test fun damagedNewerProposalDoesNotHideTheValidNote()=runBlocking {
-        repo.saveMemoryRules(MemoryRules(reviewRounds=1))
-        val turn=closed()
-        val response="""{"records":[{"source":${turn.userMessageId},"record":{"关系输入":null,"innerNote":"想他了"}}]}"""
-        assertTrue(processor{TextChatResult.Success(response)}.drain("a"))
-        repo.tx{db->db.execSQL("""INSERT INTO companion_sources(role,source_id,revision,created,proposal,committed)
-            SELECT role,source_id,revision+1,created,?,1 FROM companion_sources WHERE role=? AND source_id=?""",
-            arrayOf<Any>("""{"innerNote":""","a",turn.userMessageId))}
-        assertTrue(core.relationship("a").modelMaterial.contains("想他了"))
-    }
-
-    @Test fun committedNoteFollowsSourceEditsWithdrawalAndPermission()=runBlocking {
-        repo.saveMemoryRules(MemoryRules(reviewRounds=1))
+    private fun atmosphere(quote:String,line:String)="""{"records":[{"source":1,"record":null}],"events":[{"kind":"atmosphere","op":"set","tone":"CALM","line":"$line","evidence":[{"source":1,"quote":"$quote"}]}]}"""
+    @Test fun committedAtmosphereFollowsSourceEditsWithdrawalAndPermission()=runBlocking {
         for(mode in listOf("edit","retract","forget","dispute")){
             val turn=closed(text="我们明天去看电影")
             val note="我还期待这场电影$mode"
-            val response="""{"records":[{"source":${turn.userMessageId},"record":{"关系输入":{"P":"轻"},"innerNote":"$note"}}]}"""
-            assertTrue(processor{TextChatResult.Success(response)}.drain("a"))
-            assertTrue(core.relationship("a").modelMaterial.contains(note))
-            assertFalse(core.relationship("b").modelMaterial.contains(note))
-            val source=core.relationship("a").inputs.single{it.source.turnId==turn.userMessageId}.source
+            assertTrue(processor{TextChatResult.Success(atmosphere("去看电影",note))}.reviewNow("a"))
+            val event=requireNotNull(core.innerWorld("a").atmosphere)
+            assertEquals(note,event.line);assertNull(core.innerWorld("b").atmosphere)
             when(mode){
-                "forget"->core.forget("a",source.turnId)
-                "dispute"->assertTrue(core.correctRelationshipRecord(source))
-                else->SourceChanges(repo).run{confirm(preview("a",source.turnId,"user","计划变了",mode=="retract"))}
+                "forget"->core.forget("a",turn.userMessageId)
+                "dispute"->assertTrue(core.editInner("a",event.id,"correct"))
+                else->SourceChanges(repo).run{confirm(preview("a",turn.userMessageId,"user","计划变了",mode=="retract"))}
             }
-            assertFalse(core.relationship("a").modelMaterial.contains(note))
+            assertNull(core.innerWorld("a").atmosphere)
         }
     }
 }

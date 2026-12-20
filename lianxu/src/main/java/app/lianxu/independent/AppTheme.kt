@@ -1,6 +1,8 @@
 package app.lianxu.independent
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -55,7 +57,10 @@ private val DarkColors=darkColorScheme(
         labelLarge=TextStyle(fontFamily=FontFamily.SansSerif,fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium),
         labelMedium=TextStyle(fontFamily=FontFamily.SansSerif,fontSize=12.sp,lineHeight=18.sp),
         labelSmall=TextStyle(fontFamily=FontFamily.SansSerif,fontSize=11.sp,lineHeight=16.sp)
-    ),content=content)
+    )) {
+        val wash = if (dark) Color(0x1FFFFFFF) else Color(0x19785635)
+        CompositionLocalProvider(LocalIndication provides SoftIndication(wash), content = content)
+    }
 }
 internal val Paper:Color @Composable get()=MaterialTheme.colorScheme.surface
 internal val Ink:Color @Composable get()=MaterialTheme.colorScheme.onSurface

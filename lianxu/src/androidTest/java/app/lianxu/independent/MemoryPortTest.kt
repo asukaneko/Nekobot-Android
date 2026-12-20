@@ -35,13 +35,14 @@ class MemoryPortTest {
         val refs=repo.references("a","哎",turn.userMessageId)
         val ready=CompanionPrompt.build(Friend("a","A","Synthetic"),RolePrompts(),ctx.recent,"哎",
             listOf(PromptReference("参考","示例",mandatory=true)),currentMessageId=turn.userMessageId,now=java.time.Instant.ofEpochMilli(ctx.recent.last().created),zone=java.time.ZoneId.of("Asia/Shanghai")) as PromptBuild.Ready
-        val tools=MemoryTools(repo,turn,"哎",refs,relationEnabled=true,contactTool={emptyMap()},controlTool={emptyMap()}){true}
+        val tools=MemoryTools(repo,turn,"哎",refs,relationEnabled=true,contactChanged={}){true}
         val result=tools.run(config,"synthetic-only",ready.request,client{r->
             val user=r.messages.indexOfLast{it.role=="user"}
             val before=r.messages.take(user).takeLastWhile{it.role=="system"}
-            assertEquals(7,r.tools.size)
+            assertEquals(6,r.tools.size)
             assertFalse(r.tools.any{toolNameOf(it)=="agent_memory_read"})
-            assertEquals(1,before.size)
+            assertEquals(0,before.size)
+            assertTrue("示例" in r.messages[1].content)
             assertFalse(r.messages.any{"S1 ->" in it.content})
             android.util.Log.i("SlimMetrics","tools=${r.tools.size} json=${com.google.gson.Gson().toJson(r.tools).length} history=${ctx.recent.size} before=${before.size}/${before.sumOf{it.content.length}} tail=${r.messages.last().content.length}")
             TextChatResult.Success("好")

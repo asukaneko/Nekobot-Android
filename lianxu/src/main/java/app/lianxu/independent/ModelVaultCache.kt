@@ -10,7 +10,12 @@ internal object ModelVaultCache {
     private val snapshots=mutableMapOf<String,Snapshot>()
     private val loads=mutableMapOf<String,Int>()
     private val versions=mutableStateMapOf<String,Long>()
+    private val configVersions=mutableMapOf<String,Long>()
+    private val bulkVersions=mutableMapOf<String,Long>()
     fun version(namespace:String):Long=versions[namespace]?:0L
+    fun configVersion(namespace:String,id:String):Long=(configVersions["$namespace:$id"]?:0L)+(bulkVersions[namespace]?:0L)
+    fun configChanged(namespace:String,id:String){val key="$namespace:$id";configVersions[key]=(configVersions[key]?:0L)+1L}
+    fun allConfigsChanged(namespace:String){bulkVersions[namespace]=(bulkVersions[namespace]?:0L)+1L}
 
     fun peek(namespace:String,directoryPath:String):Snapshot?=snapshots[namespace]?.takeIf{it.directoryPath==directoryPath}
 
@@ -28,5 +33,5 @@ internal object ModelVaultCache {
     fun invalidate(namespace:String){snapshots.remove(namespace);selectionChanged(namespace)}
 
     internal fun loadCount(namespace:String):Int=loads[namespace]?:0
-    internal fun resetForTest(){snapshots.clear();loads.clear();versions.clear()}
+    internal fun resetForTest(){snapshots.clear();loads.clear();versions.clear();configVersions.clear();bulkVersions.clear()}
 }

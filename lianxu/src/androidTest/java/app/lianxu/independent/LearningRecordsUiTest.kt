@@ -135,7 +135,7 @@ class LearningRecordsUiTest {
         ui.runOnIdle{WindowInsetsControllerCompat(ui.activity.window,ui.activity.window.decorView).hide(WindowInsetsCompat.Type.ime())}
         ui.onNodeWithTag("learning-item-${record.state.id}").performScrollTo().performClick()
         ui.onNodeWithTag("learning-detail").assertExists()
-        ui.onNodeWithText("${record.state.familiarity} · 聊天时会参考").assertExists()
+        ui.onNodeWithText("旧记录 · 聊天时会参考").assertExists()
         ui.onNodeWithTag("learning-evidence").assertDoesNotExist()
         ui.onNodeWithTag("learning-history").assertDoesNotExist()
         shot("02-learning-detail")

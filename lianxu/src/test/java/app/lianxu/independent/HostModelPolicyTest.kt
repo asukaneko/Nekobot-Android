@@ -54,6 +54,32 @@ class HostModelPolicyTest {
         assertEquals("local",followedModel(ModelPurpose.EMBEDDING,rows,"local",true))
         assertEquals("",followedModel(ModelPurpose.MEMORY,rows,"",true))
     }
+    @Test fun hostMirrorsDeriveSafeProviderProtocolAndEmbeddingFlag() {
+        fun config(base: String, purpose: String = "chat", modelId: String = "sample") =
+            HostModelSnapshot("id", "name", base, modelId, "synthetic", purpose, true, 16000, 2048).config()
+        val openai = config("https://api.openai.com/v1")
+        assertEquals("openai", openai.providerId)
+        assertFalse(openai.embedding)
+        assertEquals(ChatWireProtocol.OPENAI_CHAT, ChatWireProtocol.of(openai))
+        val embedding = config("https://api.openai.com/v1", "embedding")
+        assertTrue(embedding.embedding)
+        assertTrue(ProviderCatalog.isEmbedding(embedding))
+        assertFalse(ProviderCatalog.isEmbedding(openai))
+        // Host mirrors never inherit a preset that would switch wire protocol, session auth or auth header.
+        for ((base, modelId) in listOf(
+            "https://opencode.ai/inference/go/openai/v1" to "qwen3.5-plus",
+            "https://api.anthropic.com/v1" to "claude-sonnet-4-5",
+            "https://api.xiaomimimo.com/v1" to "mimo-v2.6-pro",
+        )) {
+            val safe = config(base, modelId = modelId)
+            assertEquals("custom", safe.providerId)
+            assertEquals(ChatWireProtocol.OPENAI_CHAT, ChatWireProtocol.of(safe))
+            assertFalse(safe.embedding)
+        }
+        assertEquals("custom", config("https://relay.example.invalid/v1").providerId)
+        assertEquals("openai", config("https://api.openai.com/v1/").providerId)
+    }
+
     @Test fun reviewUsesChatMirrorsAndOmitsHostSelectionsFromBackup() {
         val chat = model("chat", true).config()
         val embedding = model("vector", false, "embedding").config()

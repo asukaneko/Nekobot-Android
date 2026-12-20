@@ -40,7 +40,7 @@ internal suspend fun fillStickerLabels(
                     listOf(WireMessage("user", prompt, images = listOf(image))),
                     outputLimit = minOf(config.outputTokens, 256)
                 )
-                if (!ImageWire.fits(request) || ImageWire.size(ImageWire.body(config, request, config.streamReplies), request) > ImagePolicy.REQUEST_LIMIT)
+                if (!ImageWire.fits(request) || ChatWire.requestSize(config, request, config.streamReplies) > ImagePolicy.REQUEST_LIMIT)
                     return@withContext false
                 require(2048L + request.outputLimit + ConservativeTokens.tokens(prompt + image.description) + 8 <= config.contextTokens) { "模型容量不足" }
                 val result = if (config.streamReplies) client.streamEvents(config, credential.key, request) {}

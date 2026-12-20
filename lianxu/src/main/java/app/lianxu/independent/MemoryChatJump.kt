@@ -1,7 +1,7 @@
 package app.lianxu.independent
 
 internal fun memoryChatIndex(messages: List<Message>, source: SourceRef): Int? =
-    messages.indexOfFirst { it.friendId == source.characterId && it.id == source.turnId }.takeIf { it >= 0 }
+    messages.indexOfFirst { it.friendId == source.characterId && it.id == source.turnId && !it.deleted }.takeIf { it >= 0 }
 
 internal class MemoryChatRequest {
     var pending: SourceRef? = null

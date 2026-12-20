@@ -11,6 +11,7 @@ enum class MemoryImportance(val halfLife:Double,val weight:Double){HIGH(3650.0,1
 internal enum class RecallSource { CUE_HIT, TOOL_HIT, HISTORY_HIT, PRIVATE_LIFE }
 internal interface MemoryRecallSink { fun recalled(db:SQLiteDatabase,friendId:String,memoryId:String,at:Long,source:RecallSource) }
 internal data class MemoryRecallState(val at:Long,val count:Int,val halfLife:Double,val anchor:Double,val day:String?=null){
+    val lastRecalledAt get()=at.takeIf{count>0}
     fun clarity(now:Long)=(anchor*0.5.pow((now.toDouble()-at).coerceAtLeast(0.0)/86400000/halfLife)).coerceIn(0.0,100.0)
     fun reinforce(now:Long):MemoryRecallState {
         val today=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toString()
@@ -45,22 +46,27 @@ internal object MemoryForgetting:MemoryRecallSink {
         return old?:MemoryRecallState(initial,0,importance(m).halfLife,100.0)
     }
     /** A matching persisted creation identity already satisfies ensure without four statements per memory. */
-    fun clarities(db:SQLiteDatabase,role:String,values:List<StoredMemory>,at:Long,ensure:Boolean=false):Map<String,Double>{
-        if(values.isEmpty())return emptyMap()
+    fun clarities(db:SQLiteDatabase,role:String,values:List<StoredMemory>,at:Long,ensure:Boolean=false)=recallMeta(db,role,values,at,ensure).clarities
+    data class RecallMeta(val clarities:Map<String,Double>,val lastRecalledAt:Map<String,Long>)
+    fun recallMeta(db:SQLiteDatabase,role:String,values:List<StoredMemory>,at:Long,ensure:Boolean):RecallMeta{
+        if(values.isEmpty())return RecallMeta(emptyMap(),emptyMap())
         if(ensure)check(db.inTransaction()&&!db.isReadOnly)
         val saved=db.rawQuery("""SELECT memory_id,memory_created_at,last_recalled_at,recall_count,half_life_days,anchor_clarity,last_reinforce_day
             FROM memory_recall_state WHERE friend_id=?""",arrayOf(role)).use{c->buildMap{
             while(c.moveToNext())put(c.getString(0),c.getLong(1) to MemoryRecallState(c.getLong(2),c.getInt(3),c.getDouble(4),c.getDouble(5),c.getString(6)))
         }}
-        return values.associate{m->
+        val last=mutableMapOf<String,Long>()
+        val clarities=values.associate{m->
             val row=saved[m.id]
             val state=when{
                 row!=null && (row.first==m.createdAt || !ensure && !m.createdAtStored)->row.second
                 ensure->ensure(db,m,at)
                 else->MemoryRecallState(m.createdAt,0,importance(m).halfLife,100.0)
             }
+            if(row?.first==m.createdAt)state.lastRecalledAt?.let{last[m.id]=it}
             m.id to state.clarity(at)
         }
+        return RecallMeta(clarities,last)
     }
     fun ensure(db:SQLiteDatabase,m:StoredMemory,now:Long):MemoryRecallState {
         check(db.inTransaction()&&!db.isReadOnly)

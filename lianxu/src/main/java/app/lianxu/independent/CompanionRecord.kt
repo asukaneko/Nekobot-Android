@@ -19,7 +19,7 @@ internal object CompanionRecord {
      * [source] and [needsExperience] change every turn, so this is built per request.
      */
     internal fun definition(source:Long,needsExperience:Boolean,afterReply:Boolean=false):Map<String,Any> {
-        val sample="""{"experience":{"quote":"","memory":"","emotion":"unknown","valence":0,"relationship":"none","control":"none","targets":[],"reconsider":null,"claimKind":"none","controlIntent":"none","requestQuote":""},"appraisal":{"event":"本轮交流","meaning":"依据原话理解当前处境","certainty":"reported","relevance":"回应当前交流","attribution":"shared_interaction","situation":"daily_chat","eventRelation":"new_event","uncertainty":[],"evidence":[{"source":$source,"layer":"fact"}]},"feelings":[],"goal":{"description":"回应当前交流","origin":"current_request","state":"active","reason":"当前输入需要回应","evidence":[{"source":$source,"layer":"fact"}]},"choices":[{"id":"respond","action":"acknowledge","reason":"依据当前完整原话回应","evidence":[{"source":$source,"layer":"fact"}]}],"selected":"respond","judgment":{"position":"不超出已有依据","kind":"inference","evidence":[{"source":$source,"layer":"fact"}]},"feedback":[],"learning":null,"usedLearningIds":[],"consideredLearningIds":[],"future":null,"关系输入":${RelationInputContract.example(source)}}"""
+        val sample="""{"experience":{"quote":"","memory":"","emotion":"unknown","valence":0,"relationship":"none","control":"none","targets":[],"reconsider":null,"claimKind":"none","controlIntent":"none","requestQuote":""},"appraisal":{"event":"本轮交流","meaning":"依据原话理解当前处境","certainty":"reported","relevance":"回应当前交流","attribution":"shared_interaction","situation":"daily_chat","eventRelation":"new_event","uncertainty":[],"evidence":[{"source":$source,"layer":"fact"}]},"feelings":[],"goal":{"description":"回应当前交流","origin":"current_request","state":"active","reason":"当前输入需要回应","evidence":[{"source":$source,"layer":"fact"}]},"choices":[{"id":"respond","action":"acknowledge","reason":"依据当前完整原话回应","evidence":[{"source":$source,"layer":"fact"}]}],"selected":"respond","judgment":{"position":"不超出已有依据","kind":"inference","evidence":[{"source":$source,"layer":"fact"}]},"feedback":[],"learning":null,"usedLearningIds":[],"consideredLearningIds":[],"关系输入":${RelationInputContract.example(source)}}"""
         val guide="""
             [companion.record.v1] 以下字段只在调用本工具时使用；不调用就完全不用管，也不要把它们写进回复。样例只示结构，不是默认结论：
             $sample
@@ -32,7 +32,7 @@ internal object CompanionRecord {
             choices 每项 {id,action,reason,evidence}，action 仅 acknowledge/celebrate/listen/clarify/explore/share/assist/pause；selected 必须等于其中一项 id。有不确定且获准回查须实际查；未知时只选 clarify/listen/acknowledge/pause。
             feedback 仅据当前原话对先前真实行动的结果/评价：{actionMessage,verdict:helpful/unhelpful/rejected/unknown,quote}。未回复=未知，自评非反馈。
             learning 可为 {id:已有候选ID或新建时空串,kind:viewpoint/interest/habit,scope,content,phase:propose/revise/pause,evidence}；变化无须一律获批，新候选 propose、有新经历 revise、反证 pause，revise 保留 id/kind/scope。用户报告照着已保存回复/主动消息行动后的结果时，revise.evidence 须同时引用该 action 与当前 fact；无真实行动不得编造。兴趣不授权外部行动。
-            usedLearningIds 须为 consideredLearningIds 的子集；仅用当前状态，paused 禁用。future={kind:interest_share/shared_continuation/follow_up/actual_result,reason,notBefore:Unix毫秒,evidence}，下次时间由你决定，可从现在起安排，无固定等待下限或独立有效期；到时结合最新聊天再决定联系、延后或放下，系统可能迟到；无适合理由省略。
+            usedLearningIds 须为 consideredLearningIds 的子集；仅用当前状态，paused 禁用。
             ${RelationInputContract.instruction(source)}
         """.trimIndent()
         return mapOf("type" to "function","function" to mapOf(
@@ -50,7 +50,6 @@ internal object CompanionRecord {
                 "learning" to mapOf("type" to "object","description" to "有依据的看法/兴趣/习惯候选；没有就省略"),
                 "usedLearningIds" to mapOf("type" to "array","items" to mapOf("type" to "string")),
                 "consideredLearningIds" to mapOf("type" to "array","items" to mapOf("type" to "string")),
-                "future" to mapOf("type" to "object","description" to "有依据的未来回访；没有就省略"),
                 "关系输入" to mapOf("type" to "object","description" to "本轮关系记账；字段规则见本工具的说明")),
                 "required" to listOf<Any>())))
     }

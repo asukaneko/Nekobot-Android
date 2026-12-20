@@ -7,6 +7,7 @@ import androidx.compose.runtime.saveable.listSaver
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -24,14 +26,23 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,21 +54,23 @@ import kotlinx.coroutines.launch
 @Composable internal fun MemoryExperience(vm:AppState,friend:Friend,navigation:MemoryNavigation){
     val repo=vm.processing;val scope=rememberCoroutineScope()
     val summaryRoles by repo.store.memorySummary.roles.collectAsState();val summarizing=friend.id in summaryRoles
+    val summaryProgress by repo.store.memorySummary.progress.collectAsState()
     var memories by remember(friend.id){mutableStateOf(emptyList<StoredMemory>())};var candidates by navigation.candidates
     var reviews by navigation.reviews;var budget by navigation.budget
     var task by remember(friend.id){mutableStateOf<ProcessingRepository.TaskStatus?>(null)}
-    var mine by rememberSaveable(friend.id){mutableStateOf(false)}
     var clarity by remember{mutableStateOf(emptyMap<String,Double>())}
     var edges by remember(friend.id,memories){mutableStateOf(emptyList<MemoryRecall.Edge>())}
     LaunchedEffect(memories,vm.processingRevision){
         clarity=repo.memoryUiClarity(memories)
         edges=repo.read{db->visibleSkyEdges(memories,MemoryAssociations(repo).verified(db,friend.id,repo.usableMemories(db,friend.id)))}
     }
-    val memoryLists=key(friend.id){listOf(rememberLazyListState(),rememberLazyListState())}
+    val memoryLists=key(friend.id){listOf(rememberLazyListState(),rememberLazyListState(),rememberLazyListState(),rememberLazyListState())}
+    var memoryFilter by rememberSaveable(friend.id){mutableIntStateOf(0)}
+    var query by rememberSaveable(friend.id){mutableStateOf("")}
+    var candidatesReturn by rememberSaveable(friend.id){mutableStateOf("browse")}
 
     var detailId by navigation.detailId
     var mode by navigation.mode
-    var maintenanceOpen by navigation.maintenanceOpen
     LaunchedEffect(friend.id) { if (vm.maintenanceTarget == friend.id) vm.maintenanceTarget = null }
     var editorSession by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
     var editorTarget by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
@@ -83,8 +96,15 @@ import kotlinx.coroutines.launch
         task=repo.memoryStatus(friend.id)
     }
     fun action(block:suspend()->Unit){if(busy)return;busy=true;error="";scope.launch{try{block();vm.refreshProcessing()}catch(e:CancellationException){throw e}catch(e:Exception){error=processingMessage((e as? ProcessingRejected)?.code?:"FORMAT")}finally{busy=false}}}
-    fun back(){if(detailId!=null)detailId=null else if(mode!="browse")mode="browse" else vm.back()}
-    fun closeMaintenance(){maintenanceOpen=false;if(navigation.directMaintenance)vm.back()}
+    fun back(){
+        when{
+            detailId!=null->detailId=null
+            mode=="candidates"->mode=candidatesReturn.ifBlank{"browse"}
+            mode=="manage"->{mode="browse";if(navigation.directMaintenance)vm.back()}
+            mode!="browse"->mode="browse"
+            else->vm.back()
+        }
+    }
     BackHandler(detailId!=null||mode!="browse"){back()}
     val detail=memories.firstOrNull{it.id==detailId}
     var deleting by remember{mutableStateOf<StoredMemory?>(null)}
@@ -92,8 +112,9 @@ import kotlinx.coroutines.launch
     var dialogue by remember(detailId){mutableStateOf<SourceDialogue?>(null)}
     LaunchedEffect(detail,vm.processingRevision){dialogue=detail?.evidence?.firstOrNull()?.let{e->repo.sources(friend.id).let{memorySourceDialogue(it,e)}}}
     Column(Modifier.fillMaxSize().background(Chrome)){
-        if(navigation.inDetail)AppTopBar(if(detailId!=null)"记忆详情" else "待确认",{back()},extra={if(detail!=null)Box{
-            TextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
+        val topTitle=when{detail!=null->"记忆详情";mode=="manage"->"记忆管理";mode=="candidates"->"待确认";else->"记忆详情"}
+        if(navigation.inDetail)AppTopBar(topTitle,{back()},extra={if(detail!=null)Box{
+            SoftTextButton({detailMenu=true},modifier=Modifier.testTag("memory-detail-menu")){Text("⋮")}
             DropdownMenu(detailMenu,{detailMenu=false}){
                 DropdownMenuItem({Text(if(detail.core)"改为普通记忆" else "设为核心")},{detailMenu=false;if(detail.core)demote=detail else action{repo.chooseCore(friend.id,detail.id,detail.version,true)}},enabled=!summarizing)
                 DropdownMenuItem({Text(if(detail.locked)"解锁" else "锁定")},{detailMenu=false;action{repo.setLock(friend.id,detail.id,!detail.locked)}},enabled=!summarizing,modifier=Modifier.testTag("memory-lock-toggle"))
@@ -101,7 +122,7 @@ import kotlinx.coroutines.launch
             }
         }})
         if(summarizing)Text("正在总结记忆，暂不能修改。",Modifier.padding(horizontal=UiSpace.page,vertical=8.dp).testTag("memory-summary-guard"),style=MaterialTheme.typography.bodySmall,color=Muted)
-        if(error.isNotEmpty()&&!maintenanceOpen)Text(error,Modifier.padding(horizontal=UiSpace.page,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.error)
+        if(error.isNotEmpty()&&mode!="manage")Text(error,Modifier.padding(horizontal=UiSpace.page,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.error)
         SoftPage(mode to detail?.id,{from,to->if(to.second!=null || from.first=="browse"&&to.first!="browse")1 else -1}){panel->
         val detail=memories.firstOrNull{it.id==panel.second}
         val shownMode=panel.first
@@ -111,7 +132,11 @@ import kotlinx.coroutines.launch
                     Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
                         Column(Modifier.fillMaxWidth().padding(22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                             Text(detail.text,style=MaterialTheme.typography.titleLarge)
-                            Text(if(detail.manual)"我写的" else "${friend.name}从聊天里记下的",color=Muted,style=MaterialTheme.typography.bodySmall)
+                            Text(when{
+                                detail.manual&&detail.evidence.isEmpty()->"我亲手写的"
+                                detail.evidence.isNotEmpty()&&detail.manual->"${friend.name}从聊天里记下的 · 已人工确认保护"
+                                else->"${friend.name}从聊天里记下的"
+                            },color=Muted,style=MaterialTheme.typography.bodySmall)
                             detail.annualMonthDay?.let{Text("生日 $it",color=Muted,style=MaterialTheme.typography.bodySmall)}
                             detail.dueDate?.let{Text("到期提醒 $it",color=Muted,style=MaterialTheme.typography.bodySmall)}
                         }
@@ -127,7 +152,7 @@ import kotlinx.coroutines.launch
                             }
                         }
                     }
-                    if(!detail.manual&&detail.evidence.isNotEmpty()){
+                    if(detail.evidence.isNotEmpty()){
                         val e=detail.evidence.first()
                         Surface(color=Paper,shape=androidx.compose.foundation.shape.RoundedCornerShape(24.dp)){
                             Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -138,7 +163,7 @@ import kotlinx.coroutines.launch
                                 }else Text(e.quote.ifBlank{e.snapshot},Modifier.background(Chrome).padding(14.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
                                 if(memoryChatIndex(vm.messages,e.source) != null){
                                     HorizontalDivider(color=Line,thickness=.5.dp)
-                                    TextButton({scope.launch{if(!vm.jumpToMemoryChat(e.source)){error="那段聊天已经不在了"}}},modifier=Modifier.fillMaxWidth().testTag("memory-jump-chat")){
+                                    SoftTextButton({scope.launch{if(!vm.jumpToMemoryChat(e.source)){error="那段聊天已经不在了"}}},modifier=Modifier.fillMaxWidth().testTag("memory-jump-chat")){
                                         Text("跳到这段聊天 ›",color=MaterialTheme.colorScheme.primary)
                                     }
                                 } else Text("那段聊天已经不在了",color=Muted,style=MaterialTheme.typography.bodySmall)
@@ -148,8 +173,8 @@ import kotlinx.coroutines.launch
                     }
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                if(detail.category.modern)Button({openEditor(detail)},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
-                    OutlinedButton({deleting=detail},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-delete"),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.error.copy(alpha=.3f)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=MaterialTheme.colorScheme.error)){Text("删除")}
+                if(detail.category.modern)SoftButton({openEditor(detail)},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-edit"),colors=ButtonDefaults.buttonColors(containerColor=SelectedBackground,contentColor=GreenText)){Text("修改")}
+                    SoftOutlinedButton({deleting=detail},enabled=!summarizing&&!busy,modifier=Modifier.weight(1f).testTag("memory-delete"),border=androidx.compose.foundation.BorderStroke(1.dp,MaterialTheme.colorScheme.error.copy(alpha=.3f)),colors=ButtonDefaults.outlinedButtonColors(containerColor=Paper,contentColor=MaterialTheme.colorScheme.error)){Text("删除")}
                 }
             }
         }else if(shownMode=="candidates"){
@@ -216,52 +241,121 @@ import kotlinx.coroutines.launch
                                 }
                             }
                             Text(c.reason,Modifier.testTag("candidate-state-${c.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
-                            TextButton({source=!source}){Text(if(source)"收起原话来源" else "查看原话来源")}
+                            SoftTextButton({source=!source}){Text(if(source)"收起原话来源" else "查看原话来源")}
                             AnimatedVisibility(source){Column {
                                 HorizontalDivider(color=Line)
                                 c.proposed.evidence.forEach{Text(it.quote,Modifier.padding(vertical=5.dp),color=Muted)}
-                                TextButton({evidence=c.proposed}){Text("查看候选来源快照")}
+                                SoftTextButton({evidence=c.proposed}){Text("查看候选来源快照")}
                             }}
                             Row {
-                                TextButton({resolve(false)},enabled=!summarizing&&!busy){Text("保留原内容")}
-                                TextButton({resolve(true)},enabled=c.valid&&!busy&&!summarizing,modifier=Modifier.testTag("candidate-accept-${c.id}")){Text("采用并人工确认")}
+                                SoftTextButton({resolve(false)},enabled=!summarizing&&!busy){Text("保留原内容")}
+                                SoftTextButton({resolve(true)},enabled=c.valid&&!busy&&!summarizing,modifier=Modifier.testTag("candidate-accept-${c.id}")){Text("采用并人工确认")}
                             }
                         }
                     }
                 }
             }
+        }else if(shownMode=="manage"){
+            MemoryManageScreen(vm,friend.id,task,summarizing,failure,reviews,budget,busy,error,summaryProgress[friend.id],candidates,
+                onRules={mode="browse";vm.open("settings-memory",friend.id)},
+                onCandidates={candidatesReturn="manage";mode="candidates"},
+                onSources={action{sourceRows=repo.sources(friend.id)}},
+                onGotoCore={memoryFilter=1;query="";mode="browse"},
+                action=::action)
         }else{
             Column(Modifier.fillMaxSize().padding(horizontal=UiSpace.page).testTag("memory-browser")){
-                Row(Modifier.fillMaxWidth().padding(top=8.dp).background(Paper, backupPanel)
-                    .padding(horizontal=16.dp, vertical=8.dp), verticalAlignment=Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("共 ${memories.size} 条关于你的事", style=MaterialTheme.typography.titleSmall)
-                        Text("${candidates.size} 条提案待确认", style=MaterialTheme.typography.bodySmall, color=Muted)
+                val focusManager=LocalFocusManager.current
+                val keyboard=LocalSoftwareKeyboardController.current
+                val searchFocus=remember{FocusRequester()}
+                val coreDark=MaterialTheme.colorScheme.surface.luminance()<0.5f
+                val coreBg=if(coreDark)Color(0xFF382D20) else Color(0xFFF6ECD9)
+                val coreFg=if(coreDark)Color(0xFFDEB274) else Color(0xFFA67B3E)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Row(Modifier.weight(1f).heightIn(min=42.dp).clip(RoundedCornerShape(50)).background(Paper)
+                        .border(.5.dp,Line.copy(alpha=.55f),RoundedCornerShape(50))
+                        .testTag("memory-search-capsule")
+                        .pointerInput(searchFocus){detectTapGestures(onTap={searchFocus.requestFocus();keyboard?.show()})}
+                        .padding(start=12.dp,end=4.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        ControlIcon("search",Muted,16.dp)
+                        Box(Modifier.weight(1f),contentAlignment=Alignment.CenterStart){
+                            if(query.isEmpty())Text(if(memories.isNotEmpty())"搜索 ${memories.size} 条记忆…" else "搜索记忆…",
+                                color=Muted.copy(alpha=.68f),style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            BasicTextField(query,{query=it.take(80)},Modifier.fillMaxWidth().focusRequester(searchFocus).testTag("memory-search"),singleLine=true,
+                                textStyle=MaterialTheme.typography.bodyMedium.copy(color=Ink),cursorBrush=SolidColor(GreenText),
+                                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+                                keyboardActions=KeyboardActions(onSearch={focusManager.clearFocus();keyboard?.hide()}))
+                        }
+                        if(query.isNotEmpty())Box(Modifier.size(32.dp).clip(CircleShape).clickable(role=Role.Button){query=""}
+                            .testTag("memory-search-clear").semantics{contentDescription="清除搜索"},contentAlignment=Alignment.Center){
+                            Text("×",color=Muted,style=MaterialTheme.typography.titleMedium)
+                        }
                     }
-                    if (candidates.isNotEmpty()) TextButton({ mode="candidates" },Modifier.testTag("memory-review-shortcut")) { Text("去确认") }
-                }
-                Row(Modifier.fillMaxWidth().selectableGroup().padding(vertical=10.dp).background(Line.copy(alpha=.35f),androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).padding(4.dp)){
-                    listOf(false to "她记下的",true to "我写的").forEach{(value,label)->
-                        Box(Modifier.weight(1f).background(softColor(if(mine==value)Paper else androidx.compose.ui.graphics.Color.Transparent),androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).selectable(mine==value,role=androidx.compose.ui.semantics.Role.Tab){mine=value}.testTag(if(value)"memory-tab-mine"else"memory-tab-hers").padding(vertical=12.dp),contentAlignment=Alignment.Center){Text(label,color=softColor(if(mine==value)MaterialTheme.colorScheme.onSurface else Muted))}
+                    Box(Modifier.size(48.dp).clip(CircleShape).clickable(enabled=!summarizing,role=Role.Button){openEditor(null)}
+                        .testTag("memory-add").semantics{contentDescription="写一条想让她记住的事"},contentAlignment=Alignment.Center){
+                        Box(Modifier.size(36.dp).clip(CircleShape).background(Paper).border(.5.dp,Line.copy(alpha=.55f),CircleShape),contentAlignment=Alignment.Center){
+                            ControlIcon("plus",GreenText,16.dp)
+                        }
                     }
                 }
-                if(failure!=null&&!summarizing)TextButton({maintenanceOpen=true},modifier=Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer.copy(alpha=.45f),RoundedCornerShape(14.dp)).testTag("memory-failure-banner")){Text("有一段聊天没总结成功　重试 ›",maxLines=1)}
-                SoftPage(mine){mine->
-                val shown=remember(memories,mine){memories.filter{it.manual==mine}.sortedByDescending{it.createdAt}}
-                MemoryTimeline(shown,memories,edges,clarity,candidates.mapNotNull { it.targetId }.toSet(),memoryLists[if(mine)1 else 0],mine,!summarizing,
-                    {openEditor(null)},{detailId=it})
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(top=2.dp,bottom=4.dp),
+                    horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    listOf(0 to "全部",1 to "★ 核心",2 to "她记下的",3 to "我写的").forEach{(value,label)->
+                        val selected=memoryFilter==value
+                        val shape=RoundedCornerShape(50)
+                        val bg=if(selected){if(value==1)coreBg else Paper}else Color.Transparent
+                        val fg=if(selected){if(value==1)coreFg else Ink}else Muted
+                        Box(Modifier.clip(shape).background(bg,shape)
+                            .then(if(selected&&value==1)Modifier else Modifier.border(.5.dp,if(selected)Line else Line.copy(alpha=.5f),shape))
+                            .selectable(selected,role=Role.Tab){memoryFilter=value}
+                            .testTag(when(value){0->"memory-tab-all";1->"memory-filter-core";2->"memory-tab-hers";else->"memory-tab-mine"})
+                            .heightIn(min=36.dp).padding(horizontal=14.dp),contentAlignment=Alignment.Center){
+                            Text(label,color=fg,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                        }
+                    }
                 }
+                val budgetNow=budget
+                if(memoryFilter==1&&budgetNow!=null){
+                    val over=budgetNow.overGoal
+                    Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(10.dp)).background(coreBg).padding(horizontal=10.dp,vertical=6.dp)
+                        .testTag("core-budget-strip"),verticalAlignment=Alignment.CenterVertically){
+                        if(over)Text("核心容量有点满（${budgetNow.used} / ${budgetNow.goal}）· 可直接取消核心",
+                            Modifier.weight(1f).testTag("core-budget-warning"),color=coreFg,style=MaterialTheme.typography.labelSmall,maxLines=2)
+                        else{
+                            Text("核心容量 ${budgetNow.used} / ${budgetNow.goal}",Modifier.weight(1f),color=coreFg,style=MaterialTheme.typography.labelSmall,maxLines=1)
+                            Text("点卡片可管理核心",color=coreFg.copy(alpha=.78f),style=MaterialTheme.typography.labelSmall,maxLines=1)
+                        }
+                    }
+                }
+                if(candidates.isNotEmpty())Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(10.dp))
+                    .clickable(role=Role.Button){candidatesReturn="browse";mode="candidates"}.testTag("memory-review-shortcut").padding(horizontal=8.dp,vertical=6.dp),
+                    verticalAlignment=Alignment.CenterVertically){
+                    Text("${candidates.size} 条待确认 · 去确认 ›",color=GreenText,style=MaterialTheme.typography.labelMedium)
+                }
+                if(failure!=null&&!summarizing)Row(Modifier.fillMaxWidth().padding(top=4.dp).clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha=.45f)).clickable(role=Role.Button){mode="manage"}
+                    .testTag("memory-failure-banner").padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("有一段聊天没总结成功　重试 ›",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                }
+                val trimmedQuery=query.trim()
+                val terms=remember(query){memorySearchTerms(query)}
+                val filtered=remember(memories,memoryFilter,query){filterMemories(memories,memoryFilter,query)}
+                val emptyText=when{
+                    filtered.isEmpty()&&trimmedQuery.isNotEmpty()->"没有找到「$trimmedQuery」相关的记忆"
+                    memoryFilter==1->"还没有设为核心的记忆"
+                    memoryFilter==3->"写下希望记住的小事。"
+                    else->"还没有记下什么，多聊聊吧"
+                }
+                MemoryTimeline(filtered,memories,edges,clarity,candidates.mapNotNull{it.targetId}.toSet(),memoryLists[memoryFilter],
+                    memoryFilter==3,!summarizing&&!busy,{detailId=it},query=trimmedQuery,searchTerms=terms,emptyText=emptyText,
+                    showCoreDemote=memoryFilter==1&&budget?.overGoal==true,onDemote={demote=it})
             }
         }
         }
     }
 
-    if(maintenanceOpen){
-        MemoryMaintenanceSheet(vm,friend.id,task,summarizing,failure,reviews,budget,busy,error,
-            onDismiss=::closeMaintenance, onRules={maintenanceOpen=false;vm.open("settings-memory",friend.id)},
-            onDemote={demote=it}, onSources={action{sourceRows=repo.sources(friend.id)}}, action=::action)
-    }
-    deleting?.let{m->AlertDialog({deleting=null},title={Text("删除这条记忆？")},text={Text("删除后，她的记忆里就不会再有这条记录（聊天原话仍会保留）。")},confirmButton={TextButton({action{repo.deleteMemory(friend.id,m.id);deleting=null;detailId=null}},enabled=!summarizing&&!busy,modifier=Modifier.testTag("memory-delete-confirm")){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton({deleting=null}){Text("取消")}})}
+    deleting?.let{m->AlertDialog({deleting=null},title={Text("删除这条记忆？")},text={Text("删除后，她的记忆里就不会再有这条记录（聊天原话仍会保留）。")},confirmButton={SoftTextButton({action{repo.deleteMemory(friend.id,m.id);deleting=null;detailId=null}},enabled=!summarizing&&!busy,modifier=Modifier.testTag("memory-delete-confirm")){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={SoftTextButton({deleting=null}){Text("取消")}})}
     editorSession?.let { session ->
         val target=editorTarget
         val draftTarget=target?.let { MemoryEditTarget(it,editorVersion) }
@@ -289,7 +383,7 @@ import kotlinx.coroutines.launch
             }
         }
     }
-    demote?.let{m->AlertDialog({demote=null},title={Text("改为普通记忆？")},text={Text("只取消核心标记，保留正文、来源和锁定状态。")},confirmButton={TextButton({action{repo.chooseCore(friend.id,m.id,m.version,false);demote=null}},enabled=!summarizing,modifier=Modifier.testTag("core-demote-confirm")){Text("确认改为普通")}},dismissButton={TextButton({demote=null}){Text("取消")}})}
+    demote?.let{m->AlertDialog({demote=null},title={Text("改为普通记忆？")},text={Text("只取消核心标记，保留正文、来源和锁定状态。")},confirmButton={SoftTextButton({action{repo.chooseCore(friend.id,m.id,m.version,false);demote=null}},enabled=!summarizing,modifier=Modifier.testTag("core-demote-confirm")){Text("确认改为普通")}},dismissButton={SoftTextButton({demote=null}){Text("取消")}})}
     evidence?.let { memory ->
         val close={evidence=null}
         BackupSheet("来源快照","已编辑或撤回的来源仅作快照。",close,footer={BackupCancel(close,label="关闭")}) {
@@ -317,7 +411,7 @@ import kotlinx.coroutines.launch
                         Text(friend.name,style=MaterialTheme.typography.labelLarge,color=GreenText)
                         Text(it.text,color=Ink)
                     }
-                    OutlinedButton({sourceRows=null;sourceEdit=dialogue},Modifier.align(Alignment.End),border=BorderStroke(1.dp,Line)) {Text("编辑 / 撤回原话",color=Ink)}
+                    SoftOutlinedButton({sourceRows=null;sourceEdit=dialogue},Modifier.align(Alignment.End),border=BorderStroke(1.dp,Line)) {Text("编辑 / 撤回原话",color=Ink)}
                 }
             }
         }
@@ -325,17 +419,17 @@ import kotlinx.coroutines.launch
     sourceEdit?.let{s->SourceEditor(repo,s,{sourceEdit=null}){impact->action{SourceChanges(repo).confirm(impact);sourceEdit=null}}}
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun MemoryMaintenanceSheet(
+@Composable private fun MemoryManageScreen(
     vm: AppState, role: String, task: ProcessingRepository.TaskStatus?, summarizing: Boolean,
     failure: MemoryBatchRepository.Failure?, reviews: List<MemoryBatchRepository.Review>,
-    budget: CoreBudgetState?, busy: Boolean, error: String, onDismiss: () -> Unit,
-    onRules: () -> Unit, onDemote: (StoredMemory) -> Unit, onSources: () -> Unit,
+    budget: CoreBudgetState?, busy: Boolean, error: String, progress: MemorySummaryGuard.Progress? = null,
+    candidates: List<ProcessingRepository.Candidate>,
+    onRules: () -> Unit, onCandidates: () -> Unit, onSources: () -> Unit, onGotoCore: () -> Unit,
     action: (suspend () -> Unit) -> Unit
 ) {
     val repo = vm.processing
     val rules by produceState<MemoryRules?>(null, repo, vm.processingRevision) { value = repo.memoryRules().first }
-    var advanced by rememberSaveable { mutableStateOf(false) }
+    var goalDialog by rememberSaveable { mutableStateOf(false) }
     var goalDraft by rememberSaveable { mutableStateOf<String?>(null) }
     val goal = goalDraft ?: budget?.goal?.toString().orEmpty()
     val policy = ProcessingPolicy(coreGoal = goal.toIntOrNull() ?: 0)
@@ -364,114 +458,170 @@ import kotlinx.coroutines.launch
     val ink = tone(0xFF2D261F, 0xFFEFE7DC)
     val muted = tone(0xFF6E6355, 0xFFA19586)
     val line = tone(0xFFE4DACB, 0xFF342E28)
-    val handle = tone(0xFF8D8071, 0xFF827668)
     val green = tone(0xFF3F6B4E, 0xFF7DAC8B)
     val greenSoft = tone(0xFFE5F0E7, 0xFF283A2E)
     val red = tone(0xFFB04439, 0xFFE2867B)
     val redSoft = tone(0xFFF7E4E1, 0xFF3D2825)
+    val gold = tone(0xFFA67B3E, 0xFFDEB274)
+    val goldSoft = tone(0xFFF6ECD9, 0xFF382D20)
     val (badgeInk, badgePaper) = when {
         running -> tone(0xFF8E5B28, 0xFFE2B17A) to tone(0xFFF5EADA, 0xFF3B2E21)
         needsReview || retry -> red to redSoft
         else -> green to greenSoft
     }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = paper, contentColor = ink, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        scrimColor = tone(0x611C1611, 0x8F060504),
-        dragHandle = { Spacer(Modifier.padding(top = 10.dp, bottom = 14.dp).size(36.dp, 4.dp)
-            .background(handle, RoundedCornerShape(2.dp))) }
-    ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("总结与维护", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Text(status, Modifier.testTag("memory-task-status").background(badgePaper, RoundedCornerShape(50))
-                    .padding(horizontal = 10.dp, vertical = 3.dp), color = badgeInk, style = MaterialTheme.typography.labelMedium)
+    val detail = when {
+        !running && task?.state == "FAILED" -> taskDescription(task)
+        task?.state == "WAITING" -> taskDescription(task)
+        else -> ""
+    }
+    val actionError = error.ifEmpty { vm.error }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = UiSpace.page)
+        .testTag("memory-manage"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("整理与容量", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = ink)
+            Row(Modifier.background(badgePaper, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(Modifier.size(6.dp).background(badgeInk, CircleShape))
+                Text(status, Modifier.testTag("memory-task-status"), color = badgeInk, style = MaterialTheme.typography.labelMedium)
             }
-            if (failure != null && !summarizing) {
-                Text(memoryFailureText(failure), Modifier.fillMaxWidth().testTag("memory-batch-failure")
-                    .background(redSoft, RoundedCornerShape(12.dp)).padding(12.dp), color = red, style = MaterialTheme.typography.bodySmall)
-            }
-            val detail = when {
-                !running && task?.state == "FAILED" -> taskDescription(task)
-                task?.state == "WAITING" -> taskDescription(task)
-                else -> ""
-            }
-            if (detail.isNotEmpty()) Text(detail, Modifier.testTag("memory-task-detail"), color = muted, style = MaterialTheme.typography.bodySmall)
-            val actionError = error.ifEmpty { vm.error }
-            if (actionError.isNotEmpty() && actionError != detail) Text(actionError, color = red, style = MaterialTheme.typography.bodySmall)
-            reviews.forEach { review ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("这条内容在总结记忆后被改动", style = MaterialTheme.typography.titleSmall)
-                    Text(review.current.text)
-                    Text("保留当前版本，不跳过来源检查或完整回执。", color = muted, style = MaterialTheme.typography.bodySmall)
-                    if (review.acknowledged) Text("已确认，重试后补齐回执。", color = green) else TextButton(
-                        onClick = { action { MemoryBatchRepository(repo).keepCurrent(role, review.batchId, review.current.id, review.current.version) } },
-                        enabled = !running && !busy, modifier = Modifier.testTag("batch-keep-${review.current.id}")
-                    ) { Text("保留当前版本，允许本批继续", color = green) }
-                }
-            }
-            Button(
-                onClick = {
+        }
+        Surface(shape = RoundedCornerShape(16.dp), color = paper, contentColor = ink, border = BorderStroke(.5.dp, line)) {
+            Column {
+                val actionEnabled = !starting && (running || (task != null && !busy && !needsReview))
+                Row(Modifier.fillMaxWidth().clickable(enabled = actionEnabled, role = Role.Button) {
                     if (running) vm.cancelProcessing(role) else {
                         starting = true
                         vm.retryMemory(role)
                     }
-                },
-                enabled = !starting && (running || (task != null && !busy && !needsReview)),
-                modifier = Modifier.fillMaxWidth().testTag(if (running) "memory-stop" else "memory-retry"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = if (running) redSoft else green,
-                    contentColor = if (running) red else tone(0xFFFFFFFF, 0xFF162219))
-            ) { Text(if (running) "停止任务" else if (retry) "重新总结" else "立即总结记忆") }
-            if (budget?.overGoal == true) {
-                Text("核心超过维护目标。人工、锁定及进行中的批次保留，请核对后选择；没有静默截断。",
-                    Modifier.testTag("core-budget-warning"), color = muted, style = MaterialTheme.typography.bodySmall)
-                budget.entries.forEach { entry ->
-                    Column {
-                        Text(entry.text, style = MaterialTheme.typography.bodyMedium)
-                        TextButton({ onDemote(entry) }, enabled = !running && !busy,
-                            modifier = Modifier.testTag("core-demote-${entry.id}")) { Text("改为普通记忆", color = green) }
+                }.testTag(if (running) "memory-stop" else "memory-retry").heightIn(min = 56.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(if (running) "停止本次总结" else if (retry) "重新总结" else "立即总结记忆",
+                            style = MaterialTheme.typography.bodyMedium, color = ink)
+                        Text(if (running) "正在后台整理较早的对话，现在照常聊天不受影响。" else "把最近的聊天整理成长期记忆，随时可停。",
+                            style = MaterialTheme.typography.labelSmall, color = muted)
+                    }
+                    Text(if (running) "停止" else "开始 ›", color = if (running) red else green,
+                        style = MaterialTheme.typography.labelLarge)
+                }
+                if (running && progress != null) {
+                    val doneRounds = (progress.initialPendingRounds - progress.remainingAfterBatch - progress.batchRounds).coerceAtLeast(0)
+                    val fraction = (doneRounds.toFloat() / progress.initialPendingRounds.coerceAtLeast(1)).coerceIn(0.08f, 0.95f)
+                    Surface(shape = RoundedCornerShape(14.dp), color = tone(0xFFFFFFFF, 0xFF2B2621), contentColor = ink,
+                        border = BorderStroke(1.dp, line), modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                            .testTag("memory-summary-progress")) {
+                        Column(Modifier.padding(horizontal = 13.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    if (progress.batchRounds > 0) "正在总结第 ${progress.batchIndex} 批（本批 ${progress.batchRounds} 轮）" else "正在准备第 ${progress.batchIndex} 批…",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = ink
+                                )
+                                if (progress.completedBatches > 0) Text(
+                                    "已落库 ${progress.completedBatches} 批",
+                                    Modifier.background(greenSoft, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
+                                    color = green, style = MaterialTheme.typography.labelSmall
+                                ) else Text(
+                                    "第 ${progress.batchIndex} 批",
+                                    Modifier.background(badgePaper, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
+                                    color = badgeInk, style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            LinearProgressIndicator(progress = { fraction },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                color = badgeInk, trackColor = line)
+                            Text(
+                                when {
+                                    progress.remainingAfterBatch > 0 && progress.completedBatches > 0 -> "前面 ${progress.completedBatches} 批记忆已写入列表 · 本批完成后剩余约 ${progress.remainingAfterBatch} 轮待整理"
+                                    progress.remainingAfterBatch > 0 -> "本批完成后剩余约 ${progress.remainingAfterBatch} 轮待整理 · 每完 1 批立刻更新记忆列表"
+                                    else -> "本批完成后即可追平近期窗口 · 完成后自动更新列表"
+                                },
+                                color = muted, style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
-            }
-            Surface(shape = RoundedCornerShape(15.dp), color = tone(0xFFF4EFE6, 0xFF1B1815),
-                contentColor = ink, border = BorderStroke(0.5.dp, line)) {
-                Column {
-                    MaintenanceRow("记忆规则", rules?.let { "${it.recentRounds} / ${it.summaryRounds} ›" } ?: "…", muted,
-                        Modifier.testTag("memory-rules-open"), onClick = onRules)
-                    HorizontalDivider(thickness = 0.5.dp, color = line)
-                    MaintenanceRow("高级维护", budget?.let { "核心 ${it.used}/${it.goal} ${if (advanced) "⌄" else "›"}" } ?: "…",
-                        muted, Modifier.testTag("core-budget-status")) { advanced = !advanced }
-                    if (advanced) {
-                        val focus = LocalFocusManager.current
-                        HorizontalDivider(thickness = 0.5.dp, color = line)
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(goal, { goalDraft = it.take(5) }, Modifier.weight(1f).testTag("memory-core-goal"),
-                                    label = { Text("核心记忆维护目标（Token）", style = MaterialTheme.typography.bodySmall) },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
-                                    shape = RoundedCornerShape(11.dp), enabled = budget != null && !running)
-                                Button({
-                                    focus.clearFocus()
-                                    action {
-                                        repo.savePolicy(role, repo.policy(role).first.copy(coreGoal = policy.coreGoal))
-                                        repo.maintainCore(role)
-                                    }
-                                },
-                                    enabled = policy.valid() && budget != null && !busy && !running,
-                                    shape = RoundedCornerShape(11.dp), colors = ButtonDefaults.buttonColors(containerColor = greenSoft, contentColor = green)
-                                ) { Text("保存") }
-                            }
-                            if (budget != null && !policy.valid()) Text("请输入 100 到 10000 之间的整数。", color = red, style = MaterialTheme.typography.bodySmall)
-                            TextButton(onSources, enabled = !busy, modifier = Modifier.testTag("processing-sources")) {
-                                Text("查看原始聊天来源记录 ›", color = muted, style = MaterialTheme.typography.bodySmall)
+                if (failure != null && !summarizing) {
+                    HorizontalDivider(thickness = .5.dp, color = line)
+                    Text(memoryFailureText(failure), Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp).testTag("memory-batch-failure")
+                        .background(redSoft, RoundedCornerShape(12.dp)).padding(12.dp), color = red, style = MaterialTheme.typography.bodySmall)
+                }
+                if (detail.isNotEmpty()) Text(detail, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("memory-task-detail"),
+                    color = muted, style = MaterialTheme.typography.bodySmall)
+                if (actionError.isNotEmpty() && actionError != detail) Text(actionError,
+                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = red, style = MaterialTheme.typography.bodySmall)
+                if (reviews.isNotEmpty()) {
+                    HorizontalDivider(thickness = .5.dp, color = line)
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        reviews.forEach { review ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("这条内容在总结记忆后被改动", style = MaterialTheme.typography.titleSmall, color = ink)
+                                Text(review.current.text, color = ink)
+                                Text("保留当前版本，不跳过来源检查或完整回执。", color = muted, style = MaterialTheme.typography.bodySmall)
+                                if (review.acknowledged) Text("已确认，重试后补齐回执。", color = green)
+                                else SoftTextButton(
+                                    onClick = { action { MemoryBatchRepository(repo).keepCurrent(role, review.batchId, review.current.id, review.current.version) } },
+                                    enabled = !running && !busy, modifier = Modifier.testTag("batch-keep-${review.current.id}")
+                                ) { Text("保留当前版本，允许本批继续", color = green) }
                             }
                         }
                     }
                 }
+                HorizontalDivider(thickness = .5.dp, color = line)
+                MaintenanceRow("记忆总结规则", rules?.let { if (it.adaptiveContext) "自适应 ›" else "${it.recentRounds} / ${it.summaryRounds} ›" } ?: "…",
+                    muted, Modifier.testTag("memory-rules-open"), onClick = onRules)
             }
         }
+        Surface(shape = RoundedCornerShape(16.dp), color = paper, contentColor = ink, border = BorderStroke(.5.dp, line)) {
+            Column {
+                Row(Modifier.fillMaxWidth().clickable(enabled = budget != null, role = Role.Button) {
+                    goalDraft = null
+                    goalDialog = true
+                }.testTag("core-budget-status").heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("核心记忆容量上限", style = MaterialTheme.typography.bodyMedium, color = ink)
+                        Text(budget?.let { "当前已用 ${it.used} / ${it.goal} Token" } ?: "当前读取中…",
+                            color = if (budget?.overGoal == true) gold else muted, style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text("调整 ›", color = muted, style = MaterialTheme.typography.bodySmall)
+                }
+                HorizontalDivider(thickness = .5.dp, color = line)
+                MaintenanceRow("原始聊天来源记录", "查看 ›", muted, Modifier.testTag("processing-sources"), onClick = onSources)
+                if (candidates.isNotEmpty()) {
+                    HorizontalDivider(thickness = .5.dp, color = line)
+                    MaintenanceRow("待确认提案", "${candidates.size} 条 ›", muted, Modifier.testTag("memory-candidates"), onClick = onCandidates)
+                }
+            }
+        }
+        if (budget?.overGoal == true) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(goldSoft).clickable(role = Role.Button, onClick = onGotoCore)
+                .testTag("manage-goto-core").padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("去「★ 核心」查看并取消部分核心 ›", color = gold, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        Text("核心记忆不再塞在这里——回到记忆页点「★ 核心」即可直接浏览、搜索或取消核心。",
+            Modifier.padding(horizontal = 4.dp), color = muted, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(12.dp))
+    }
+    if (goalDialog) {
+        AlertDialog(onDismissRequest = { goalDialog = false }, title = { Text("核心记忆容量上限") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(goal, { goalDraft = it.take(5) }, Modifier.fillMaxWidth().testTag("memory-core-goal"),
+                    label = { Text("核心记忆维护目标（Token）", style = MaterialTheme.typography.bodySmall) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
+                    shape = RoundedCornerShape(11.dp), enabled = budget != null && !running)
+                if (budget != null && !policy.valid()) Text("请输入 100 到 10000 之间的整数。", color = red, style = MaterialTheme.typography.bodySmall)
+            }
+        }, confirmButton = {
+            SoftTextButton({
+                goalDialog = false
+                action {
+                    repo.savePolicy(role, repo.policy(role).first.copy(coreGoal = policy.coreGoal))
+                    repo.maintainCore(role)
+                }
+            }, enabled = policy.valid() && budget != null && !busy && !running, modifier = Modifier.testTag("memory-core-save")) { Text("保存") }
+        }, dismissButton = { SoftTextButton({ goalDialog = false }) { Text("取消") } })
     }
 }
 

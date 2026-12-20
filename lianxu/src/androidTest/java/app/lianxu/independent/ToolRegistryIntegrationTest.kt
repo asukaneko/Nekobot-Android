@@ -31,8 +31,11 @@ class ToolRegistryIntegrationTest {
     private val otherArticle="https://example.org/events/archive"
     private val bodyOnlyFact="核对码青铜松果，展览在二层阅览室。"
     @Volatile private var requestedArticle=""
+    @Volatile private var reviewPrefix=""
     private val reviews=CopyOnWriteArrayList<Pair<String,String>>()
+    private val replyGuides=CopyOnWriteArrayList<String>()
     private val answers=CopyOnWriteArrayList<String>()
+    private val notes=CopyOnWriteArrayList<String>()
     private val readUrls=CopyOnWriteArrayList<String>()
     private val searchQueries=CopyOnWriteArrayList<String>()
     private val searched=CopyOnWriteArrayList<Pair<String,String>>()
@@ -44,20 +47,51 @@ class ToolRegistryIntegrationTest {
         override suspend fun complete(config:ModelConfig,key:String,request:TextChatRequest):TextChatResult{
             syntheticCompanionStage(request)?.let{return it}
             val system=request.messages.first().content
+            val note=request.researchNote()
+            // 同轮查资料：结果只通过原生 tool 消息回到这一轮，不再额外追加 system 便签。
+            val inlineMsgs=request.messages.filter{it.role=="tool"&&it.content.startsWith("{")}
+                .mapNotNull{msg->runCatching{JSONObject(msg.content)}.getOrNull()
+                    ?.takeIf{it.has("queries")&&it.has("status")}?.let{msg to it}}
+            if(inlineMsgs.isNotEmpty()){
+                assertNull("同轮查资料结果不应再塞进 system 消息", note)
+                // 调用与结果一一对应：每条工具结果都带调用编号，名字都是查资料工具，编号互不相同。
+                check(inlineMsgs.all{it.first.name==ResearchRuntime.TOOL})
+                check(inlineMsgs.map{it.first.toolCallId}.toSet().size==inlineMsgs.size)
+                val facts=inlineMsgs.joinToString("\n"){it.second.optString("material")}
+                val statuses=inlineMsgs.map{it.second.optString("status")}.toSet()
+                if(searchArticles){
+                    check(config.id=="fixture")
+                    assertTrue(ResearchReply.POINTS in facts)
+                    assertFalse(system.contains("按每条资料的证据标记作答"))
+                    replyGuides+=system
+                    notes+=facts
+                    answers+=request.messages.last{it.role=="user"}.content
+                }
+                return TextChatResult.Success(when{
+                    bodyOnlyFact.isNotBlank() && bodyOnlyFact in facts->bodyOnlyFact
+                    northFact in facts && southFact in facts->northFact+" 南店那份已撤销。"
+                    northFact in facts->northFact
+                    statuses.any{it in setOf("offline","unavailable","stopped")}->"这会儿查不了，等我回头再看。"
+                    else->"目前只有活动摘要。"
+                })
+            }
+            if(searchArticles && note!=null){
+                check(config.id=="fixture")
+                assertTrue(ResearchReply.POINTS in note)
+                assertFalse(system.contains("按每条资料的证据标记作答"))
+                replyGuides+=system
+                notes+=note
+                answers+=request.messages.last{it.role=="user"}.content
+                return TextChatResult.Success(if(bodyOnlyFact in note)bodyOnlyFact else "目前只有活动摘要。")
+            }
             if(searchArticles && system.startsWith("[research.review]")){
                 check(config.id=="helper-article")
                 reviews+=system to request.messages.last().content
-                return TextChatResult.Success("读原文："+requestedArticle)
+                return TextChatResult.Success(reviewPrefix+"读原文："+requestedArticle)
             }
-            if(searchArticles && system.startsWith("[research.reply]")){
-                check(config.id=="fixture")
-                assertTrue(system.contains("后台工具取得") && system.contains("搜索摘要") && system.contains("网页正文"))
-                val input=request.messages.last().content
-                answers+=input
-                return TextChatResult.Success(if(bodyOnlyFact in input)bodyOnlyFact else "目前只有活动摘要。")
-            }
-            if(system.startsWith("[research.review]")||system.startsWith("[research.reply]")){
-                check(northFact in request.messages.last().content)
+            if(system.startsWith("[research.review]")||note!=null){
+                val facts=if(note!=null)note else request.messages.last().content
+                check(northFact in facts)
                 return TextChatResult.Success(northFact)
             }
             val ask=request.latestUserText()
@@ -66,6 +100,13 @@ class ToolRegistryIntegrationTest {
                 val sources=JSONObject(Gson().toJson(lookup)).getJSONObject("function").getJSONObject("parameters")
                     .getJSONObject("properties").getJSONObject("source").getJSONArray("enum")
                 offered+=(0 until sources.length()).map(sources::getString).toSet()
+                // 同一轮问两家店：一次发出两个调用，各查各的来源。
+                if("北店" in ask && "南店" in ask){
+                    fun args(id:String,q:String)=JSONObject().put("source",id).put("question",q).toString()
+                    return TextChatResult.Success("",listOf(
+                        ChatToolCall("dispatch-"+northId.take(8),ResearchRuntime.TOOL,args(northId,"北店营业时间")),
+                        ChatToolCall("dispatch-"+southId.take(8),ResearchRuntime.TOOL,args(southId,"南店营业时间"))))
+                }
                 val id=when{searchArticles && "核对书展" in ask->"search";"北店营业" in ask->northId;"南店营业" in ask->southId;else->null}
                 if(id!=null){
                     val question=when {id=="search"->"公开书展地点";id==northId->"北店营业时间";else->"南店营业时间"}
@@ -92,8 +133,8 @@ class ToolRegistryIntegrationTest {
                 searchQueries+=question
                 if(searchGate){started.complete(Unit);release.await()}
                 if(searchArticles)return listOf(
-                    requireNotNull(publicEvidence("过往活动",otherArticle,"去年的目录。","搜索摘要（未读原文）")),
-                    requireNotNull(publicEvidence("本期书展",article,"原文里有楼层。","搜索摘要（未读原文）"))
+                    requireNotNull(publicEvidence("过往活动",otherArticle,"去年的目录。","搜索结果")),
+                    requireNotNull(publicEvidence("本期书展",article,"原文里有楼层。","搜索结果"))
                 )
                 return listOf(ResearchEvidence("书讯","https://example.org/report","公开摘要"))
             }
@@ -112,7 +153,9 @@ class ToolRegistryIntegrationTest {
                     withContext(NonCancellable){release.await();returned.complete(Unit)}
                 }
                 val fact=if(endpoint==south)southFact else northFact
-                return listOf(ResearchEvidence("书店公告","https://example.org/schedule",fact))
+                // 南北各给不同地址：同轮双调用各自的来源按地址区分，不会互相覆盖。
+                val url=if(endpoint==south)"https://example.org/south/notice" else "https://example.org/schedule"
+                return listOf(ResearchEvidence("书店公告",url,fact))
             }
         }
         ui.activityRule.scenario.onActivity{vm=ViewModelProvider(it)[AppState::class.java]}
@@ -131,7 +174,15 @@ class ToolRegistryIntegrationTest {
                     for(task in ResearchTasks(store).list()){
                         ResearchRuntime.awaitForeground(task.id)
                         // The fallback and notification jobs open their own handle to this fixture's database.
-                        for(name in listOf("research-"+task.id,"research-receipt-"+task.id)){
+                        val backup = "research-" + task.id
+                        // An offline AVD may leave the network fallback queued after foreground delivery.
+                        val delivered = ResearchTasks(store).list().singleOrNull { it.id == task.id }
+                        if (delivered != null && !delivered.running && delivered.message > 0 &&
+                            manager.getWorkInfosForUniqueWork(backup).get(5,java.util.concurrent.TimeUnit.SECONDS)
+                                .any { it.state == androidx.work.WorkInfo.State.ENQUEUED }) {
+                            manager.cancelUniqueWork(backup).result.get(5,java.util.concurrent.TimeUnit.SECONDS)
+                        }
+                        for(name in listOf(backup,"research-receipt-"+task.id)){
                             while(manager.getWorkInfosForUniqueWork(name).get(5,java.util.concurrent.TimeUnit.SECONDS).any{!it.state.isFinished}) delay(50)
                         }
                     }
@@ -212,10 +263,12 @@ class ToolRegistryIntegrationTest {
         assertEquals(northFact,vm.messages.single{it.id==done.message}.text)
         ui.onNodeWithTag("reply-receipt-"+done.message).performScrollTo().assertTextContains("书店公告")
         assertEquals(setOf(northId,southId),offered.first())
-        send("帮我查南店营业时间")
+        send("帮我查南店营业时间",waitForCompletion=false)
         ui.waitUntil(15000){started.isCompleted}
         runBlocking{registry.enablePlugin(southId.substringBefore('.'),false)}
         release.complete(Unit)
+        ui.waitUntil(30000){turnOf("帮我查南店营业时间")?.let{it.state!=TurnState.PENDING}==true}
+        assertEquals(TurnState.COMPLETED,turnOf("帮我查南店营业时间")?.state)
         ui.waitUntil(20000){returned.isCompleted && vm.researchRows.any{it.backend==southId&&it.state=="cancelled"&&it.message>0}}
         val cancelled=vm.researchRows.single{it.backend==southId}
         assertTrue(ResearchEvidence.decode(cancelled.evidence).isEmpty())
@@ -223,6 +276,37 @@ class ToolRegistryIntegrationTest {
         assertEquals(listOf(north to "北店营业时间",south to "南店营业时间"),queried.toList())
         send("还在吗")
         assertEquals(setOf(northId),offered.last())
+    }
+
+    /** 同一轮里两个插件各查各的：两条工具结果按调用编号一一回来，各自的来源不串味，角色一次答完。 */
+    @Test fun twoPluginsAnswerInOneTurnWithOneReceiptPerCall(){
+        runBlocking{
+            store.setPreference(ReplyDelay.KEY,"0")
+            northId=registry.addPlugin("北店书讯",north).id+".search_public"
+            southId=registry.addPlugin("南店书讯",south).id+".search_public"
+            // 南店本轮不设卡：两个调用都要一次跑完，不能让南店在门上等。
+            release.complete(Unit)
+        }
+        ui.runOnIdle{vm.open("chat","seed-lin")}
+        val text="帮我查北店和南店营业时间"
+        send(text)
+        // 同一行挂两家各自的来源：北店那条是现行安排，南店那条是已撤销的旧资料。
+        ui.waitUntil(30000){vm.researchRows.any{it.state=="done"&&it.message>0}}
+        val row=vm.researchRows.single{it.state=="done"&&it.message>0}
+        val urls=ResearchEvidence.decode(row.evidence).map{it.url}.toSet()
+        assertEquals(setOf("https://example.org/schedule","https://example.org/south/notice"),urls)
+        val reply=vm.messages.single{it.id==row.message}.text
+        assertTrue(northFact in reply)
+        assertTrue("撤销" in reply)
+        assertFalse(southFact in reply)
+        // 两个调用各有一张回执：都是成功，调用编号互不相同，不多也不少。
+        val userId=vm.messages.last{it.friendId=="seed-lin"&&it.mine&&it.text==text}.id
+        val turn=vm.turns.single{it.friendId=="seed-lin"&&it.userMessageId==userId}
+        val receipts=ChatToolJournal.read(store.readableDatabase,turn.id)
+        assertEquals(2,receipts.size)
+        assertTrue(receipts.all{it.state=="success"&&it.tool==ResearchRuntime.TOOL})
+        assertEquals(2,receipts.map{it.id}.toSet().size)
+        assertEquals(setOf(northId,southId),offered.last())
     }
     @Test fun retryOfFailureAfterPluginRemovalShowsNoticeAndCreatesNoAttempt(){
         val taskId=runBlocking{
@@ -250,6 +334,10 @@ class ToolRegistryIntegrationTest {
         searchArticles=true
         runBlocking{
             store.setPreference(ReplyDelay.KEY,"0")
+            store.savePersona(UserPersona(address="阿明"))
+            store.updateRolePrompts("seed-lin"){
+                it.copy(characterDefinition="{{char}}爱逛独立书展，常和{{user}}分享见闻。",expression="自然口语、带点轻快感。")
+            }
             registry.configure("tavily","fixture-unused-search")
             registry.configure("bocha","fixture-selected-search")
             registry.setSwitch("search",true)
@@ -259,39 +347,54 @@ class ToolRegistryIntegrationTest {
             vault.setPurpose(ModelPurpose.RESEARCH,"helper-article")
         }
         ui.runOnIdle{vm.open("chat","seed-lin")}
-        fun original(n:Int)="请核对书展地点，第"+n+"次：只告诉我核对码和展览所在的楼层。"
+        fun original(n:Int)="请重新查并核对书展地点，第"+n+"次：只告诉我核对码和展览所在的楼层。"
         fun runTurn(n:Int):ResearchTask{
             send(original(n))
             ui.waitUntil(30000){vm.researchRows.count{it.backend=="search"&&it.state=="done"&&it.message>0}==n}
             return vm.researchRows.filter{it.backend=="search"&&it.state=="done"}.maxBy{it.message}
         }
 
+        // Model outputs a draft summary followed by a standalone trailing 读原文：URL line.
+        reviewPrefix="初步整理：搜索结果提到原文里有楼层，点开确认。\n"
         requestedArticle=article
         val first=runTurn(1)
-        assertTrue(first.followed)
+        // 多页检索用实际搜索、取页与读成次数；followed 只管旧单次追查路径。
+        val progress=ResearchProgress.decode(first.progress)
+        assertEquals(1,progress.searches)
+        assertEquals(1,progress.tries)
+        assertEquals(1,progress.pages)
         assertEquals(4,first.steps)
         assertEquals(listOf(article),readUrls.toList())
         assertTrue("读原文：" in reviews.single().first)
         assertTrue(article in reviews.single().second && otherArticle in reviews.single().second && bodyOnlyFact !in reviews.single().second)
         assertTrue("公开书展地点" in reviews.single().second)
-        assertFalse("只告诉我核对码" in reviews.single().second)
+        assertTrue(original(1) in reviews.single().second)
         val full="网页正文："+bodyOnlyFact
-        val summary="搜索摘要（未读原文）：原文里有楼层。"
-        assertTrue(full in answers.single() && summary !in answers.single())
+        val summary="原文里有楼层。"
+        assertTrue(full in notes.single() && summary !in notes.single())
+        assertFalse("读原文：" in notes.single())
+        assertTrue("爱逛独立书展，常和阿明分享见闻。" in replyGuides.first())
+        assertTrue("自然口语、带点轻快感。" in replyGuides.first())
         val facts=ResearchEvidence.decode(first.evidence)
-        assertEquals(2,facts.size)
-        assertEquals(full,facts.single{it.url==article}.excerpt)
-        assertTrue(facts.single{it.url==otherArticle}.excerpt.startsWith("搜索摘要（未读原文）"))
+        assertEquals(listOf(article),facts.map{it.url})
+        assertEquals(full,facts.single().excerpt)
         ui.onNodeWithTag("reply-receipt-"+first.message).performScrollTo().performClick()
         ui.onNodeWithText(full).performScrollTo().assertIsDisplayed()
         ui.onNodeWithTag("receipt-close").performClick()
 
         // The helper proposes a valid HTTPS address that was absent from its candidates.
+        reviewPrefix=""
         requestedArticle="https://example.org/not-offered"
         val outside=runTurn(2)
-        assertFalse(outside.followed)
+        val outsideProgress=ResearchProgress.decode(outside.progress)
+        assertEquals(1,outsideProgress.searches)
+        assertEquals(0,outsideProgress.tries)
+        assertEquals(0,outsideProgress.pages)
+        assertFalse(outsideProgress.reused)
+        assertTrue(ResearchEvidence.decode(outside.evidence).none { it.url==requestedArticle })
         assertEquals(3,outside.steps)
-        assertTrue(summary in answers[1] && bodyOnlyFact !in answers[1])
+        assertTrue(summary in notes[1] && bodyOnlyFact !in notes[1])
+        assertFalse("读原文：" in notes[1])
 
         runBlocking {registry.setSwitch("read",false)}
         requestedArticle=article
@@ -299,27 +402,29 @@ class ToolRegistryIntegrationTest {
         assertFalse(disabled.followed)
         assertEquals(3,disabled.steps)
         assertFalse("读原文：" in reviews[2].first)
-        assertTrue(summary in answers[2] && bodyOnlyFact !in answers[2])
-        assertTrue(ResearchEvidence.decode(disabled.evidence).all{it.excerpt.startsWith("搜索摘要（未读原文）")})
+        assertTrue(summary in notes[2] && bodyOnlyFact !in notes[2])
+        assertTrue(ResearchEvidence.decode(disabled.evidence).all{it.excerpt.startsWith("搜索结果")})
         assertEquals(listOf(article),readUrls.toList())
         assertEquals(List(3){"bocha"},searched.map{it.first})
         assertEquals(List(3){"公开书展地点"},searchQueries.toList())
+        assertTrue(searchQueries.none { "只告诉我核对码" in it })
         answers.forEachIndexed { index, input ->
             assertTrue(original(index+1) in input)
             assertTrue((1..3).filter { it!=index+1 }.none { original(it) in input })
         }
     }
-    private fun send(text:String){
+    private fun send(text:String,waitForCompletion:Boolean=true){
         ui.waitUntil(15000){vm.isReadingChat("seed-lin")&&vm.chatInputAvailable&&!vm.summaryGuard("seed-lin",false).sendBlocked}
         ui.onNodeWithTag("message-input").performTextReplacement(text)
         val send=ui.onNodeWithTag("send-message")
         ui.waitUntil(8000){runCatching{send.assertIsEnabled()}.isSuccess}
         send.performSemanticsAction(SemanticsActions.OnClick)
-        fun submittedTurn():ChatTurn? {
-            val id=vm.messages.lastOrNull{it.friendId=="seed-lin"&&it.mine&&it.text==text}?.id ?: return null
-            return vm.turns.singleOrNull{it.friendId=="seed-lin"&&it.userMessageId==id}
-        }
-        ui.waitUntil(30000){submittedTurn()?.let{it.state!=TurnState.PENDING}==true}
-        assertEquals(TurnState.COMPLETED,submittedTurn()?.state)
+        if(!waitForCompletion)return
+        ui.waitUntil(30000){turnOf(text)?.let{it.state!=TurnState.PENDING}==true}
+        assertEquals(TurnState.COMPLETED,turnOf(text)?.state)
+    }
+    private fun turnOf(text:String):ChatTurn? {
+        val id=vm.messages.lastOrNull{it.friendId=="seed-lin"&&it.mine&&it.text==text}?.id ?: return null
+        return vm.turns.singleOrNull{it.friendId=="seed-lin"&&it.userMessageId==id}
     }
 }

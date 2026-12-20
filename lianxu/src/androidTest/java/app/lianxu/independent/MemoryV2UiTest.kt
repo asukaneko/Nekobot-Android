@@ -35,13 +35,15 @@ class MemoryV2UiTest {
         fun swipe(left:Boolean){ui.onNodeWithTag("memory-browser").performTouchInput{swipe(Offset(width*(if(left).8f else .2f),height*.65f),Offset(width*(if(left).2f else .8f),height*.65f),400)}}
         fun scroll()=ui.onNodeWithTag("memory-list").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
         ui.onNodeWithTag("memory-timeline").assertIsDisplayed()
-        ui.onNodeWithTag("memory-tab-hers").assertIsSelected()
-        ui.onNodeWithText("共 ${before.size} 条关于你的事").assertIsDisplayed()
-        ui.onAllNodesWithText("记于 ",substring=true).onFirst().assertExists()
-        ui.onNodeWithTag("memory-list").performScrollToIndex(6);val hers=scroll();assertTrue(hers>0)
+        ui.onNodeWithTag("memory-tab-all").assertIsSelected()
+        ui.onNodeWithText("搜索 ${before.size} 条记忆…").assertIsDisplayed()
+        ui.onNodeWithTag("memory-list").performScrollToIndex(6);val all=scroll();assertTrue(all>0)
+        ui.onNodeWithTag("memory-tab-hers").performClick()
+        ui.onNodeWithTag("memory-list").performScrollToIndex(5);val hers=scroll();assertTrue(hers>0)
         ui.onNodeWithTag("memory-tab-mine").performClick()
         ui.onNodeWithTag("memory-list").performScrollToIndex(7);val mine=scroll();assertTrue(mine>0)
         ui.onNodeWithTag("memory-tab-hers").performClick();assertEquals(hers,scroll(),2f)
+        ui.onNodeWithTag("memory-tab-all").performClick();assertEquals(all,scroll(),2f)
         swipe(false);ui.onNodeWithTag("inner-tab-1").assertIsSelected()
         ui.onNodeWithTag("inner-tab-2").performClick();ui.onNodeWithTag("memory-tab-mine").performClick()
         assertEquals(mine,scroll(),2f)
@@ -60,11 +62,11 @@ class MemoryV2UiTest {
         }
         ui.runOnIdle{vm.open("processing-role","seed-lin")}
         ui.waitUntil(10000){ui.onAllNodesWithTag("memory-review-shortcut").fetchSemanticsNodes().isNotEmpty()}
-        ui.onNodeWithText("1 条提案待确认").assertIsDisplayed()
+        ui.onNodeWithText("1 条待确认",substring=true).assertIsDisplayed()
         ui.onNodeWithTag("memory-review-shortcut").performClick()
         ui.onNodeWithTag("candidate-accept-overview-proposal").performScrollTo().assertExists()
         ui.onNodeWithTag("back").performClick()
-        ui.onNodeWithTag("memory-tab-hers").assertIsSelected()
+        ui.onNodeWithTag("memory-tab-all").assertIsSelected()
         ui.onNodeWithTag("memory-tab-mine").assertExists()
     }
 
@@ -94,7 +96,7 @@ class MemoryV2UiTest {
         ui.onNodeWithTag("memory-lock-toggle").performClick()
         ui.waitUntil(10000){runBlocking{repo.memories(role).first{it.id=="rain"}.locked}}
         ui.onNodeWithTag("back").performClick();ui.onNodeWithTag("memory-timeline").assertExists()
-        ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
+        ui.onNodeWithTag("memory-maintenance").performClick()
         ui.onNodeWithTag("memory-task-status").assertExists()
         ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
         ui.onNodeWithTag("core-budget-warning").assertDoesNotExist()
@@ -118,7 +120,7 @@ class MemoryV2UiTest {
         }
         ui.dismissMemoryMaintenance()
         ui.onNodeWithTag("memory-timeline").assertExists()
-        ui.onNodeWithText("更多").performClick();ui.onNodeWithTag("memory-maintenance").performClick()
+        ui.onNodeWithTag("memory-maintenance").performClick()
         ui.onNodeWithTag("memory-core-goal").assertDoesNotExist()
         ui.onNodeWithTag("memory-rules-open").performClick()
         ui.onNodeWithTag("memory-rules-page").assertExists()

@@ -51,6 +51,13 @@ private enum class ReceiptIcon { Recall, Write, Source, Chevron }
 internal fun ChatToolActivity.belowReply() = state !in setOf("running","staged",ChatToolActivity.SUPERSEDED) &&
     (tool in ChatToolActivity.RECALL_TOOLS || tool=="agent_memory_update")
 
+internal fun visibleReceiptBatches(batches:List<MemoryPill>,hasOtherActivity:Boolean):List<MemoryPill> {
+    val positive=batches.filter{it.savedCount>0}.sortedWith(compareBy<MemoryPill>({it.created},{it.batchId}))
+    if(positive.isNotEmpty())return positive
+    if(hasOtherActivity)return emptyList()
+    return batches.take(1)
+}
+
 internal class ReplyReceipt(
     val recalls: List<ChatToolActivity>,
     val writes: List<ChatToolActivity>,
@@ -63,7 +70,11 @@ internal class ReplyReceipt(
     val hasDetails = recalls.isNotEmpty() || writes.any { it.canOpenMemory || it.detail.isNotBlank() } ||
         batches.any { it.savedCount > 0 } || sources.isNotEmpty()
     val isEmpty = !hasMemory && sources.isEmpty()
-    private val counted = recalls.all { it.state=="success" && !it.recallRefs.isNullOrEmpty() && null !in it.recallRefs } &&
+    /** 真正执行过的回想：跳过和已停止的记录不算命中，也不算没命中。 */
+    private val activeRecalls = recalls.filter { it.state != ChatToolActivity.SKIPPED && it.state != ChatToolActivity.STOPPED }
+    internal val recallsFound = activeRecalls.isNotEmpty() &&
+        activeRecalls.all { it.state=="success" && !it.recallRefs.isNullOrEmpty() && null !in it.recallRefs }
+    private val counted = (recalls.isEmpty() || recallsFound) &&
         writes.all { it.canOpenMemory } && batches.all { it.savedCount>0 }
 
     val summary: String get() {
@@ -87,9 +98,11 @@ internal class ReplyReceipt(
 @Composable internal fun rememberReplyReceipt(activities:List<ChatToolActivity>,research:ResearchTask?,batches:List<MemoryPill>) =
     remember(activities,research,batches) {
         val finished = activities.filter { it.belowReply() }
-        ReplyReceipt(finished.filter { it.tool in ChatToolActivity.RECALL_TOOLS },
-            finished.filter { it.tool=="agent_memory_update" },batches,
-            if (research?.state=="done") ResearchEvidence.decode(research.evidence) else emptyList())
+        val recalls=finished.filter { it.tool in ChatToolActivity.RECALL_TOOLS }
+        val writes=finished.filter { it.tool=="agent_memory_update" }
+        val sources=if (research?.state=="done") ResearchEvidence.decode(research.evidence) else emptyList()
+        ReplyReceipt(recalls,writes,
+            visibleReceiptBatches(batches,recalls.isNotEmpty()||writes.isNotEmpty()||sources.isNotEmpty()),sources)
     }
 
 @Composable internal fun ReceiptChip(receipt:ReplyReceipt,tag:String,modifier:Modifier=Modifier,onClick:(()->Unit)?) {
@@ -135,14 +148,14 @@ internal class ReplyReceipt(
                 .background(Muted.copy(alpha=.35f),RoundedCornerShape(50)))
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Text(title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,color=Ink)
-                IconButton(onClick=onDismiss,modifier=Modifier.testTag("receipt-close").semantics{contentDescription="关闭详情"}) {
+                SoftIconButton(onClick=onDismiss,modifier=Modifier.testTag("receipt-close").semantics{contentDescription="关闭详情"}) {
                     Box(Modifier.size(26.dp).background(Accent,RoundedCornerShape(50)),contentAlignment=Alignment.Center){Text("×",color=Ink,style=MaterialTheme.typography.titleMedium)}
                 }
             }
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=20.dp),
                 verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 if(receipt.recalls.isNotEmpty()) {
-                    val allFound=receipt.recalled>0 && receipt.recalls.all{it.state=="success" && !it.recallRefs.isNullOrEmpty() && null !in it.recallRefs}
+                    val allFound=receipt.recalled>0 && receipt.recallsFound
                     SectionLabel(if(allFound)"想起的回忆（"+receipt.recalled+"）" else "回想记录")
                     val parts by key(receipt.recalls,loadRecall) { produceState<List<RecallContentPart>?>(null) {
                         value=try { loadRecall(receipt.recalls) } catch(e:CancellationException){throw e}

@@ -16,13 +16,22 @@ class HostModelSnapshot(
     val contextTokens: Int?, val outputTokens: Int?, val supportsStream: Boolean = true
 ) {
     internal fun config(): ModelConfig {
-        val provider = ProviderPresets.all.firstOrNull { it.id != "custom" && it.base == baseUrl }?.id ?: "custom"
-        val limits = ModelTokenPolicy.capability(provider, baseUrl, model)
-        val defaults = ModelTokenPolicy.defaults(provider, baseUrl, model)
+        // Host mirrors only ever speak the host's verified OpenAI Chat/Embedding paths. Never map
+        // them onto presets that would select Anthropic/Responses, OpenCode Go session routes or
+        // a different auth header; anything else stays a plain custom OpenAI-compatible config.
+        val endpoint = baseUrl.trim().trimEnd('/')
+        val provider = ProviderPresets.all.firstOrNull { preset ->
+            preset.id !in setOf("custom", "opencode-go", "anthropic", "custom-anthropic", "custom-responses") &&
+                preset.authHeader == "Authorization" && preset.base.isNotBlank() &&
+                preset.base.trim().trimEnd('/') == endpoint
+        }?.id ?: "custom"
+        val limits = ModelTokenPolicy.capability(provider, endpoint, model)
+        val defaults = ModelTokenPolicy.defaults(provider, endpoint, model)
         val context = (contextTokens?.takeIf { it > 0 } ?: defaults.context).coerceIn(4096, limits?.context ?: 2000000)
         val output = (outputTokens?.takeIf { it > 0 } ?: minOf(defaults.chat, context / 4))
             .coerceIn(1, minOf(context - 1, limits?.maxOutput ?: ModelTokenPolicy.MAX_OUTPUT))
-        return ModelConfig("host-" + stableDigest(hostId).take(24), name, provider, baseUrl, model, context, output, streamReplies = supportsStream)
+        return ModelConfig("host-" + stableDigest(hostId).take(24), name, provider, endpoint, model, context, output,
+            streamReplies = supportsStream, embedding = purpose == ModelPurpose.EMBEDDING.key)
     }
 }
 

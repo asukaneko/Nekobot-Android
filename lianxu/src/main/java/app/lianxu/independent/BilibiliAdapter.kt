@@ -27,6 +27,8 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
         private const val popular = "https://api.bilibili.com/x/web-interface/popular"
         private const val meta = "仅标题与简介（无公开字幕）"
         private const val excerptLimit = 1200
+        /** 字幕正文在内存里留到这么多字，卡片摘录仍只用 [excerptLimit]。 */
+        private const val captionLimit = 12_000
 
         private fun isVideoPage(url: HttpUrl) = url.host in pages && url.port == 443 &&
             url.pathSegments.let { (it.size==2 || it.size==3 && it.last().isEmpty()) && it[0]=="video" && bv.matches(it[1]) }
@@ -35,8 +37,19 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
             val url = try { PublicWeb.url(text) } catch (_: IOException) { return null }
             return if (isVideoPage(url)) url.pathSegments[1] else null
         }
-        fun evidence(id: String, title: String, level: String, text: String): ResearchEvidence =
-            ResearchEvidence(title.take(160), "https://www.bilibili.com/video/$id/", ("$level："+text).take(excerptLimit))
+        /** 字幕、简介这类文字证据都带上原文，摘录只用于卡片；层级写明是字幕还是标题简介。 */
+        fun evidence(id: String, title: String, level: String, text: String): ResearchEvidence {
+            val full = "$level：" + text
+            val excerpt = if (full.length <= excerptLimit) full
+            else full.take(excerptLimit - 1).trimEnd { it.isHighSurrogate() } + "…"
+            return ResearchEvidence(
+                title.take(160),
+                "https://www.bilibili.com/video/$id/",
+                excerpt,
+                body = ResearchArticle.normalize(text).take(ResearchArticle.MAX_TEXT),
+                layer = level,
+            )
+        }
     }
 
     override suspend fun probe(): Unit = withContext(Dispatchers.Default) {
@@ -55,7 +68,7 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
     } }
 
     private fun request(url: HttpUrl) = Request.Builder().url(url)
-        .header("User-Agent","Lianxu/1.0.8 (public read-only)")
+        .header("User-Agent","Lianxu/2.0.0 (public read-only)")
         .header("Referer","https://www.bilibili.com/").build()
 
     private suspend fun search(keyword: String): List<ResearchEvidence> {
@@ -179,9 +192,8 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
                         append("只读到字幕文字，未观看视频画面。字幕节选：")
                     }
                     val level = "已读公开字幕"
-                    val remaining = excerptLimit - level.length - 1 - intro.length
-                    val sample = if (text.length <= remaining) text else text.take(remaining-1).trimEnd { it.isHighSurrogate() }+"…"
-                    return evidence(id,title,level,intro+sample)
+                    // 原文整份留在内存里按段读，卡片摘录照样只取前 1200 字。
+                    return evidence(id,title,level,intro+text)
                 }
                 status = "本次公开字幕地址未返回可读字幕正文；未观看视频画面。"
             } catch (denied: BilibiliDenied) {
@@ -213,9 +225,9 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
                 val line = lines.optJSONObject(i)?.text("content").orEmpty()
                 if (line.isNotBlank()) {
                     if (isNotEmpty()) append(' ')
-                    append(line.take(1200-length))
+                    append(line.take(captionLimit-length))
                 }
-                if (length >= 1200) break
+                if (length >= captionLimit) break
             }
         }
     }
@@ -234,8 +246,8 @@ internal class BilibiliAdapter(private val wire: PublicWebTransport = PublicWebT
                 val spoken = Ksoup.parseBodyFragment(lines.drop(at+1).joinToString(" ")).text().trim()
                 if (spoken.isEmpty()) continue
                 if (isNotEmpty()) append(' ')
-                append(spoken.take(1200-length))
-                if (length >= 1200) break
+                append(spoken.take(captionLimit-length))
+                if (length >= captionLimit) break
             }
         }
     }

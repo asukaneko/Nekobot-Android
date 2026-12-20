@@ -45,12 +45,15 @@ class RetiredRelationshipAndroidTest {
             val messages=store.messages()
             val memories=ProcessingRepository(store).memories("a")
             val db=store.writableDatabase
+            // 迁移必须到达产品当前的 schema（与 versionEightUpgradeDeletesOnlySixDimensionalData 同一写法），
+            // 不写死当时退役两张历史表时的 v26。
+            val currentVersion=db.version
             retiredHistory.forEach {
                 db.execSQL("CREATE TABLE $it(body TEXT)")
                 db.execSQL("INSERT INTO $it VALUES('旧内容')")
             }
             db.version=21;store.close();store=Store(context,name)
-            assertEquals(25,store.readableDatabase.version)
+            assertEquals(currentVersion,store.readableDatabase.version)
             retiredHistory.forEach {
                 assertFalse(store.readableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE name=?",arrayOf(it)).use { row->row.moveToFirst() })
             }
