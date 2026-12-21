@@ -803,10 +803,7 @@ class AIPipeline {
                 ?: ""
             @Suppress("UNCHECKED_CAST")
             ctx.usage = (response["usage"] as? Map<String, Any>) ?: emptyMap()
-            if (ctx.metadata[AGENT_METADATA_DEGRADED] != true) {
-                ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.FINAL_RESPONSE.name
-                ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = true
-            }
+            finishWithoutTools(ctx, response["finish_reason"] as? String)
             com.nekobot.app.data.local.LocalLogger.i(TAG, R.string.log_pipe_simple_call_done, ctx.finalContent.length)
         } catch (e: kotlinx.coroutines.CancellationException) {
             if (ctx.shouldStop()) {
@@ -1190,6 +1187,17 @@ class AIPipeline {
         AgentLoopExitReason.FINAL_RESPONSE -> ""
     }
 
+    private fun finishWithoutTools(ctx: PipelineContext, finishReason: String?) {
+        if (ctx.metadata[AGENT_METADATA_DEGRADED] == true) return
+        val reason = classifyPlainResponse(ctx.finalContent, finishReason)
+        ctx.metadata[AGENT_METADATA_EXIT_REASON] = reason.name
+        ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = reason == AgentLoopExitReason.FINAL_RESPONSE
+        if (reason != AgentLoopExitReason.FINAL_RESPONSE) {
+            ctx.error = agentOutcomeContent(reason)
+            if (ctx.finalContent.isBlank()) ctx.finalContent = ctx.error.orEmpty()
+        }
+    }
+
     /** 运行流式模型调用 */
     private fun runStreaming(
         ctx: PipelineContext,
@@ -1202,6 +1210,7 @@ class AIPipeline {
         val fullReasoning = StringBuilder()
         val streamStart = System.nanoTime()
         var ttftMs: Double? = null
+        var finishReason: String? = null
 
         try {
             val events = streamer(ctx.messages, ctx.shouldStop())
@@ -1210,6 +1219,7 @@ class AIPipeline {
 
                 // 提取模型追踪信息
                 extractModelTrace(ctx, event)
+                (event["finish_reason"] as? String)?.takeIf(String::isNotBlank)?.let { finishReason = it }
 
                 @Suppress("UNCHECKED_CAST")
                 val usage = (event["usage"] as? Map<String, Any>)
@@ -1251,10 +1261,7 @@ class AIPipeline {
 
         ctx.finalContent = fullContent.toString()
         ctx.finalReasoning = fullReasoning.toString()
-        if (ctx.error == null && !ctx.shouldStop() && ctx.metadata[AGENT_METADATA_DEGRADED] != true) {
-            ctx.metadata[AGENT_METADATA_EXIT_REASON] = AgentLoopExitReason.FINAL_RESPONSE.name
-            ctx.metadata[AGENT_METADATA_COMPLETION_VERIFIED] = true
-        }
+        if (ctx.error == null && !ctx.shouldStop()) finishWithoutTools(ctx, finishReason)
         if (ctx.shouldStop()) {
             markStopped(ctx)
         }

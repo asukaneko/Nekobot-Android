@@ -120,7 +120,8 @@ data class TaskFileObservation(
     val readable: Boolean,
     val text: String? = null,
     val sizeBytes: Long = 0L,
-    val failure: String? = null
+    val failure: String? = null,
+    val sha256: String? = null
 )
 
 interface TaskVerificationEnvironment {
@@ -134,7 +135,7 @@ class WorkspaceTaskVerificationEnvironment(
     workspaceRoot: File?,
     sharedWorkspaceRoot: File? = null
 ) : TaskVerificationEnvironment {
-    private val paths = AgentWorkspacePaths(workspaceRoot, sharedWorkspaceRoot)
+    internal val paths = AgentWorkspacePaths(workspaceRoot, sharedWorkspaceRoot)
 
     override fun read(path: String): TaskFileObservation {
         val target = paths.resolve(path)
@@ -143,7 +144,20 @@ class WorkspaceTaskVerificationEnvironment(
         if (!target.isFile) return TaskFileObservation(true, false, failure = "目标不是文件")
         val size = runCatching { target.length() }.getOrDefault(0L)
         if (size > MAX_VERIFY_BYTES) {
-            return TaskFileObservation(true, false, sizeBytes = size, failure = "文件过大，无法自动核验")
+            // 大文件只流式计算版本，不把整个文件读入内存。
+            val digest = runCatching {
+                val hash = MessageDigest.getInstance("SHA-256")
+                target.inputStream().buffered().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        hash.update(buffer, 0, count)
+                    }
+                }
+                hash.digest().joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+            return TaskFileObservation(true, false, sizeBytes = size, failure = "文件过大，无法自动核验", sha256 = digest)
         }
         return runCatching {
             val bytes = target.readBytes()
@@ -151,7 +165,8 @@ class WorkspaceTaskVerificationEnvironment(
                 exists = true,
                 readable = true,
                 text = bytes.toString(Charsets.UTF_8),
-                sizeBytes = bytes.size.toLong()
+                sizeBytes = bytes.size.toLong(),
+                sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
             )
         }.getOrElse {
             TaskFileObservation(true, false, sizeBytes = size, failure = "文件无法读取")
@@ -275,8 +290,8 @@ class TaskConditionVerifier(
         )
         val observation = environment.read(path)
         if (!observation.exists) return failed("文件不存在")
-        if (!observation.readable) return failed(observation.failure ?: "文件无法读取")
-        val actual = sha256(observation.text.orEmpty())
+        if (!observation.readable && observation.sha256 == null) return failed(observation.failure ?: "文件无法读取")
+        val actual = observation.sha256 ?: sha256(observation.text.orEmpty())
         if (!actual.equals(expected, ignoreCase = true)) {
             return failed("文件内容与本次写入不一致")
         }
@@ -382,16 +397,26 @@ class TaskConditionVerifier(
  */
 object TaskContractBuilder {
     private val actionPattern = Regex(
-        "(生成|创建|写入|保存|输出|导出|修改|更新|编辑|补全|修复|" +
-            "generate|create|write|save|output|export|update|edit|fix)",
+        """生成|创建|写入|保存|输出|导出|修改|更新|编辑|补全|修复|\b(?:generate|create|write|save|output|export|update|edit|fix)\b""",
         RegexOption.IGNORE_CASE
     )
-    private val negativePattern = Regex(
-        "(不要|禁止|别|勿|do not|don't|never).{0,12}(生成|创建|写入|保存|输出|修改|更新|编辑)",
+    private val nonAction = Regex(
+        """不要|禁止|别|勿|如何|怎么|解释|说明一下|演示如何|\b(?:do\s+not|don't|never|without|explain|how\s+(?:do|to|can|would))\b""",
         RegexOption.IGNORE_CASE
     )
+    private val inputMarker = Regex(
+        """读取|参考|根据|来自|使用|从|\b(?:read|from|using|based\s+on|input\s+file)\b""", RegexOption.IGNORE_CASE
+    )
+    private val cancelGoal = Regex(
+        """取消(?:之前的|原来的|文件|生成|写入|任务|要求)|放弃(?:之前|原有|文件|任务)|不再(?:需要|生成|创建)|\b(?:cancel|drop|forget)\s+(?:the\s+)?(?:previous|original|file|task|request)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val replaceGoal = Regex("""改为|改成|取代|\b(?:instead|replace)\b""", RegexOption.IGNORE_CASE)
+
+    fun replacesGoal(request: String): Boolean = cancelGoal.containsMatchIn(request) || replaceGoal.containsMatchIn(request)
+
     private val filePattern = Regex(
-        "(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\\.(?:" +
+        "(?<![A-Za-z0-9_./-])((?:/workspace/|shared://)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\\.(?:" +
             "json|jsonl|md|txt|csv|tsv|xml|yaml|yml|kt|kts|java|py|js|ts|tsx|jsx|html|htm|" +
             "css|scss|sql|sh|gradle|properties|toml|ini|log|pdf|docx|xlsx|pptx|zip" +
             "))(?![A-Za-z0-9_./-])",
@@ -414,14 +439,19 @@ object TaskContractBuilder {
             .map(String::trim)
             .filter(String::isNotBlank)
             .forEach { sentence ->
-                if (!actionPattern.containsMatchIn(sentence) || negativePattern.containsMatchIn(sentence)) {
-                    return@forEach
-                }
+                // 每个文件只归属它前面的动作，避免把输入文件当成交付物。
                 val paths = filePattern.findAll(sentence)
+                    .filter { match ->
+                        val before = sentence.take(match.range.first)
+                        val action = actionPattern.findAll(before).lastOrNull() ?: return@filter false
+                        val prefix = before.take(action.range.first).substringAfterLast('，').substringAfterLast(',')
+                        !nonAction.containsMatchIn(prefix) && !cancelGoal.containsMatchIn(prefix) &&
+                            !inputMarker.containsMatchIn(before.substring(action.range.last + 1))
+                    }
                     .map { it.groupValues[1] }
                     .map(::sanitizeTaskPath)
                     .filter { path ->
-                        path.isNotBlank() && !path.contains("://") && !path.startsWith("/")
+                        path.isNotBlank()
                     }
                     .distinct()
                     .toList()
@@ -542,15 +572,19 @@ object TaskContractBuilder {
 /** 仅保留工作区相对路径，避免把设备绝对路径写入契约。 */
 internal fun sanitizeTaskPath(raw: String): String {
     val trimmed = raw.trim().replace('\\', '/')
-    if (trimmed.isBlank()) return ""
-    if (trimmed.startsWith("shared://", ignoreCase = true)) {
-        return "shared://" + trimmed.substring("shared://".length).removePrefix("/")
+    val shared = trimmed.startsWith("shared://", ignoreCase = true)
+    val relative = if (shared) trimmed.substringAfter("://") else trimmed.removePrefix("/workspace/")
+    if (relative.startsWith('/') || ':' in relative || '\u0000' in relative) return ""
+    val segments = mutableListOf<String>()
+    for (segment in relative.split('/')) {
+        when (segment) {
+            "", "." -> Unit
+            ".." -> if (segments.isEmpty()) return "" else segments.removeAt(segments.lastIndex)
+            else -> segments += segment
+        }
     }
-    val withoutWorkspace = trimmed.removePrefix("/workspace/").removePrefix("workspace/")
-    if (withoutWorkspace.startsWith("/")) {
-        return withoutWorkspace.substringAfterLast('/')
-    }
-    return withoutWorkspace.trimStart('/')
+    if (segments.isEmpty()) return ""
+    return (if (shared) "shared://" else "") + segments.joinToString("/")
 }
 
 /** 给工具结果增加当前写操作的必要前提条件，并替换同一路径旧的写条件。 */
@@ -679,23 +713,31 @@ class AgentTaskAcceptanceController(
     fun ensureContract(userRequest: String, goalRevision: Int = currentGoalRevision()) {
         if (contract != null) return
         val built = TaskContractBuilder.build(userRequest, goalRevision, nowMs())
-        contract = built
         persist(built)
+        contract = built
     }
 
     @Synchronized
     fun reviseGoal(userRequest: String, goalRevision: Int = currentGoalRevision() + 1): TaskContract {
-        val revised = TaskContractBuilder.build(userRequest, goalRevision, nowMs())
-        if (revised.conditions.isEmpty()) {
-            return contract ?: revised
-        }
+        val requested = TaskContractBuilder.build(userRequest, goalRevision, nowMs())
+        val replace = TaskContractBuilder.replacesGoal(userRequest)
+        if (!replace && requested.conditions.isEmpty()) return contract ?: requested
+        val prior = if (replace) emptyList() else contract?.conditions.orEmpty()
+        val revised = requested.copy(
+            conditions = (requested.conditions + prior)
+                .distinctBy { it.verification to it.parameters["path"] }
+                .mapIndexed { index, item ->
+                    item.copy(id = "cond-$index-${item.verification}", goalRevision = goalRevision,
+                        status = TaskConditionStatuses.PENDING, observed = null, evidenceRefs = emptyList())
+                }
+        )
+        persist(revised)
         contract = revised
         lastPassedIds = emptySet()
         lastFailedIds = emptySet()
         lastEvidenceRefs = emptySet()
         observedEvidenceRefs.clear()
         lastVerdict = null
-        persist(revised)
         return revised
     }
 
@@ -717,8 +759,8 @@ class AgentTaskAcceptanceController(
             observedEvidenceRefs += "tool:${toolName.ifBlank { "unknown" }}#${fingerprint.take(16)}"
         }
         if (updated !== contract) {
-            contract = updated
             persist(updated)
+            contract = updated
         }
     }
 
@@ -733,7 +775,6 @@ class AgentTaskAcceptanceController(
             conditions = current.conditions.map(verifier::verify),
             updatedAt = nowMs()
         )
-        contract = evaluated
         val unresolved = operationController?.unresolvedForTask()?.map { it.operationId }.orEmpty()
         val required = evaluated.requiredConditions()
         val failed = required.filter { it.status == TaskConditionStatuses.FAIL }.map { it.id }
@@ -757,8 +798,9 @@ class AgentTaskAcceptanceController(
             completed = status == TaskVerdictStatuses.NOT_EVALUATED ||
                 status == TaskVerdictStatuses.PASSED
         )
-        lastVerdict = verdict
         persist(evaluated)
+        contract = evaluated
+        lastVerdict = verdict
         return verdict
     }
 
@@ -846,7 +888,7 @@ class AgentTaskAcceptanceController(
     private fun currentGoalRevision(): Int = contract?.goalRevision ?: 0
 
     private fun persist(updated: TaskContract) {
-        store?.save(scope.rootRunId, scope.generation, updated)
+        check(store?.save(scope.rootRunId, scope.generation, updated) != false) { "验收条件未保存，任务可能已切换代次" }
     }
 }
 

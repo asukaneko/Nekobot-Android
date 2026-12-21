@@ -17,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -102,12 +101,14 @@ internal fun MessageBubbleSegment(
 
     val target by rememberUpdatedState(message)
     var coordinates by remember(segmentKey) {
-        mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy())
+        mutableStateOf<LayoutCoordinates?>(null)
     }
+    // 坐标对象会被复用。仅当窗口中的实际位置改变时才刷新菜单，避免布局反复触发重组。
+    var bubbleBounds by remember(segmentKey) { mutableStateOf<IntRect?>(null) }
     val toolbar = remember(menuState, segmentKey) {
         object : TextContextMenuProvider {
             fun open(selection: TextContextMenuDataProvider?) =
-                MessageMenu(target, { coordinates }, selection).also { menuState.current = it }
+                MessageMenu(target, { bubbleBounds?.let { coordinates } }, selection).also { menuState.current = it }
 
             override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
                 val menu = open(dataProvider)
@@ -125,7 +126,10 @@ internal fun MessageBubbleSegment(
     CompositionLocalProvider(LocalTextContextMenuToolbarProvider provides toolbar) {
         SelectionContainer(
             modifier = modifier
-                .onGloballyPositioned { coordinates = it }
+                .onGloballyPositioned {
+                    coordinates = it
+                    bubbleBounds = it.boundsInWindow().roundToIntRect()
+                }
                 .semantics { onLongClick { toolbar.open(null); true } }
                 .pointerInput(toolbar) {
                     // 文字长按会消费抬起事件。仅在气泡留白等未处理长按的位置补充消息菜单。

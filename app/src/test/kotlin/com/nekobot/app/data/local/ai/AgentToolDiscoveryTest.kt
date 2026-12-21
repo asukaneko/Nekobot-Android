@@ -7,6 +7,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentToolDiscoveryTest {
+    @Test
+    fun readOnlyExposureAndDispatchAgreeOnExternalActions() {
+        val scope = AgentToolPermissionScope.all().without(setOf(AgentToolPermission.WRITE))
+        for (id in listOf("send_message", "send_sticker", "browser_use", "workspace_send_file")) {
+            assertFalse(id, scope.allows(id))
+            assertFalse(id, AgentTaskCoordination.allowedInReadOnlyTask(id))
+        }
+        for (id in listOf("tool_search", "agent_evidence_read")) {
+            assertTrue(id, scope.allows(id))
+            assertTrue(id, AgentTaskCoordination.allowedInReadOnlyTask(id))
+            assertTrue(id, id in SessionToolCatalog.staticToolIds)
+            assertTrue(id, com.nekobot.app.ui.components.toolNameResId(id) != 0)
+            assertTrue(id, com.nekobot.app.ui.components.toolDescResId(id) != 0)
+        }
+    }
+
 
     private fun definition(name: String, description: String): Map<String, Any> =
         mapOf(

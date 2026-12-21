@@ -757,7 +757,7 @@ interface AgentRunDao {
     )
 
     @Query("DELETE FROM local_agent_runs WHERE session_id = :sessionId AND run_id = :runId AND recovery_generation = :generation")
-    suspend fun deleteRunForGeneration(sessionId: String, runId: String, generation: Int)
+    suspend fun deleteRunForGeneration(sessionId: String, runId: String, generation: Int): Int
 }
 
 /**
@@ -777,6 +777,9 @@ interface AgentToolMessageDao {
 
     @Query("DELETE FROM local_agent_tool_messages WHERE session_id = :sessionId AND id = :id")
     suspend fun deleteById(sessionId: String, id: Long)
+
+    @Query("SELECT run_id FROM local_agent_tool_messages WHERE session_id = :sessionId AND storage_format = 0 ORDER BY id DESC LIMIT 1")
+    suspend fun latestLegacyRunId(sessionId: String): String?
 
     /** 按写入顺序返回整轮工具消息，用于中断恢复；同一 run 的所有恢复代次都保留。 */
     @Query("SELECT * FROM local_agent_tool_messages WHERE session_id = :sessionId AND run_id = :runId ORDER BY id ASC")

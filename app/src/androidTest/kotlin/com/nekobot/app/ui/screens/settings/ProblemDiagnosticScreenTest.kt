@@ -9,6 +9,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -25,7 +26,11 @@ import java.util.UUID
 import java.util.zip.ZipFile
 
 class ProblemDiagnosticScreenTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    // 诊断收集和 ZIP 写入都会切换到 IO，避免返回时在工作线程直接重组。
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(
+        effectContext = kotlinx.coroutines.test.StandardTestDispatcher()
+    )
     private val id = "diagnostic-${UUID.randomUUID()}"
     private val question = "$id-question"
     private val answer = "$id-answer"
@@ -113,11 +118,26 @@ class ProblemDiagnosticScreenTest {
             capture("chat-menu")
             compose.onNodeWithTag("message-action-diagnostic").performClick()
             compose.waitUntil(8000) { compose.onAllNodesWithTag("problem-diagnostic-form-title").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("problem-diagnostic-list").performScrollToNode(hasTestTag("problem-diagnostic-include-text"))
+            compose.onNodeWithTag("problem-diagnostic-list").reveal(hasTestTag("problem-diagnostic-include-text"))
             compose.onNodeWithTag("problem-diagnostic-include-text").assertIsOff()
             capture("chat-entry")
         } finally { runBlocking { db().sessionDao().deleteById(id) } }
     }
+    private fun SemanticsNodeInteraction.reveal(target: SemanticsMatcher) {
+        // 在标准调度器下逐帧推进滚动，等待异步 ScrollBy 真正更新视口。
+        performScrollToIndex(0)
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitUntil(10_000) {
+            val viewport = fetchSemanticsNode().boundsInRoot
+            val item = compose.onAllNodes(target).fetchSemanticsNodes().firstOrNull()
+            val distance = if (item == null) viewport.height * 0.8f
+                else item.positionInRoot.y + item.size.height / 2f - viewport.center.y
+            performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, distance) }
+            compose.mainClock.advanceTimeByFrame()
+            item != null && compose.onNode(target).isDisplayed()
+        }
+    }
+
     private fun page(dark:Boolean,scale:Float) {
         runBlocking { seed() }
         try {
@@ -129,44 +149,46 @@ class ProblemDiagnosticScreenTest {
                 }
             }
             val list=compose.onNodeWithTag("problem-diagnostic-list")
-            list.performScrollToNode(hasTestTag("problem-diagnostic-include-text"))
+            list.reveal(hasTestTag("problem-diagnostic-include-text"))
             compose.onNodeWithTag("problem-diagnostic-include-text").assertIsOff()
             list.performScrollToIndex(0)
             capture("${if(dark) "dark-large" else "light"}-form")
-            list.performScrollToNode(hasTestTag("problem-diagnostic-preview"))
+            list.reveal(hasTestTag("problem-diagnostic-preview"))
             compose.onNodeWithTag("problem-diagnostic-preview").performClick()
             compose.waitUntil(8000) { compose.onAllNodesWithTag("problem-diagnostic-preview-title").fetchSemanticsNodes().isNotEmpty() }
-            list.performScrollToNode(hasTestTag("problem-diagnostic-file-诊断记录.json"))
+            list.reveal(hasTestTag("problem-diagnostic-file-诊断记录.json"))
             compose.onNodeWithTag("problem-diagnostic-file-诊断记录.json").assertIsDisplayed()
-            list.performScrollToNode(hasTestTag("problem-diagnostic-save"))
+            list.reveal(hasTestTag("problem-diagnostic-save"))
             compose.onNodeWithTag("problem-diagnostic-save").assertIsDisplayed()
             capture("${if(dark) "dark-large" else "light"}-preview")
             if (!dark) {
                 compose.onNodeWithTag("problem-diagnostic-save").performClick()
                 val automation=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
                 val deadline=android.os.SystemClock.elapsedRealtime()+10000
-                while (android.os.SystemClock.elapsedRealtime()<deadline && automation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui")!=true)
+                while (android.os.SystemClock.elapsedRealtime()<deadline && automation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui")!=true) {
+                    compose.mainClock.advanceTimeByFrame()
                     android.os.SystemClock.sleep(50)
+                }
                 assertTrue("Android file picker did not open",automation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui")==true)
                 assertTrue(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
                 compose.waitUntil(5000) { compose.onAllNodesWithTag("problem-diagnostic-busy").fetchSemanticsNodes().isEmpty() }
-                list.performScrollToNode(hasTestTag("problem-diagnostic-save"))
+                list.reveal(hasTestTag("problem-diagnostic-save"))
                 compose.onNodeWithTag("problem-diagnostic-save").assertIsEnabled()
             }
-            list.performScrollToNode(hasText(localized.getString(com.nekobot.app.R.string.problem_diag_adjust)))
+            list.reveal(hasText(localized.getString(com.nekobot.app.R.string.problem_diag_adjust)))
             compose.onNodeWithText(localized.getString(com.nekobot.app.R.string.problem_diag_adjust)).performClick()
-            list.performScrollToNode(hasTestTag("problem-diagnostic-include-text"))
+            list.reveal(hasTestTag("problem-diagnostic-include-text"))
             compose.onNodeWithTag("problem-diagnostic-include-text").performClick()
-            list.performScrollToNode(hasTestTag("problem-diagnostic-preview"))
+            list.reveal(hasTestTag("problem-diagnostic-preview"))
             compose.onNodeWithTag("problem-diagnostic-preview").performClick()
             compose.waitUntil(8000) { compose.onAllNodesWithTag("problem-diagnostic-preview-title").fetchSemanticsNodes().isNotEmpty() }
-            list.performScrollToNode(hasTestTag("problem-diagnostic-file-本次资料.txt"))
+            list.reveal(hasTestTag("problem-diagnostic-file-本次资料.txt"))
             compose.onNodeWithTag("problem-diagnostic-file-本次资料.txt").performClick()
-            list.performScrollToNode(hasText("PRIVATE-ANSWER",substring=true))
+            list.reveal(hasText("PRIVATE-ANSWER",substring=true))
             compose.onNodeWithText("PRIVATE-ANSWER",substring=true).assertExists()
             capture("${if(dark) "dark-large" else "light"}-details")
             if (!dark) {
-                list.performScrollToNode(hasTestTag("problem-diagnostic-save"))
+                list.reveal(hasTestTag("problem-diagnostic-save"))
                 compose.onNodeWithTag("problem-diagnostic-save").performClick()
                 val automation=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
                 var clicked=false
@@ -179,7 +201,7 @@ class ProblemDiagnosticScreenTest {
                         if(button!=null) clicked=if(button.isClickable) button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
                             else button.parent?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)==true
                     }
-                    if(!clicked) android.os.SystemClock.sleep(50)
+                    if(!clicked) { compose.mainClock.advanceTimeByFrame(); android.os.SystemClock.sleep(50) }
                 }
                 assertTrue("Android save action was unavailable",clicked)
                 compose.waitUntil(10000) { compose.onAllNodesWithTag("problem-diagnostic-save").fetchSemanticsNodes().any {

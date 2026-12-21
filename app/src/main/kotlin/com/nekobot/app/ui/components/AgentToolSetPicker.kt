@@ -318,6 +318,8 @@ internal fun toolNameResId(id: String): Int = when (id) {
     "agent_recall_search" -> R.string.tool_name_agent_recall_search
     "agent_history_search" -> R.string.tool_name_agent_history_search
     "agent_history_read" -> R.string.tool_name_agent_history_read
+    "tool_search" -> R.string.tool_name_tool_search
+    "agent_evidence_read" -> R.string.tool_name_agent_evidence_read
     "todo_write" -> R.string.tool_name_todo_write
     "ask_user_question" -> R.string.tool_name_ask_user_question
     "request_environment_variables" -> R.string.tool_name_request_environment_variables
@@ -451,6 +453,8 @@ internal fun toolDescResId(id: String): Int = when (id) {
     "agent_recall_search" -> R.string.tool_desc_agent_recall_search
     "agent_history_search" -> R.string.tool_desc_agent_history_search
     "agent_history_read" -> R.string.tool_desc_agent_history_read
+    "tool_search" -> R.string.tool_desc_tool_search
+    "agent_evidence_read" -> R.string.tool_desc_agent_evidence_read
     "todo_write" -> R.string.tool_desc_todo_write
     "todo_read" -> R.string.tool_desc_todo_read
     "ask_user_question" -> R.string.tool_desc_ask_user_question

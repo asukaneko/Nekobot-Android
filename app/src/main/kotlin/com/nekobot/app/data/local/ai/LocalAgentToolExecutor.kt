@@ -32,6 +32,7 @@ internal val localExecutableToolIds = setOf(
     "plugin_use",
     "get_date_time",
     "tool_search",
+    "agent_evidence_read",
     "todo_write",
     "todo_read",
     "ask_user_question",

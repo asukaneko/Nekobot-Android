@@ -316,7 +316,7 @@ internal class LocalPipelineCallbacks(
         val content = message["content"] as? String ?: return null
         val toolName = (message["name"] as? String).orEmpty()
         // 截图、图片识别和原始网页默认不长期留存为证据正文。
-        if (toolName == "android_screenshot" || toolName == "read_image" || toolName.startsWith("browser_")) {
+        if (toolName == "agent_evidence_read" || toolName == "android_screenshot" || toolName == "read_image" || toolName.startsWith("browser_")) {
             return null
         }
         if (content.toByteArray(Charsets.UTF_8).size < AGENT_EVIDENCE_MIN_STORE_BYTES) return null
@@ -330,7 +330,7 @@ internal class LocalPipelineCallbacks(
             taskId = runId,
             operationId = operationId,
             rawContent = content,
-            sourceVersion = "tool-result"
+            sourceVersion = "tool-result:$toolName"
         )
         return (result as? AgentEvidenceWriteResult.Stored)?.record?.evidenceId
     }
@@ -860,18 +860,13 @@ internal class LocalPipelineCallbacks(
     /** 读取本轮逐条落库的工具轨迹；非 Agent 会话或没有未完成轮次时返回空。 */
     private fun loadDurableAgentToolHistory(isAgentSession: Boolean): List<Map<String, Any>> {
         if (!isAgentSession) return emptyList()
-        val runId = agentRunId
-        val decoded = kotlinx.coroutines.runBlocking {
-            if (runId != null) {
-                // 主任务恢复后使用新代次；旧代次的轨迹已经通过 marker 恢复进上下文。
-                agentToolMessageDao.listBySessionGeneration(session.id, runId, agentRunGeneration)
-            } else {
-                emptyList()
-            }
-        }.mapNotNull { row -> decodeAgentToolMessageRow(row.payload) }
-        // 中断可能停在一批工具执行中间：末尾未完成的 tool_calls 块必须丢弃，
-        // 否则下一轮请求会出现"tool_calls 没有对应 tool 响应"的非法序列。
-        return dropIncompleteAgentTail(decoded)
+        return kotlinx.coroutines.runBlocking {
+            val current = agentRunDao.getBySession(session.id)
+            val runId = agentRunId ?: current?.runId
+                ?: agentToolMessageDao.latestLegacyRunId(session.id) ?: return@runBlocking emptyList()
+            val generation = if (agentRunId == null) current?.recoveryGeneration ?: 1 else agentRunGeneration
+            db.recoveredToolHistory(session.id, runId, generation)
+        }
     }
 
     /**
@@ -1238,8 +1233,11 @@ internal class LocalPipelineCallbacks(
                     else -> {
                         // 本轮正常结束：检查点与逐条落库的工具轨迹都不再需要，
                         // 后续轮次改用这条助手消息上的 tool_call_history。
-                        agentRunDao.deleteRunForGeneration(session.id, runId, agentRunGeneration)
-                        agentToolMessageDao.deleteBySessionGeneration(session.id, runId, agentRunGeneration)
+                        db.withTransaction {
+                            if (agentRunDao.deleteRunForGeneration(session.id, runId, agentRunGeneration) == 1) {
+                                agentToolMessageDao.deleteByRun(session.id, runId)
+                            }
+                        }
                     }
                 }
                 val exitReason = resolveAgentRunExitReason(ctx)
@@ -2221,6 +2219,7 @@ internal class LocalPipelineCallbacks(
 
     override fun agentToolEvidenceReference(ctx: PipelineContext, message: Map<String, Any>): String? {
         val runId = agentRunId ?: return null
+        if (isSessionToolEnabled?.invoke("agent_evidence_read") != true) return null
         val operationId = (message["tool_call_id"] as? String)?.takeIf(String::isNotBlank) ?: return null
         if (!isCurrentAgentRunGeneration()) return null
         val record = agentHistoryDao.evidenceForOperation(runId, operationId) ?: return null
@@ -2679,6 +2678,21 @@ internal class LocalPipelineCallbacks(
                 guard.read("main") { executeToolWithPolicies(toolName, args, toolContext) }
             } else guard.read(owner) { executeToolWithPolicies(toolName, args, toolContext) }
         }
+        // 子任务在启动时取得声明范围的锁。主任务按实际写操作取锁，避免与后台任务并发覆盖。
+        if (owner == null && agentRunId != null) {
+            val keys = AgentTaskCoordination.inferredWriteTargets(toolName, args, subagentVerificationEnvironment.paths)
+            if (keys.isNotEmpty()) {
+                val permit = AgentTaskResourceLockRegistry.forSession(session.id).acquire(agentRunId, keys)
+                try {
+                    if (generationController.isStopped || !isCurrentAgentRunGeneration()) {
+                        return mapOf("success" to false, "_operation_state" to AgentOperationStates.CANCELLED)
+                    }
+                    return executeToolWithPolicies(toolName, args, toolContext)
+                } finally {
+                    permit.release()
+                }
+            }
+        }
         return executeToolWithPolicies(toolName, args, toolContext)
     }
 
@@ -2716,6 +2730,19 @@ internal class LocalPipelineCallbacks(
         }
         if (toolName in subagentToolIds) {
             return executeSubagentTool(toolName, args, toolContext)
+        }
+        if (toolName == "agent_evidence_read") {
+            val run = agentRunId
+            if (run == null || ownerSubagentTaskId != null || !isCurrentAgentRunGeneration()) {
+                return mapOf("success" to false, "error" to "当前任务无可用证据")
+            }
+            val id = args["evidence_id"]?.toString().orEmpty()
+            val origin = agentHistoryDao.evidence(id)?.sourceVersion?.substringAfter("tool-result:", "")
+            val authorized = !origin.isNullOrBlank() && isSessionToolEnabled.invoke(origin) &&
+                toolAccess?.currentScope()?.allows(origin) != false
+            val access = AgentEvidenceAccess(db.dbName, session.id, run, run, authorized)
+            return agentEvidenceStore?.readPage(id, access, (args["offset"] as? Number)?.toInt() ?: 0)
+                ?: mapOf("success" to false, "error" to "证据不可用")
         }
         if (toolName == TOOL_SEARCH) {
             val exposure = toolContext[AGENT_TOOL_EXPOSURE_CONTEXT_KEY] as? AgentToolExposure
@@ -3046,7 +3073,14 @@ internal class LocalPipelineCallbacks(
         when (toolName) {
             TOOL_SUBAGENT_LIST -> return listSubagentTasks()
             TOOL_SUBAGENT_GET -> return getSubagentTask(args)
-            TOOL_SUBAGENT_RESUME -> return resumeSubagentTask(args, maxToolIterations)
+            TOOL_SUBAGENT_RESUME -> {
+                val caller = ownerTaskId?.let(SubagentTaskStore::get)
+                val target = args["task_id"]?.toString()?.trim()?.let(SubagentTaskStore::get)
+                if (caller != null && target != null &&
+                    (target.parentTaskId != caller.id || (caller.readOnly && !target.readOnly))
+                ) return mapOf("success" to false, "error" to "只能恢复授权范围内的直接子任务")
+                return resumeSubagentTask(args, maxToolIterations)
+            }
             TOOL_SUBAGENT_PAUSE -> return pauseSubagentTask(args)
             TOOL_SUBAGENT_KILL -> return killSubagentTask(args)
             TOOL_SUBAGENT_RETRY -> {
@@ -3117,6 +3151,9 @@ internal class LocalPipelineCallbacks(
                     is SubagentDelegationParseResult.Valid -> constrained.metadata
                 }
                 val sessionTasks = SubagentTaskStore.listForSession(session.id)
+                if (!runInBackground && ownerTaskId != null && ownerTaskId in delegation.dependsOn) {
+                    return mapOf("success" to false, "error" to "前台子任务不能等待委派方完成")
+                }
                 val missingDependencies = AgentTaskDependencyPolicy.missingOrForeign(
                     delegation.dependsOn,
                     sessionTasks
@@ -3778,13 +3815,7 @@ internal class LocalPipelineCallbacks(
                 continue
             }
             val lockKeys = AgentTaskCoordination.lockKeysFor(current)
-            // 父任务运行期间持有自己的资源锁；子任务按祖先关系重入同一资源，
-            // 既避免父子互相等待，也会在父任务先结束后继续保留自己的锁。
-            val ancestorOwners = linkedSetOf<String>()
-            var ancestorId = current.parentTaskId
-            while (ancestorId != null && ancestorOwners.size < 32 && ancestorOwners.add(ancestorId)) {
-                ancestorId = SubagentTaskStore.get(ancestorId)?.parentTaskId
-            }
+            val ancestorOwners = AgentTaskCoordination.synchronousAncestors(current, SubagentTaskStore::get)
             if (lockKeys.isNotEmpty()) {
                 SubagentTaskStore.setWaitingOn(
                     taskId,
@@ -4139,7 +4170,8 @@ internal class LocalPipelineCallbacks(
                 mcpToolDefinitions
         )
         val scopedDefinitions = if (session.usesFusedCompanionMemory()) FusedCompanionTools.definitions(rawToolDefinitions) else rawToolDefinitions
-        val toolDefinitions = sessionToolFilter?.invoke(scopedDefinitions) ?: scopedDefinitions
+        val toolDefinitions = (sessionToolFilter?.invoke(scopedDefinitions) ?: scopedDefinitions)
+            .filterNot { toolNameOf(it) == "agent_evidence_read" }
         val parentToolAccess = runToolPermissions
         val ownerTask = ownerTaskId?.takeIf(String::isNotBlank)?.let(SubagentTaskStore::get)
         val readOnlyTask = ownerTask?.readOnly == true
@@ -4161,6 +4193,8 @@ internal class LocalPipelineCallbacks(
             availability = { toolName ->
                 isSessionToolEnabled?.invoke(toolName) != false &&
                     toolAvailability?.invoke(toolName) != false &&
+                    toolName != "agent_evidence_read" &&
+                    (!readOnlyTask || AgentTaskCoordination.allowedInReadOnlyTask(toolName)) &&
                     parentToolAccess?.allows(toolName) != false
             },
             inputBudgetTokensProvider = { messages -> availableInputBudgetTokens(messages) },
@@ -4178,7 +4212,7 @@ internal class LocalPipelineCallbacks(
         val operationController = ownerTaskId
             ?.takeIf(String::isNotBlank)
             ?.let(::subagentOperationController)
-        val taskAcceptance = if (ownerTask?.contractJson != null) {
+        val taskAcceptance = if (ownerTask != null) {
             AgentTaskAcceptanceController(
                 scope = AgentTaskScope(
                     sessionId = session.id,
@@ -4298,7 +4332,8 @@ internal class LocalPipelineCallbacks(
                 val denied = AgentTaskCoordination.writeDeniedReason(
                     ownerTaskId?.let(SubagentTaskStore::get),
                     name,
-                    callArgs
+                    callArgs,
+                    subagentVerificationEnvironment.paths
                 )
                 if (denied != null) {
                     return@toolExecutor mapOf(
@@ -4323,7 +4358,19 @@ internal class LocalPipelineCallbacks(
                     put(AGENT_TOOL_EXPOSURE_CONTEXT_KEY, toolExposure)
                     put(AGENT_TOOL_PERMISSION_CONTEXT_KEY, childToolAccess)
                 }
-                executeTool(name, callArgs, context)
+                executeTool(name, callArgs, context).also { result ->
+                    if (result["success"] == true && ownerTask != null && ownerTask.resourceVersions.isNotEmpty()) {
+                        val targets = AgentTaskCoordination.inferredWriteTargets(
+                            name, callArgs, subagentVerificationEnvironment.paths
+                        ).filter { it in ownerTask.resourceVersions }
+                        if (targets.isNotEmpty()) {
+                            SubagentTaskStore.checkpointWrites(
+                                ownerTask.id, ownerTask.executionGeneration,
+                                AgentTaskCoordination.captureVersions(targets, subagentVerificationEnvironment)
+                            )
+                        }
+                    }
+                }
             }
         // 子代理工具调用同样走 agent.tool.* Hook（payload.subagent = true 便于条件区分）
         val executor = hookExecutor

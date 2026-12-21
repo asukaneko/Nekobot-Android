@@ -357,6 +357,14 @@ internal class PortableImportPlanner(private val sql: PortableImportSql, private
                 result.addProperty("enabled", 0); result.addProperty("awaitingHistory", 1)
             }
             if (table == "companion_examples") { result.addProperty("state", "disabled"); result.add("noticeAfterId", JsonNull.INSTANCE) }
+            // 证据正文只保存在源设备；未完成的外部写操作必须重新核查。
+            if (table == "local_agent_evidence") result.addProperty("available", 0)
+            if (table == "local_agent_operation_receipts" &&
+                result["state"]?.asString !in setOf("succeeded", "failed", "cancelled")
+            ) {
+                result.addProperty("state", "needs_review")
+                if ("user_decision" in schema) result.add("user_decision", JsonNull.INSTANCE)
+            }
             if (table == "local_agent_runs" && schema.containsKey("status") && result["status"]?.asString in setOf("running", "pending", "queued")) result.addProperty("status", "paused")
             if (table == "local_subagent_tasks" && schema.containsKey("status") && result["status"]?.asString in setOf("running", "pending", "queued")) result.addProperty("status", "cancelled")
             if (table == "local_agent_notices" && schema.containsKey("consumed_by_run_id")) result.add("consumed_by_run_id", JsonNull.INSTANCE)
@@ -449,6 +457,8 @@ internal class PortableImportPlanner(private val sql: PortableImportSql, private
             "companion_examples" -> setOf("state", "noticeAfterId")
             "companion_relationship_state" -> setOf("enabled", "awaitingHistory")
             "local_agent_runs", "local_subagent_tasks" -> setOf("status")
+            "local_agent_evidence" -> setOf("available", "storage_key", "profile_id", "root_run_id", "session_id", "task_id")
+            "local_agent_operation_receipts" -> setOf("state", "user_decision", "intent_digest", "root_run_id", "session_id", "task_id", "generation")
             "local_agent_notices" -> setOf("consumed_by_run_id")
             in EXECUTABLE_TABLES -> setOf("enabled", "active")
             else -> emptySet()

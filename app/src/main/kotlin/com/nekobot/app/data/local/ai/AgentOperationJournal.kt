@@ -106,7 +106,9 @@ internal interface AgentOperationJournal {
  */
 internal object AgentToolOperationPolicy {
     private val readOnlyTools: Set<String> = parallelSafeToolIds + setOf(
+        "tool_search",
         "android_help",
+        "android_wait_for_idle",
         "android_ui_tree",
         "android_screenshot",
         "android_notifications",
@@ -272,7 +274,7 @@ class AgentOperationController internal constructor(
         var changed = 0
         journal.unresolved(scope.rootRunId)
             .filter {
-                it.generation < scope.generation &&
+                it.taskId == scope.taskId && it.generation < scope.generation &&
                     (it.state == AgentOperationStates.PREPARED || it.state == AgentOperationStates.RUNNING)
             }
             .forEach { record ->
@@ -410,11 +412,11 @@ class AgentOperationController internal constructor(
 
     internal fun unresolved(): List<AgentOperationRecord> = journal.unresolved(scope.rootRunId)
 
-    /** 只返回当前任务代次的未决写操作，供子任务自动重派判断，避免被其它任务阻塞。 */
+    /** 同一任务旧代次未决写操作仍须核查，供子任务自动重派判断，避免被其它任务阻塞。 */
     internal fun unresolvedForTask(): List<AgentOperationRecord> =
         journal.all(scope.rootRunId).filter {
             it.taskId == scope.taskId &&
-                it.generation == scope.generation &&
+                it.generation <= scope.generation &&
                 it.state in AgentOperationStates.UNRESOLVED
         }
 

@@ -388,4 +388,6 @@
     <string name="tool_param_desc_workflow_id">Workflow id</string>
     <string name="tool_name_tool_search">Search tools</string>
     <string name="tool_desc_tool_search">Search enabled tools in this session that are not loaded yet.</string>
+    <string name="tool_name_agent_evidence_read">Read task evidence</string>
+    <string name="tool_desc_agent_evidence_read">Read a stored tool result by ID for this task.</string>
 </resources>

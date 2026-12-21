@@ -388,4 +388,6 @@
     <string name="tool_param_desc_workflow_id">工作流 ID</string>
     <string name="tool_name_tool_search">搜尋工具</string>
     <string name="tool_desc_tool_search">依關鍵字搜尋目前工作階段可用但尚未載入的工具。</string>
+    <string name="tool_name_agent_evidence_read">讀取任務證據</string>
+    <string name="tool_desc_agent_evidence_read">依編號讀取目前任務的工具結果。</string>
 </resources>

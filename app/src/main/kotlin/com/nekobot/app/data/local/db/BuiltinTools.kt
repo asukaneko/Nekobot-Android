@@ -545,6 +545,19 @@ object BuiltinTools {
             )
         ),
         BuiltinToolSpec(
+            id = "agent_evidence_read",
+            category = "task",
+            name = "读取任务证据",
+            description = "按证据编号分段读取当前任务保留的工具结果。",
+            parametersJson = params(
+                mapOf(
+                    "evidence_id" to mapOf("type" to "string", "description" to "证据编号"),
+                    "offset" to mapOf("type" to "integer", "description" to "字节偏移，续读使用 next_offset")
+                ),
+                listOf("evidence_id")
+            )
+        ),
+        BuiltinToolSpec(
             id = "tool_search",
             category = "basic",
             name = "搜索工具",

@@ -14,6 +14,85 @@ import org.junit.Test
 
 class AgentTaskCoordinationTest {
 
+    @Test
+    fun malformedCountsAndEscapingPathsDoNotWeakenTheContract() {
+        for (count in listOf("-1", "x", "2147483648", "")) {
+            val parsed = SubagentDelegationParser.parse(mapOf("acceptance" to listOf(
+                mapOf("path" to "demo.json", "kind" to "records", "value" to count))))
+            assertTrue(parsed is SubagentDelegationParseResult.Invalid)
+        }
+        assertNull(AgentTaskCoordination.normalizeDeclaredTarget("../demo.txt"))
+        assertNull(AgentTaskCoordination.normalizeDeclaredTarget("shared://../demo.txt"))
+        for (name in listOf("./demo.txt", "a/../demo.txt", "/workspace/demo.txt", "file:demo.txt")) {
+            assertEquals("file:demo.txt", AgentTaskCoordination.normalizeDeclaredTarget(name))
+        }
+    }
+
+    @Test
+    fun scopeChecksTheOutputThatTheExecutorWillActuallyWrite() {
+        val root = java.nio.file.Files.createTempDirectory("demo-output").toFile()
+        try {
+            val paths = AgentWorkspacePaths(root, null)
+            val task = syntheticTask("demo", writeTargets = listOf("file:out.txt"))
+            fun denied(tool: String, args: Map<String, Any>) =
+                AgentTaskCoordination.writeDeniedReason(task, tool, args, paths)
+            assertNull(denied("workspace_extract_epub", mapOf("path" to "in.epub", "output_path" to "out.txt")))
+            assertNotNull(denied("workspace_extract_epub", mapOf("path" to "in.epub", "output_path" to "other.txt")))
+            assertNull(denied("workspace_extract_epub", mapOf("path" to "out.epub")))
+            assertNull(denied("file_write", mapOf("filename" to "out.txt")))
+            assertNotNull(denied("download_file", mapOf("path" to "out.txt", "save_path" to "other.txt")))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun asynchronousChildrenCannotReenterAncestorLocks() {
+        val parent = syntheticTask("parent")
+        val child = syntheticTask("child").copy(parentTaskId = parent.id, runInBackground = false)
+        val lookup = listOf(parent, child).associateBy { it.id }
+        assertEquals(setOf(parent.id), AgentTaskCoordination.synchronousAncestors(child, lookup::get))
+        assertTrue(AgentTaskCoordination.synchronousAncestors(child.copy(runInBackground = true), lookup::get).isEmpty())
+    }
+
+    @Test
+    fun sameSizeBinaryAndLargeFileChangesRequireReview() {
+        val root = java.nio.file.Files.createTempDirectory("demo-version").toFile()
+        try {
+            val environment = WorkspaceTaskVerificationEnvironment(root)
+            val file = root.resolve("demo.bin")
+            for (size in listOf(10, 2 * 1024 * 1024 + 4)) {
+                val data = ByteArray(size) { 0x80.toByte() }
+                file.writeBytes(data)
+                val version = AgentTaskCoordination.versionOf(file.name, environment)
+                data[data.lastIndex] = 0x81.toByte()
+                file.writeBytes(data)
+                assertFalse(version == AgentTaskCoordination.versionOf(file.name, environment))
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun ownSuccessfulWriteUpdatesResumeVersionButDoesNotHideExternalChanges() {
+        val environment = MemoryFiles()
+        val session = "demo-checkpoint"
+        val targets = listOf("file:demo.txt")
+        try {
+            val task = SubagentTaskStore.register(session, "run", "demo", "demo", 2, null,
+                metadata = SubagentDelegationMetadata(writeTargets = targets),
+                resourceVersions = AgentTaskCoordination.captureVersions(targets, environment))
+            environment.files["demo.txt"] = "first"
+            SubagentTaskStore.checkpointWrites(task.id, task.executionGeneration,
+                AgentTaskCoordination.captureVersions(targets, environment))
+            SubagentTaskStore.interruptIfActive(task.id, "pause")
+            val resumed = requireNotNull(SubagentTaskStore.beginResume(task.id))
+            assertTrue(AgentTaskCoordination.versionConflicts(resumed.resourceVersions, environment).isEmpty())
+            environment.files["demo.txt"] = "second"
+            SubagentTaskStore.checkpointWrites(task.id, task.executionGeneration,
+                AgentTaskCoordination.captureVersions(targets, environment))
+            assertEquals(targets, AgentTaskCoordination.versionConflicts(
+                requireNotNull(SubagentTaskStore.get(task.id)).resourceVersions, environment))
+        } finally { SubagentTaskStore.clearSession(session) }
+    }
+
     private class MemoryFiles(var files: MutableMap<String, String> = mutableMapOf()) :
         TaskVerificationEnvironment {
         override fun read(path: String): TaskFileObservation {

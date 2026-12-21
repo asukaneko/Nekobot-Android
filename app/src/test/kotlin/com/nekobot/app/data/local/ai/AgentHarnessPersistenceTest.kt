@@ -21,6 +21,48 @@ import org.junit.Test
  */
 class AgentHarnessPersistenceTest {
 
+    @Test
+    fun parallelWritersAndCleanupShareOneProfileQuota() {
+        val root = tempDir()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(5)
+        try {
+            val index = InMemoryAgentEvidenceIndex()
+            val stores = List(4) { store(root, index, profileMax = 5000) }
+            val start = java.util.concurrent.CountDownLatch(1)
+            val writes = stores.map { store ->
+                pool.submit<AgentEvidenceWriteResult> {
+                    start.await()
+                    store.write("run-demo", "session-demo", "task-demo", null, "a".repeat(5000))
+                }
+            }
+            val cleanup = pool.submit { start.await(); repeat(4) { stores.first().cleanupOrphans() } }
+            start.countDown()
+            val written = writes.map { it.get() }
+            cleanup.get()
+            assertEquals(3, written.count { it == AgentEvidenceWriteResult.ProfileQuotaExceeded })
+            val id = written.filterIsInstance<AgentEvidenceWriteResult.Stored>().single().record.evidenceId
+            val reader = stores.first()
+            val first = reader.readPage(id, access(), 0)
+            val second = reader.readPage(id, access(), first.getValue("next_offset") as Int)
+            assertEquals("a".repeat(5000), first["content"].toString() + second["content"])
+            assertEquals(false, reader.readPage(id, access(authorized = false), 0)["success"])
+            assertEquals(false, reader.readPage(id, access(root = "another"), 0)["success"])
+        } finally {
+            pool.shutdownNow()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun previousProgressCardsDecodeWithEmptyCoordinationDetails() {
+        val cards = decodeThinkingCardsForUi("demo", """[{"id":"demo","content":"demo","steps":[]}]""")
+        val card = requireNotNull(cards).single()
+        assertTrue(card.subagentWaitingOn.isEmpty())
+        assertTrue(card.subagentUnmetConditions.isEmpty())
+        assertTrue(card.subagentEvidenceRefs.isEmpty())
+        assertTrue(card.subagentChangedResources.isEmpty())
+    }
+
     private fun tempDir(): File = Files.createTempDirectory("agent-harness-persistence-").toFile()
 
     private fun store(

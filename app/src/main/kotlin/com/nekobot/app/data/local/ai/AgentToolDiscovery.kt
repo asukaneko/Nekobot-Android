@@ -66,10 +66,8 @@ internal object AgentToolPermissionCatalog {
     private val externalReadOnly = setOf(
         "get_weather",
         "search_web",
-        "browser_use",
         "http_get",
-        "web_fetch",
-        "send_message"
+        "web_fetch"
     )
 
     private val workspaceReadOnly = setOf(
@@ -78,7 +76,6 @@ internal object AgentToolPermissionCatalog {
         "glob",
         "workspace_read_file",
         "workspace_list_files",
-        "workspace_send_file",
         "workspace_parse_file",
         "workspace_file_info"
     )
@@ -100,6 +97,7 @@ internal object AgentToolPermissionCatalog {
     private val externalWorkspaceWrite = setOf("download_file")
 
     private val appDataReadOnly = setOf(
+        "agent_evidence_read",
         "list_stickers",
         "view_sticker",
         "get_session_thinking_history",
@@ -140,6 +138,12 @@ internal object AgentToolPermissionCatalog {
         if (toolId.isBlank()) return AgentToolPermission.entries.toSet()
         if (toolId.startsWith(SessionToolCatalog.MCP_TOOL_PREFIX)) return AgentToolPermission.entries.toSet()
         if (toolId in readOnlyNoResource) return setOf(AgentToolPermission.READ_ONLY)
+        if (toolId == "browser_use" || toolId == "send_message") {
+            return setOf(AgentToolPermission.WRITE, AgentToolPermission.DEVICE_EXTERNAL)
+        }
+        if (toolId == "workspace_send_file") {
+            return setOf(AgentToolPermission.WRITE, AgentToolPermission.SESSION_WORKSPACE, AgentToolPermission.DEVICE_EXTERNAL)
+        }
         if (toolId in externalReadOnly) {
             return setOf(AgentToolPermission.READ_ONLY, AgentToolPermission.DEVICE_EXTERNAL)
         }
@@ -186,7 +190,7 @@ internal object AgentToolPermissionCatalog {
         }
         if (toolId == "send_sticker") {
             return setOf(
-                AgentToolPermission.READ_ONLY,
+                AgentToolPermission.WRITE,
                 AgentToolPermission.APP_DATA,
                 AgentToolPermission.DEVICE_EXTERNAL
             )
@@ -530,7 +534,7 @@ internal class AgentToolExposure(
         private const val ON_DEMAND_THRESHOLD_PERCENT = 15L
         private const val MAX_INITIAL_CANDIDATES = 5
         private const val MAX_SEARCH_RESULTS = 10
-        private val RESIDENT_TOOL_IDS = listOf("ask_user_question", "todo_read", "todo_write")
+        private val RESIDENT_TOOL_IDS = listOf("ask_user_question", "todo_read", "todo_write", "agent_evidence_read")
     }
 }
 

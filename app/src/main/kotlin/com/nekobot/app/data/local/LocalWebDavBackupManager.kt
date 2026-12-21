@@ -3344,8 +3344,10 @@ class LocalWebDavBackupManager(
         require(dbFile.isFile && dbFile.length() > 0L) { "当前本地数据库不存在" }
 
         val sanitizedDatabase = AgentBackupSanitizer.createSanitizedCopy(dbFile, appContext.cacheDir)
-        val output = File.createTempFile("webdav-backup-", ".zip", appContext.cacheDir)
+        var pendingZip: File? = null
         try {
+            val output = File.createTempFile("webdav-backup-", ".zip", appContext.cacheDir)
+            pendingZip = output
             ZipOutputStream(
                 BufferedOutputStream(SizeLimitedOutputStream(output.outputStream(), MAX_ARCHIVE_SIZE))
             ).use { zip ->
@@ -3487,7 +3489,7 @@ class LocalWebDavBackupManager(
             require(output.length() <= MAX_ARCHIVE_SIZE) { "备份包超过 1 GB 限制" }
             return output
         } catch (error: Throwable) {
-            output.delete()
+            pendingZip?.delete()
             throw error
         } finally {
             sanitizedDatabase.parentFile?.deleteRecursively()

@@ -24,6 +24,7 @@ private const val MAX_PARALLEL_TOOL_CALLS = 4
  * 操作界面或调用外部系统的工具都不在内（包括 MCP 工具，其副作用未知）。
  */
 internal val parallelSafeToolIds = setOf(
+    "agent_evidence_read",
     "file_read",
     "workspace_read_file",
     "workspace_file_info",
@@ -736,7 +737,7 @@ internal fun manageInLoopContextBudget(
         val reference = evidenceRef?.invoke(message)?.takeIf(String::isNotBlank)
         message["content"] = if (reference != null) {
             "[历史工具结果已因上下文预算裁剪，原始估算 ${estimateLocalContentTokens(content)} token；" +
-                "证据编号：$reference。可按编号按范围取证，不要为找回历史输出而重跑写操作。]"
+                "证据编号：$reference。可用 agent_evidence_read 按编号分段取证，不要为找回历史输出而重跑写操作。]"
         } else {
             "[历史工具结果已因上下文预算裁剪，原始估算 ${estimateLocalContentTokens(content)} token。" +
                 "证据正文已移出上下文，未保留可引用证据。]"
@@ -760,7 +761,7 @@ internal fun manageInLoopContextBudget(
             val reference = evidenceRef?.invoke(message)?.takeIf(String::isNotBlank)
             message["content"] = text.take(IN_LOOP_TOOL_RESULT_MIN_KEEP) +
                 if (reference != null) {
-                    "\n[工具结果超出上下文预算，图片和剩余正文已移出；证据编号：$reference，可按编号按范围取证，不要重跑写操作。]"
+                    "\n[工具结果超出上下文预算，图片和剩余正文已移出；证据编号：$reference，可用 agent_evidence_read 按编号分段取证，不要重跑写操作。]"
                 } else {
                     "\n[工具结果超出上下文预算，图片和剩余正文已移出；未保留可引用证据。]"
                 }
@@ -1286,7 +1287,7 @@ fun shouldStopToolLoop(
 }
 
 /** 只有这些 finish_reason 才表示输出被异常截断。 */
-private val TRUNCATED_FINISH_REASONS = setOf(
+internal val TRUNCATED_FINISH_REASONS = setOf(
     "length",
     "max_tokens",
     "max_output_tokens",
@@ -1401,6 +1402,7 @@ suspend fun runToolCallLoop(
     var modelCallDurationMs = 0.0
     var budgetBreach: AgentBudgetBreach? = null
     var lastTaskVerdict: TaskVerdict? = null
+    var sentAnswer: String? = null
     var acceptanceStorageUnavailable = false
 
     fun result(
@@ -1679,10 +1681,6 @@ suspend fun runToolCallLoop(
             modelCallDurationMs += iterationDurationMs
             modelCallCount += 1
         }
-        if (shouldStop()) {
-            return result(AgentLoopExitReason.CANCELLED, iterations = iteration + 1)
-        }
-
         // 提取模型追踪信息
         (response["_model_id"] as? String)?.let { currentModelId = it }
         (response["_model_name"] as? String)?.let { currentModelName = it }
@@ -1691,28 +1689,6 @@ suspend fun runToolCallLoop(
         (response["_failover_events"] as? List<Map<String, Any>>)?.let { allFailoverEvents.addAll(it) }
 
         mergeUsage(usageTotal, response["usage"])
-
-        // 完成后按实际模型与用量结算；无用量时保留预估计入已用，等待迟到记录按编号替换。
-        val rawUsage = response["usage"] as? Map<*, *>
-        val usageKnown = rawUsage != null && rawUsage.keys.any { key ->
-            key in setOf("prompt_tokens", "input_tokens", "completion_tokens", "output_tokens", "total_tokens") &&
-                rawUsage[key] is Number
-        }
-        if (usageKnown) {
-            val reported = rawUsage.orEmpty()
-            val inputTokens = (reported["prompt_tokens"] as? Number)?.toLong()
-                ?: (reported["input_tokens"] as? Number)?.toLong()
-                ?: (reported["total_tokens"] as? Number)?.toLong()
-                ?: 0L
-            val outputTokens = (reported["completion_tokens"] as? Number)?.toLong()
-                ?: (reported["output_tokens"] as? Number)?.toLong()
-                ?: 0L
-            val settledModel = (response["_model_actual_name"] as? String)?.takeIf(String::isNotBlank)
-                ?: (response["_model_name"] as? String)
-            ledger.settle(reservation.requestId, inputTokens, outputTokens, settledModel)
-        } else {
-            ledger.settleUnknown(reservation.requestId)
-        }
 
         // 本轮（这一次模型调用）的用量与模型：随下面的 assistant 消息一起落库，
         // 之后按模型聚合写回助手消息，供消息详情展示用过哪些模型。
@@ -1725,8 +1701,18 @@ suspend fun runToolCallLoop(
             durationMs = iterationDurationMs,
             failovers = parseModelCallFailovers(response["_failover_events"])
         )
+        // 已收到的用量即使用户此时停止也要结算，和消息详情使用同一套协议键解析。
+        if (callUsage.estimated) {
+            ledger.settleUnknown(reservation.requestId)
+        } else {
+            ledger.settle(
+                reservation.requestId, callUsage.inputTokens.toLong(), callUsage.outputTokens.toLong(),
+                currentModelActualName.ifBlank { currentModelName }.takeIf(String::isNotBlank)
+            )
+        }
         usageRecords += callUsage
         hooks?.onModelUsageRecorded?.invoke(callUsage)
+        if (shouldStop()) return result(AgentLoopExitReason.CANCELLED, iterations = iteration + 1)
 
         @Suppress("UNCHECKED_CAST")
         val toolCalls = (response["tool_calls"] as? List<Map<String, Any>>)
@@ -1861,6 +1847,9 @@ suspend fun runToolCallLoop(
                     }
                     val toolCall = outcome.toolCall
                     val toolResult = outcome.result
+                    if (toolCall["name"] == "send_message" && toolResult["success"] == true) {
+                        (toolResult["_send_message"] as? String)?.takeIf(String::isNotBlank)?.let { sentAnswer = it }
+                    }
                     iterationToolResults += toolResult
                     try {
                         taskAcceptance?.observeToolResult(toolCall, toolResult)
@@ -2009,6 +1998,8 @@ suspend fun runToolCallLoop(
             if (finalContent.trimEnd().endsWith("break")) {
                 finalContent = stripLegacyBreakMarker(finalContent)
             }
+            // 只接受本轮成功发送的内容，不回退到上下文里的历史消息。
+            if (finalContent.isBlank()) finalContent = sentAnswer.orEmpty()
             val reason = if (finalContent.isBlank()) {
                 AgentLoopExitReason.EMPTY_RESPONSE
             } else {
@@ -2097,6 +2088,7 @@ suspend fun runToolLoopSession(session: ToolLoopSession): ToolExecutionResult {
         contextBudgetTokens = session.contextBudgetTokens,
         preserveConversation = session.preserveConversation,
         inputOverheadTokens = session.inputOverheadTokens,
+        inputOverheadTokensProvider = session.inputOverheadTokensProvider,
         toolTimeoutMs = session.toolTimeoutMs,
         budget = session.budget,
         budgetLedger = session.budgetLedger,

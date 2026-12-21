@@ -112,3 +112,25 @@ internal fun AgentOperationRecord.toEntity() = LocalAgentOperationReceiptEntity(
     createdAt = createdAt,
     updatedAt = updatedAt
 )
+
+/** 恢复按运行隔离。每代分别补齐中断的末尾，再连接下一代，避免工具协议出现断对。 */
+internal suspend fun NekobotDatabase.recoveredToolHistory(
+    sessionId: String,
+    runId: String,
+    generation: Int
+): List<Map<String, Any>> {
+    val history = agentRunHistoryDao()
+    val hasReceipts = history.root(runId) != null
+    return agentToolMessageDao().listByRun(sessionId, runId)
+        .filter { it.recoveryGeneration <= generation }
+        .groupBy { it.recoveryGeneration }
+        .flatMap { (epoch, rows) ->
+            val messages = rows.mapNotNull { decodeAgentToolMessageRow(it.payload) }
+            if (!hasReceipts) dropIncompleteAgentTail(messages)
+            else repairIncompleteAgentToolTail(messages) { callId ->
+                history.operationReceiptByToolCallGeneration(runId, callId, epoch)?.let {
+                    AgentToolRecoveryState(it.state, it.userDecision)
+                }
+            }
+        }
+}

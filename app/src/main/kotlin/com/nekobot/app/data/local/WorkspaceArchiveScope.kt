@@ -46,6 +46,9 @@ internal class ProjectArchiveScope(val id: String) {
             "task_id IN (SELECT task_id FROM local_subagent_tasks WHERE session_id IN ($sessions))"
         "local_experience_sources" ->
             "archive_id IN (SELECT id FROM local_experience_archives WHERE session_id IN ($sessions))"
+        "local_agent_budget_records" ->
+            "root_run_id IN (SELECT root_run_id FROM local_agent_root_runs WHERE session_id IN ($sessions))"
+        "local_agent_root_runs", "local_agent_events", "local_agent_evidence", "local_agent_operation_receipts",
         "local_messages", "local_message_variants", "local_agent_runs", "local_agent_tool_messages",
         "local_subagent_tasks", "local_agent_notices", "local_message_favorites", "local_message_images",
         "local_experience_archives", "local_experience_archive_jobs" -> "session_id IN ($sessions)"

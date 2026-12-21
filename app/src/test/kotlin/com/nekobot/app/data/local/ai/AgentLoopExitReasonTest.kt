@@ -13,6 +13,55 @@ import org.junit.Test
  */
 class AgentLoopExitReasonTest {
 
+    @Test
+    fun returnedUsageIsSettledBeforeStopAndToolsStayIdle() = runBlocking {
+        val ledger = AgentRunBudgetLedger(AgentRunBudget(maxTokens = 200))
+        var stop = false
+        var overheadCalls = 0
+        val result = runToolLoopSession(ToolLoopSession(
+            initialMessages = userMessage(), budgetLedger = ledger,
+            budgetReservation = { AgentBudgetReservationRequest(90) },
+            inputOverheadTokensProvider = { overheadCalls++; 2 },
+            shouldStop = { stop },
+            modelCall = { _, _ ->
+                stop = true
+                toolCallResponse + ("usage" to mapOf("prompt" to 12, "completion" to 3, "total" to 15))
+            },
+            toolExecutor = { _, _, _, _ -> error("停止后不应分派工具") }
+        )).loopResult
+        assertTrue(overheadCalls > 0)
+        assertEquals(AgentLoopExitReason.CANCELLED, result.exitReason)
+        assertEquals(15L, ledger.snapshot().usedTokens)
+        assertEquals(0L, ledger.snapshot().reservedTokens)
+        assertEquals(1, result.usageRecords.size)
+    }
+
+    @Test
+    fun successfulMessageToolSuppliesTheFinalAnswerOnlyForThisTurn() = runBlocking {
+        for (ok in listOf(true, false)) {
+            var calls = 0
+            val result = runToolCallLoop(
+                initialMessages = userMessage(),
+                modelCall = { _, _ ->
+                    if (calls++ == 0) toolCallResponse + ("tool_calls" to listOf(mapOf(
+                        "id" to "demo", "name" to "send_message", "arguments" to mapOf("content" to "demo")
+                    ))) else mapOf("content" to "", "finish_reason" to "stop")
+                },
+                toolExecutor = { _, _, _, _ -> mapOf("success" to ok, "_send_message" to "demo") }
+            )
+            assertEquals(if (ok) AgentLoopExitReason.FINAL_RESPONSE else AgentLoopExitReason.EMPTY_RESPONSE, result.exitReason)
+            if (ok) assertEquals("demo", result.finalContent)
+        }
+    }
+
+    @Test
+    fun plainResponsesKeepTheRealTerminationReason() {
+        assertEquals(AgentLoopExitReason.EMPTY_RESPONSE, classifyPlainResponse(" ", "stop"))
+        assertEquals(AgentLoopExitReason.TRUNCATED, classifyPlainResponse("demo", "length"))
+        assertEquals(AgentLoopExitReason.FILTERED, classifyPlainResponse("", "content_filter"))
+        assertEquals(AgentLoopExitReason.FINAL_RESPONSE, classifyPlainResponse("demo", "stop"))
+    }
+
     private val toolCallResponse = mapOf(
         "content" to "",
         "finish_reason" to "tool_calls",

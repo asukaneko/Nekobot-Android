@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalView
@@ -207,10 +208,11 @@ internal fun MessageActionPopup(
         SubcomposeLayout { constraints ->
             val availableWidth = (constraints.maxWidth - margin * 2).coerceAtLeast(0)
             val measuredItems = subcompose("measure-tools") {
-                actions.forEach { MessageMenuToolItem(it) }
+                // 测量副本不参与交互或无障碍树，避免同一操作出现两次。
+                actions.forEach { MessageMenuToolItem(it, measuring = true) }
                 MessageMenuToolItem(MessageMenuAction(
                     label = stringResource(R.string.chat_menu_more), icon = Icons.Filled.MoreHoriz
-                ) {})
+                ) {}, measuring = true)
             }.map { it.measure(Constraints(maxHeight = constraints.maxHeight)) }
             val actionWidths = measuredItems.dropLast(1).map { it.width }
             val moreWidth = measuredItems.last().width
@@ -289,14 +291,15 @@ internal fun MessageActionPopup(
 }
 
 @Composable
-private fun MessageMenuToolItem(action: MessageMenuAction, modifier: Modifier = Modifier) {
+private fun MessageMenuToolItem(action: MessageMenuAction, modifier: Modifier = Modifier, measuring: Boolean = false) {
     val base = if (action.destructive) MenuDestructive else MenuContent
     val color = if (action.enabled) base else base.copy(alpha = 0.35f)
     Column(
         modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = action.enabled, onClick = action.onClick)
-            .then(if (action.testTag.isNotBlank()) Modifier.testTag(action.testTag) else Modifier)
+            .then(if (measuring) Modifier.clearAndSetSemantics {} else Modifier
+                .clickable(enabled = action.enabled, onClick = action.onClick)
+                .then(if (action.testTag.isNotBlank()) Modifier.testTag(action.testTag) else Modifier))
             .widthIn(min = 52.dp)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

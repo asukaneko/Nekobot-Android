@@ -31,14 +31,13 @@ import com.nekobot.app.data.local.ai.CharacterQueueModel
 import com.nekobot.app.data.local.ai.CharacterQueueSettings
 import com.nekobot.app.data.local.ai.AgentRunStage
 import com.nekobot.app.data.local.ai.AgentHarnessStorageFormat
-import com.nekobot.app.data.local.ai.AgentToolRecoveryState
 import com.nekobot.app.data.local.ai.RoomAgentRunHistoryWriter
 import com.nekobot.app.data.local.ai.AgentTaskAcceptanceController
 import com.nekobot.app.data.local.ai.AgentTaskScope
 import com.nekobot.app.data.local.ai.ProgressMonitor
 import com.nekobot.app.data.local.ai.RoomAgentTaskContractStore
 import com.nekobot.app.data.local.ai.WorkspaceTaskVerificationEnvironment
-import com.nekobot.app.data.local.ai.repairIncompleteAgentToolTail
+import com.nekobot.app.data.local.ai.recoveredToolHistory
 import com.nekobot.app.data.local.ai.toPersistedRecord
 import com.nekobot.app.data.local.ai.AgentRunStatus
 import com.nekobot.app.data.local.ai.FailoverCoordinator
@@ -106,11 +105,9 @@ import com.nekobot.app.data.local.ai.CONTEXT_USAGE_AGENT_OVERHEAD_TOKENS
 import com.nekobot.app.data.local.ai.decodeThinkingCardsForUi
 import com.nekobot.app.data.local.ai.mergeProgressCards
 import com.nekobot.app.data.local.ai.boundAgentToolHistoryJson
-import com.nekobot.app.data.local.ai.decodeAgentToolMessageRow
 import com.nekobot.app.data.local.ai.decodeToolCallHistory
 import com.nekobot.app.data.local.ai.toolCallRecordsFromHistory
 import com.nekobot.app.data.local.ai.LocalToolCallRecord
-import com.nekobot.app.data.local.ai.dropIncompleteAgentTail
 import com.nekobot.app.data.local.ai.estimateLocalTextTokens
 import com.nekobot.app.data.local.ai.estimateLocalMessagesTokens
 import com.nekobot.app.data.local.ai.estimateToolCallHistoryTokens
@@ -7401,24 +7398,7 @@ class LocalRepository(
 
         // 中断期间的工具消息是逐条落库的（local_agent_tool_messages），优先用它重建；
         // 旧版本检查点（整轮 JSON）仍作兼容回退。
-        val durableRows = agentToolMessageDao.listByRun(sessionId, run.runId)
-            .mapNotNull { row -> decodeAgentToolMessageRow(row.payload)?.let { row.id to it } }
-        val rawDurableHistory = durableRows.map { it.second }
-        val durableHistory = if (db.agentRunHistoryDao().root(run.runId) != null) {
-            // M3：保留已完成项，按操作回执给缺失调用补齐结构化响应，而不是整块丢弃。
-            repairIncompleteAgentToolTail(rawDurableHistory) { callId ->
-                db.agentRunHistoryDao().operationReceiptByToolCall(run.runId, callId)?.let { receipt ->
-                    AgentToolRecoveryState(receipt.state, receipt.userDecision)
-                }
-            }
-        } else {
-            // 旧存储格式仍按原逻辑裁剪，缺失信息标记为未知。
-            val durableValidCount = dropIncompleteAgentTail(rawDurableHistory).size
-            if (durableValidCount < durableRows.size) {
-                agentToolMessageDao.deleteFromIdForRun(sessionId, run.runId, durableRows[durableValidCount].first)
-            }
-            durableRows.take(durableValidCount).map { it.second }
-        }
+        val durableHistory = db.recoveredToolHistory(sessionId, run.runId, run.recoveryGeneration)
         val legacyHistory = if (durableHistory.isEmpty()) {
             decodeToolCallHistory(run.checkpointHistory)
         } else {
@@ -7486,6 +7466,7 @@ class LocalRepository(
             attachments = attachments,
             persistUserMessage = false,
             existingParentMessageId = originalUser.id,
+            agentRunIdOverride = run.runId,
             reasoningEffort = reasoningEffort,
             pendingUserMessages = pendingUserMessages
         )
@@ -7993,7 +7974,7 @@ class LocalRepository(
                     ?: definition.toString()
             }
         ).filterNot { definition ->
-            toolNameOf(definition) == com.nekobot.app.data.local.ai.TOOL_SEARCH
+            toolNameOf(definition) in setOf(com.nekobot.app.data.local.ai.TOOL_SEARCH, "agent_evidence_read")
         }
 
         RealtimeAgentToolRuntime(
@@ -11938,10 +11919,7 @@ ${AiOutputLanguage.directive()}
     /** 读取本轮逐条落库的工具轨迹；没有未完成轮次时返回空。 */
     private suspend fun loadDurableToolHistory(sessionId: String): List<Map<String, Any>> {
         val run = agentRunDao.getBySession(sessionId) ?: return emptyList()
-        val decoded = agentToolMessageDao.listBySessionGeneration(sessionId, run.runId, run.recoveryGeneration)
-            .mapNotNull { row -> decodeAgentToolMessageRow(row.payload) }
-        // 中断可能停在一批工具执行中间，末尾未完成的块不会进入下一次请求。
-        return dropIncompleteAgentTail(decoded)
+        return db.recoveredToolHistory(sessionId, run.runId, run.recoveryGeneration)
     }
 
     /**

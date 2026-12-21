@@ -9,6 +9,8 @@ import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -73,16 +75,18 @@ class CompanionCreateScreenTest {
         compose.onNodeWithTag("companion_content").performScrollToNode(hasText(text(R.string.companion_optional_name)))
         // 直接使用字段的编辑语义，避免键盘打开时重建输入连接导致首个 commitText 丢失。
         val nameField = compose.onNode(hasSetTextAction() and hasText(text(R.string.companion_optional_name)))
-        nameField.performTextReplacement("晚星的新会话")
-        nameField.assertTextContains("晚星的新会话")
-        compose.onNodeWithTag("companion_content").performScrollToNode(hasText(text(R.string.companion_optional_greeting)))
-        val greetingField = compose.onNode(hasSetTextAction() and hasText(text(R.string.companion_optional_greeting)))
+        // performTextReplacement 会先请求焦点，键盘弹出时可能把下一项移出视口。
+        nameField.performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("合成会话")) }
+        nameField.assertTextContains("合成会话")
+        val greeting = hasSetTextAction() and hasText(text(R.string.companion_optional_greeting))
+        compose.onNodeWithTag("companion_content").performScrollToNode(greeting)
+        val greetingField = compose.onNode(greeting).assertIsDisplayed()
         greetingField.performClick().performTextReplacement("欢迎回来")
         greetingField.assertTextContains("欢迎回来")
         // CI 模拟器负载高时软键盘可能十几秒才弹出；等不到只跳过键盘截图，布局断言照常执行。
         if (waitForSoftKeyboard()) capture("companion-create-keyboard")
         compose.onNodeWithTag("companion_primary").assertIsDisplayed().performClick()
-        assertEquals("晚星的新会话" to "欢迎回来", request)
+        assertEquals("合成会话" to "欢迎回来", request)
     }
 
     @Test fun usedRoleSelectsSessionAndExistingRoleOpensInsteadOfCreating() {

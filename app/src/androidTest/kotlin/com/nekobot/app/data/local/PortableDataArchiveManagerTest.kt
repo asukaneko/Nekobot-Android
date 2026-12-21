@@ -287,6 +287,21 @@ class PortableDataArchiveManagerTest {
                 updatedAt = "now", sessionMode = "agent", workspaceSetId = excluded.id))
             db.messageDao().upsert(LocalMessageEntity("demo-message", mergeSessionId, "user", "sample", timestamp = "now", createdAt = "now"))
             db.messageDao().upsert(LocalMessageEntity("other-message", otherId, "user", "other", timestamp = "now", createdAt = "now"))
+            val history = db.agentRunHistoryDao()
+            for ((run, session) in listOf("demo-run" to mergeSessionId, "excluded-run" to otherId)) {
+                history.upsertRoot(com.nekobot.app.data.local.db.LocalAgentRootRunEntity(
+                    rootRunId = run, sessionId = session, createdAt = 1, updatedAt = 1))
+                history.upsertEvidence(com.nekobot.app.data.local.db.LocalAgentEvidenceEntity(
+                    evidenceId = "$run-evidence", profileId = "demo", rootRunId = run, sessionId = session,
+                    taskId = run, operationId = null, sourceVersion = "demo", mimeType = "text/plain",
+                    sizeBytes = 6, storageKey = "$run-key", summary = "sample", createdAt = 1, updatedAt = 1))
+                history.upsertBudgetRecord(com.nekobot.app.data.local.db.LocalAgentBudgetRecordEntity(
+                    rootRunId = run, requestId = "$run-budget", modelName = "demo", estimatedTokens = 50, createdAt = 1, updatedAt = 1))
+                history.upsertOperationReceipt(com.nekobot.app.data.local.db.LocalAgentOperationReceiptEntity(
+                    operationId = "$run-write", rootRunId = run, sessionId = session, taskId = run,
+                    generation = 1, target = "demo", riskLevel = "high_risk", state = "running",
+                    createdAt = 1, updatedAt = 1))
+            }
             LocalWorkspaceStorage.bindSession(context.filesDir, mergeSessionId, project.id)
             val data = repo.projectOverview(project.id)
             assertEquals(listOf(mergeSessionId), data.members.map { it.id })
@@ -319,6 +334,9 @@ class PortableDataArchiveManagerTest {
                         assertFalse(contents.contains(excluded.id))
                         assertFalse(contents.contains(otherId))
                         assertTrue(contents.contains("demo-message"))
+                        assertTrue(contents.contains("demo-run-budget"))
+                        assertTrue(contents.contains("demo-run-evidence"))
+                        assertFalse(contents.contains("excluded-run"))
                     }
                 }
             }
@@ -332,6 +350,9 @@ class PortableDataArchiveManagerTest {
             manager.import(ByteArrayInputStream(bytes.toByteArray()), "", ProjectArchiveScope.categories)
             val restored = manager.activeDatabase()
             assertEquals(config, restored.workspaceSetDao().getById(project.id)?.projectData())
+            assertEquals(50L, restored.agentRunHistoryDao().budgetRecords("demo-run").single().estimatedTokens)
+            assertEquals(false, restored.agentRunHistoryDao().evidence("demo-run-evidence")?.available)
+            assertEquals("needs_review", restored.agentRunHistoryDao().operationReceipt("demo-run-write")?.state)
             assertEquals("sample", restored.messageDao().getById("demo-message")?.content)
             assertEquals("v2", file.readText())
             ProjectFileHistory.restore(root, ProjectFileHistory.list(root).single().id)

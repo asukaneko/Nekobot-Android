@@ -36,6 +36,29 @@ class AgentRunHistoryDaoTest {
         db.close()
     }
 
+    @Test
+    fun sanitizedCopyRetainsOnlyRedactedUnresolvedIntent() {
+        val source = java.io.File.createTempFile("demo-backup", ".db", context.cacheDir)
+        try {
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(source, null).use { sql ->
+                sql.execSQL("CREATE TABLE local_agent_operation_receipts (state TEXT, target TEXT, intent_digest TEXT)")
+                sql.execSQL("INSERT INTO local_agent_operation_receipts VALUES ('running','demo','a'), ('succeeded','demo','b')")
+            }
+            val copy = com.nekobot.app.data.local.AgentBackupSanitizer.createSanitizedCopy(source, context.cacheDir)
+            try {
+                android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(copy, null).use { sql ->
+                    sql.rawQuery("SELECT * FROM local_agent_operation_receipts", null).use {
+                        assertEquals(1, it.count)
+                        assertTrue(it.moveToFirst())
+                        assertEquals("needs_review", it.getString(0))
+                        assertEquals("", it.getString(1))
+                        assertEquals("a", it.getString(2))
+                    }
+                }
+            } finally { copy.parentFile?.deleteRecursively() }
+        } finally { source.delete() }
+    }
+
     private fun event(root: String, generation: Int, type: String = "tool_result") = LocalAgentEventEntity(
         rootRunId = root,
         sequence = 0,

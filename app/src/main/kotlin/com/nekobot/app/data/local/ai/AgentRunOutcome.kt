@@ -253,3 +253,10 @@ internal fun agentOutcomeCardLabel(outcome: AgentLoopOutcome): String = when {
         "⏸ ${agentOutcomeStatusText(outcome)}"
     else -> "❌ ${agentOutcomeStatusText(outcome)}"
 }
+
+internal fun classifyPlainResponse(content: String, finishReason: String?): AgentLoopExitReason = when {
+    finishReason == "content_filter" -> AgentLoopExitReason.FILTERED
+    finishReason in TRUNCATED_FINISH_REASONS -> AgentLoopExitReason.TRUNCATED
+    content.isBlank() -> AgentLoopExitReason.EMPTY_RESPONSE
+    else -> AgentLoopExitReason.FINAL_RESPONSE
+}

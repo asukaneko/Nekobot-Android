@@ -250,6 +250,12 @@ internal class AgentEvidenceStore(
     private val taskMaxBytes: Long = MAX_AGENT_TASK_EVIDENCE_BYTES,
     private val profileMaxBytes: Long = MAX_AGENT_PROFILE_EVIDENCE_BYTES
 ) {
+    // 同一档案的不同会话共用配额和目录，提交索引前不得清理已发布的文件。
+    private companion object {
+        val profileLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    }
+    private val profileLock = profileLocks.computeIfAbsent(profileId) { Any() }
+
     fun write(
         rootRunId: String,
         sessionId: String,
@@ -258,7 +264,7 @@ internal class AgentEvidenceStore(
         rawContent: String,
         mimeType: String = "text/plain; charset=utf-8",
         sourceVersion: String = "1"
-    ): AgentEvidenceWriteResult {
+    ): AgentEvidenceWriteResult = synchronized(profileLock) {
         val content = AgentEventPayloadSanitizer.sanitizeText(rawContent)
         val bytes = content.toByteArray(Charsets.UTF_8)
         val limitError = quotaError(taskId, bytes.size.toLong())
@@ -321,6 +327,20 @@ internal class AgentEvidenceStore(
         return null
     }
 
+    fun readPage(id: String, access: AgentEvidenceAccess, offset: Int): Map<String, Any> {
+        return when (val page = read(id, access, offset)) {
+            is AgentEvidenceReadResult.Available -> buildMap {
+                put("success", true)
+                put("content", page.text)
+                put("offset", page.offset)
+                put("total_bytes", page.totalBytes)
+                page.nextOffset?.let { put("next_offset", it) }
+            }
+            is AgentEvidenceReadResult.Expired -> mapOf("success" to false, "error" to "证据已过期")
+            else -> mapOf("success" to false, "error" to "证据不可用")
+        }
+    }
+
     fun read(
         evidenceId: String,
         access: AgentEvidenceAccess,
@@ -378,7 +398,7 @@ internal class AgentEvidenceStore(
     }
 
     /** 清理过期证据的文件并标记索引不可用；索引保留以便明确返回“证据已过期”。 */
-    fun cleanupExpired(now: Long = nowMs()): Int {
+    fun cleanupExpired(now: Long = nowMs()): Int = synchronized(profileLock) {
         var cleaned = 0
         index.all().forEach { record ->
             if (record.available && record.expiresAt != null && record.expiresAt <= now) {
@@ -391,7 +411,7 @@ internal class AgentEvidenceStore(
     }
 
     /** 删除没有索引引用的孤立文件（包括已中断截断留下的临时文件）。 */
-    fun cleanupOrphans(): Int {
+    fun cleanupOrphans(): Int = synchronized(profileLock) {
         val referenced = index.all().filter { it.profileId == profileId && it.available }
             .map { it.storageKey }.toSet()
         val profileDir = File(rootDir, safeSegment(profileId))

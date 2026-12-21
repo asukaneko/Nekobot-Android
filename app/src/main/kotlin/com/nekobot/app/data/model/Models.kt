@@ -394,8 +394,8 @@ data class ThinkingStep(
  * 远程模式由 thinking_card Message 转换而来；本地模式由 ProgressReporter 直接构造。
  */
 data class ThinkingCard(
-    val id: String,
-    val content: String,                // 头部文本，如"🔄 AI 正在处理... (1/150)"或"✅ 处理完成"
+    val id: String = "",
+    val content: String = "",           // 头部文本，如"🔄 AI 正在处理... (1/150)"或"✅ 处理完成"
     val steps: List<ThinkingStep> = emptyList(),
     /** 0-100 的确定进度；为空时沿用不确定进度动画。 */
     val progress: Int? = null,

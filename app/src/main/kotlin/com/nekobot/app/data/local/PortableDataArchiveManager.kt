@@ -549,11 +549,14 @@ class PortableDataArchiveManager(private val context: Context) {
                     // 证据正文不进便携归档；异机引用只能明确返回“证据已过期”。
                     values.put("available", 0)
                 }
-                if (table == "local_agent_operation_receipts" &&
-                    values.getAsString("state").orEmpty() !in setOf("succeeded", "failed", "cancelled")
-                ) {
-                    // 异机恢复的未决写操作只允许核查，不能按普通缓存直接重放。
-                    values.put("state", "needs_review")
+                if (table == "local_agent_operation_receipts") {
+                    // 合并旧归档不能覆盖本机已经确认的结果，也不能替本机决定未决操作。
+                    val operationId = requireNotNull(values.getAsString("operation_id"))
+                    if (database.agentRunHistoryDao().operationReceipt(operationId) != null) return@forEachPortableRow
+                    if (values.getAsString("state") !in setOf("succeeded", "failed", "cancelled")) {
+                        values.put("state", "needs_review")
+                        values.putNull("user_decision")
+                    }
                 }
                 if (preserveExistingSecrets) {
                     preserveSecretsFromExistingRow(database, table, values)

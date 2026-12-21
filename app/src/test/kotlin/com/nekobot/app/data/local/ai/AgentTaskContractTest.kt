@@ -8,6 +8,45 @@ import org.junit.Test
 
 class AgentTaskContractTest {
 
+    @Test
+    fun requestsRespectIntentAndDistinguishInputFromOutput() {
+        for (request in listOf("Explain how to create demo.json", "Do not create demo.json",
+            "如何创建 demo.json？", "不要生成 demo.json", "Never write demo.json")) {
+            assertTrue(request, TaskContractBuilder.build(request, 1, 1).conditions.isEmpty())
+        }
+        val contract = TaskContractBuilder.build("Read input.json and create /workspace/out.json with 3 records", 1, 1)
+        assertEquals(setOf("out.json"), contract.conditions.map { it.parameters["path"] }.toSet())
+        assertEquals("3", contract.conditions.single { it.verification == TaskVerificationKinds.JSON_RECORDS }
+            .parameters["expectedCount"])
+    }
+
+    @Test
+    fun appendPreservesDeliverablesAndCancellationClearsThem() {
+        val acceptance = controller(MemoryVerificationEnvironment())
+        acceptance.ensureContract("创建 a.txt")
+        acceptance.reviseGoal("另外创建 b.txt")
+        assertEquals(setOf("a.txt", "b.txt"), acceptance.currentContract()!!.conditions.map { it.parameters["path"] }.toSet())
+        assertFalse(acceptance.evaluate().completed)
+        acceptance.reviseGoal("取消文件任务，只回答问题")
+        assertTrue(acceptance.evaluate().completed)
+        assertFalse(acceptance.hasConditions())
+    }
+
+    @Test
+    fun rejectedSaveCannotPublishPassedVerdict() {
+        val initial = TaskContractBuilder.build("创建 demo.txt", 1, 1)
+        val store = object : AgentTaskContractStore {
+            override fun load(rootRunId: String) = StoredTaskContract(initial)
+            override fun save(rootRunId: String, generation: Int, contract: TaskContract) = false
+            override fun tryConsumeRepair(rootRunId: String, generation: Int, maxRepairs: Int, now: Long) = false
+        }
+        val acceptance = AgentTaskAcceptanceController(AgentTaskScope("demo", "run", "run", 1),
+            MemoryVerificationEnvironment(mutableMapOf("demo.txt" to "demo")), store)
+        assertTrue(runCatching { acceptance.evaluate() }.isFailure)
+        assertEquals(null, acceptance.lastVerdict())
+        assertEquals(initial, acceptance.currentContract())
+    }
+
     private class MemoryVerificationEnvironment(
         var files: MutableMap<String, String> = mutableMapOf(),
         var state: String? = null

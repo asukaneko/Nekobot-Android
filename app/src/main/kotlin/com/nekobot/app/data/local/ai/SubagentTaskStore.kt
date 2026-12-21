@@ -310,6 +310,17 @@ object SubagentTaskStore {
         true
     }
 
+    /** 成功写入后只刷新实际写过的目标，保留其他目标的并发修改检测。 */
+    internal fun checkpointWrites(id: String, generation: Int, versions: Map<String, String>) = synchronized(lock) {
+        val current = tasks[id] ?: return@synchronized
+        if (current.executionGeneration != generation || !current.isActive) return@synchronized
+        val confirmed = versions.filterKeys { it in current.resourceVersions }
+        if (confirmed.isEmpty()) return@synchronized
+        val next = current.copy(resourceVersions = current.resourceVersions + confirmed)
+        persist(next)
+        tasks[id] = next
+    }
+
     /** 记录已确认成功的写资源；仅保存资源键，不保存写入正文。 */
     fun setChangedResources(id: String, resources: List<String>) = synchronized(lock) {
         val current = tasks[id] ?: return@synchronized

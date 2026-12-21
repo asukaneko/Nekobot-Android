@@ -7,15 +7,14 @@ import java.util.UUID
 /**
  * 全量数据库导出前的隔离副本（M2）。
  *
- * 证据正文本来就在应用私有目录、不会进入数据库备份；这里再把事件摘要、证据索引和
- * 未决操作回执从导出副本中清空，避免把它们带到其它设备或普通备份介质。
+ * 证据正文本来就在应用私有目录、不会进入数据库备份；这里再把事件摘要和证据索引清空。
+ * 未决操作只保留防重放所需的信息并标记待核查，避免把它们带到其它设备或普通备份介质。
  * 只在副本上操作，原数据库不受影响。
  */
 internal object AgentBackupSanitizer {
     internal val TEMPORARY_AGENT_TABLES = listOf(
         "local_agent_events",
-        "local_agent_evidence",
-        "local_agent_operation_receipts"
+        "local_agent_evidence"
     )
 
     fun createSanitizedCopy(sourceDatabase: File, cacheDir: File): File {
@@ -45,6 +44,17 @@ internal object AgentBackupSanitizer {
                             arrayOf(table)
                         ).use { it.moveToFirst() }
                         if (exists) database.execSQL("DELETE FROM `$table`")
+                    }
+                    // 旧库没有回执表。保留未决意图摘要，避免恢复把已分派操作当成未开始。
+                    val columns = database.rawQuery("PRAGMA table_info(local_agent_operation_receipts)", null).use {
+                        buildSet { while (it.moveToNext()) add(it.getString(1)) }
+                    }
+                    if (columns.isNotEmpty()) {
+                        database.execSQL("DELETE FROM local_agent_operation_receipts WHERE state IN ('succeeded','failed','cancelled')")
+                        val fields = listOf("target = ''", "result_ref = NULL", "user_decision = NULL")
+                            .filter { it.substringBefore(' ') in columns }
+                        database.execSQL("UPDATE local_agent_operation_receipts SET " +
+                            (fields + "state = 'needs_review'").joinToString(", "))
                     }
                     database.setTransactionSuccessful()
                 } finally {

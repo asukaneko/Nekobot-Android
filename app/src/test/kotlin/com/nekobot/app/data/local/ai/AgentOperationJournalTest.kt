@@ -17,6 +17,24 @@ import org.junit.Test
  */
 class AgentOperationJournalTest {
 
+    @Test
+    fun recoveryIsTaskScopedAndUnknownSurvivesAllLaterGenerations() {
+        val journal = InMemoryAgentOperationJournal()
+        val first = controller(journal)
+        val sibling = AgentOperationController(scope().copy(taskId = "sibling"), journal)
+        val a = (first.prepare(writeCall("a"), 1) as AgentOperationPreparation.Execute).record
+        assertTrue(first.markRunning(a.operationId))
+        val b = (sibling.prepare(writeCall("b", "other.txt"), 1) as AgentOperationPreparation.Execute).record
+        val resumed = controller(journal, 2)
+        assertEquals(1, resumed.recoverStale())
+        assertTrue(sibling.markRunning(b.operationId))
+        val old = controller(journal, 3).unresolvedForTask().single()
+        assertEquals(a.operationId, old.operationId)
+        assertEquals(AgentOperationStates.UNKNOWN, old.state)
+        assertTrue(resumed.recordUserDecision(a.operationId, "discard"))
+        assertTrue(resumed.unresolvedForTask().isEmpty())
+    }
+
     private fun scope(generation: Int = 1) = AgentOperationScope(
         sessionId = "demo-session",
         rootRunId = "demo-root",

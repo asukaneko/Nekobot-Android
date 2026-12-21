@@ -195,7 +195,10 @@ internal object SubagentDelegationParser {
                     }
                     "records", "json_records" -> {
                         val parameters = buildMap {
-                            value.toIntOrNull()?.takeIf { it >= 0 }?.let { put("expectedCount", it.toString()) }
+                            if (spec.containsKey("value")) {
+                                val count = value.toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                                put("expectedCount", count.toString())
+                            }
                             if (requireNonBlankId) put("requireNonBlankId", "true")
                         }
                         add(condition(TaskVerificationKinds.JSON_RECORDS, path, parameters))
@@ -465,6 +468,9 @@ internal object AgentTaskCoordination {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return null
         if (trimmed == GLOBAL_RESOURCE) return GLOBAL_RESOURCE
+        if (trimmed.startsWith("shared://", true)) {
+            return sanitizeTaskPath(trimmed).takeIf(String::isNotBlank)?.let { "file:$it" }
+        }
         val colon = trimmed.indexOf(':')
         if (colon > 0) {
             val prefix = trimmed.substring(0, colon).lowercase()
@@ -483,13 +489,15 @@ internal object AgentTaskCoordination {
 
     fun lockKeysFor(task: SubagentTask): Set<String> {
         if (task.readOnly) return emptySet()
-        val targets = task.writeTargets
+        val targets = task.writeTargets.map { normalizeDeclaredTarget(it) ?: GLOBAL_RESOURCE }
         if (targets.isEmpty() || GLOBAL_RESOURCE in targets) return setOf(GLOBAL_RESOURCE)
         return targets.toSet()
     }
 
     /** 从实际工具调用推断写资源；无法判断的命令按全局资源处理。 */
-    fun inferredWriteTargets(toolName: String, args: Map<String, Any>): Set<String> {
+    fun inferredWriteTargets(
+        toolName: String, args: Map<String, Any>, paths: AgentWorkspacePaths? = null
+    ): Set<String> {
         if (toolName.isBlank()) return setOf(GLOBAL_RESOURCE)
         if (toolName in taskLocalTools) return emptySet()
         if (AgentToolOperationPolicy.riskOf(toolName) == AgentOperationRisk.READ_ONLY) return emptySet()
@@ -508,28 +516,52 @@ internal object AgentTaskCoordination {
         }
         if (toolName == "browser_use") return setOf("external:web")
 
-        val path = args["path"]?.toString()?.trim()?.takeIf(String::isNotBlank)
-            ?: args["file_path"]?.toString()?.trim()?.takeIf(String::isNotBlank)
-        if (path != null) {
-            val normalized = sanitizeTaskPath(path)
-            if (normalized.isNotBlank()) return setOf("file:$normalized")
+        // 生产分派与执行器共用输出路径解析，包括别名、默认输出和符号链接。
+        val path = if (paths != null) {
+            paths.mutationTarget(toolName, args)?.let(paths::relative).orEmpty()
+        } else when (toolName) {
+            "workspace_extract_epub" -> args["output_path"]?.toString().orEmpty().ifBlank {
+                args.agentWorkspacePath().substringBeforeLast('.') + ".txt"
+            }
+            "download_file" -> args["save_path"]?.toString().orEmpty()
+            "file_write", "file_edit", "file_delete", "workspace_create_file",
+            "workspace_edit_file", "workspace_delete_file" -> args.agentWorkspacePath()
+            else -> ""
         }
-        return setOf(GLOBAL_RESOURCE)
+        val normalized = sanitizeTaskPath(path)
+        return if (normalized.isNotBlank()) setOf("file:$normalized") else setOf(GLOBAL_RESOURCE)
+    }
+
+    fun allowedInReadOnlyTask(toolName: String): Boolean =
+        toolName in taskLocalTools || AgentToolOperationPolicy.isReadOnly(toolName)
+
+    /** 仅同步委派会阻塞父任务。遇到后台边界就停止向上继承锁。 */
+    fun synchronousAncestors(task: SubagentTask, lookup: (String) -> SubagentTask?): Set<String> {
+        val owners = linkedSetOf<String>()
+        var child = task
+        while (!child.runInBackground) {
+            val parent = child.parentTaskId?.let(lookup) ?: break
+            if (!owners.add(parent.id)) break
+            child = parent
+        }
+        return owners
     }
 
     /** 返回非空表示该次写操作超出任务声明范围，必须在分派前拒绝。 */
-    fun writeDeniedReason(task: SubagentTask?, toolName: String, args: Map<String, Any>): String? {
+    fun writeDeniedReason(
+        task: SubagentTask?, toolName: String, args: Map<String, Any>, paths: AgentWorkspacePaths? = null
+    ): String? {
         if (task == null) return null
         if (toolName in taskLocalTools) return null
         if (task.readOnly) {
-            return if (AgentToolOperationPolicy.riskOf(toolName) == AgentOperationRisk.READ_ONLY) {
+            return if (allowedInReadOnlyTask(toolName)) {
                 null
             } else {
                 "只读任务不允许写操作: $toolName"
             }
         }
         if (task.writeTargets.isEmpty() || GLOBAL_RESOURCE in task.writeTargets) return null
-        val inferred = inferredWriteTargets(toolName, args)
+        val inferred = inferredWriteTargets(toolName, args, paths)
         if (inferred.isEmpty()) return null
         val denied = inferred.filterNot { it in task.writeTargets }
         if (denied.isEmpty()) return null
@@ -554,7 +586,7 @@ internal object AgentTaskCoordination {
         if (expected.isEmpty()) return emptyList()
         return expected.mapNotNull { (target, version) ->
             val path = target.removePrefix("file:")
-            if (versionOf(path, environment) == version) null else target
+            if (version != "invalid" && versionOf(path, environment) == version) null else target
         }.sorted()
     }
 
@@ -574,7 +606,8 @@ internal object AgentTaskCoordination {
         val observation = environment.read(path)
         return when {
             !observation.exists -> "absent"
-            !observation.readable -> "unreadable:${observation.sizeBytes}"
+            observation.sha256 != null -> "sha256:" + observation.sha256
+            !observation.readable -> "invalid"
             else -> "sha256:" + sha256Hex(observation.text.orEmpty())
         }
     }
