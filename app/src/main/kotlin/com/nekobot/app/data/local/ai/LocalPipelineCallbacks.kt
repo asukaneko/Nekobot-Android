@@ -2682,7 +2682,9 @@ internal class LocalPipelineCallbacks(
         if (owner == null && agentRunId != null) {
             val keys = AgentTaskCoordination.inferredWriteTargets(toolName, args, subagentVerificationEnvironment.paths)
             if (keys.isNotEmpty()) {
-                val permit = AgentTaskResourceLockRegistry.forSession(session.id).acquire(agentRunId, keys)
+                val permit = AgentTaskResourceLockRegistry.acquire(
+                    session.id, agentRunId, keys, subagentVerificationEnvironment.paths, controller = generationController
+                ) ?: return mapOf("success" to false, "_operation_state" to AgentOperationStates.CANCELLED)
                 try {
                     if (generationController.isStopped || !isCurrentAgentRunGeneration()) {
                         return mapOf("success" to false, "_operation_state" to AgentOperationStates.CANCELLED)
@@ -3165,7 +3167,7 @@ internal class LocalPipelineCallbacks(
                     )
                 }
                 val dependencyCycle = AgentTaskDependencyPolicy.cyclePath(
-                    candidateTaskId = null,
+                    candidateTaskId = ownerTaskId.takeUnless { runInBackground },
                     dependencies = delegation.dependsOn,
                     tasks = sessionTasks
                 )
@@ -3634,7 +3636,7 @@ internal class LocalPipelineCallbacks(
             try {
                 // 背景执行不沿用父线程的生成控制器停止信号；使用独立的停止守卫。
                 val controller = LocalGenerationController()
-                val gate = awaitSubagentExecutionGate(taskId, task.executionGeneration)
+                val gate = awaitSubagentExecutionGate(taskId, task.executionGeneration, controller)
                 if (gate is AgentTaskExecutionGate.Blocked) {
                     SubagentTaskStore.recordCoordinationFailure(
                         id = taskId,
@@ -3787,9 +3789,11 @@ internal class LocalPipelineCallbacks(
      */
     private suspend fun awaitSubagentExecutionGate(
         taskId: String,
-        generation: Int
+        generation: Int,
+        controller: LocalGenerationController = generationController
     ): AgentTaskExecutionGate {
         while (true) {
+            if (controller.isStopped) return AgentTaskExecutionGate.Cancelled
             val current = SubagentTaskStore.get(taskId)
                 ?: return AgentTaskExecutionGate.Cancelled
             if (current.executionGeneration != generation) return AgentTaskExecutionGate.Cancelled
@@ -3823,8 +3827,9 @@ internal class LocalPipelineCallbacks(
                     generation
                 )
             }
-            val permit = AgentTaskResourceLockRegistry.forSession(session.id)
-                .acquire(taskId, lockKeys, ancestorOwners)
+            val permit = AgentTaskResourceLockRegistry.acquire(
+                session.id, taskId, lockKeys, subagentVerificationEnvironment.paths, ancestorOwners, controller
+            ) ?: return AgentTaskExecutionGate.Cancelled
             val latest = SubagentTaskStore.get(taskId)
             if (latest == null ||
                 latest.executionGeneration != generation ||
@@ -3928,6 +3933,9 @@ internal class LocalPipelineCallbacks(
             return coordinationFailureMap(failed)
         }
         if (gate !is AgentTaskExecutionGate.Ready) {
+            if (generationController.isStopped) {
+                SubagentTaskStore.interruptIfActive(taskId, "任务已停止", task.executionGeneration)
+            }
             return mapOf("success" to false, "task_id" to taskId, "status" to "cancelled")
         }
         val permit = gate.permit
@@ -4174,6 +4182,7 @@ internal class LocalPipelineCallbacks(
             .filterNot { toolNameOf(it) == "agent_evidence_read" }
         val parentToolAccess = runToolPermissions
         val ownerTask = ownerTaskId?.takeIf(String::isNotBlank)?.let(SubagentTaskStore::get)
+        val ancestorGenerations = ownerTask?.let(SubagentTaskStore::synchronousOwnerGenerations).orEmpty()
         val readOnlyTask = ownerTask?.readOnly == true
         val initialScope = parentToolAccess?.currentScope()
             ?: AgentToolPermissionScope.fromToolDefinitions(toolDefinitions)
@@ -4366,7 +4375,8 @@ internal class LocalPipelineCallbacks(
                         if (targets.isNotEmpty()) {
                             SubagentTaskStore.checkpointWrites(
                                 ownerTask.id, ownerTask.executionGeneration,
-                                AgentTaskCoordination.captureVersions(targets, subagentVerificationEnvironment)
+                                AgentTaskCoordination.captureVersions(targets, subagentVerificationEnvironment),
+                                ancestorGenerations
                             )
                         }
                     }

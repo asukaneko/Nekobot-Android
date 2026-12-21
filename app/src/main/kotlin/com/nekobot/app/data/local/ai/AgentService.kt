@@ -1597,6 +1597,7 @@ suspend fun runToolCallLoop(
         val injectedUserMessages = pendingUserMessages()
             .filter(String::isNotBlank)
         if (injectedUserMessages.isNotEmpty()) {
+            sentAnswer = null
             for (content in injectedUserMessages) {
                 // 主会话排队消息已单独持久化；子代理完成通知则需写进该任务的恢复上下文。
                 appendMessage(

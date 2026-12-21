@@ -113,6 +113,13 @@ internal fun AgentOperationRecord.toEntity() = LocalAgentOperationReceiptEntity(
     updatedAt = updatedAt
 )
 
+/** 实时展示保留尚无结果的工具调用，只有恢复请求时才补齐协议消息。 */
+internal suspend fun NekobotDatabase.liveToolHistory(
+    sessionId: String, runId: String, generation: Int
+): List<Map<String, Any>> = agentToolMessageDao().listByRun(sessionId, runId)
+    .filter { it.recoveryGeneration <= generation }
+    .mapNotNull { decodeAgentToolMessageRow(it.payload) }
+
 /** 恢复按运行隔离。每代分别补齐中断的末尾，再连接下一代，避免工具协议出现断对。 */
 internal suspend fun NekobotDatabase.recoveredToolHistory(
     sessionId: String,

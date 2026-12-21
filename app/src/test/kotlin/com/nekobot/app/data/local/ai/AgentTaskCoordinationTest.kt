@@ -3,6 +3,8 @@ package com.nekobot.app.data.local.ai
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -13,6 +15,81 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentTaskCoordinationTest {
+
+    @Test
+    fun sharedWritersSerializeAcrossSessionsAndStopLeavesNoWaiter() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("demo-lock").toFile()
+        val shared = root.resolve("shared")
+        val a = AgentWorkspacePaths(root.resolve("a"), shared)
+        val b = AgentWorkspacePaths(root.resolve("b"), shared)
+        val registry = AgentTaskResourceLockRegistry
+        val key = setOf("file:shared://demo.txt")
+        val controller = LocalGenerationController()
+        val held = requireNotNull(registry.acquire("a", "owner", key, a))
+        try {
+            val stopped = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                registry.acquire("b", "owner", key, b, controller = controller)
+            }
+            assertFalse(stopped.isCompleted)
+            controller.requestStop()
+            assertNull(withTimeout(2000) { stopped.await() })
+            val next = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                registry.acquire("b", "next", key, b)
+            }
+            assertFalse(next.isCompleted)
+            val privateKey = setOf("file:demo.txt")
+            val privateA = requireNotNull(registry.acquire("a", "writer", privateKey, a))
+            try {
+                val privateB = withTimeout(2000) { registry.acquire("b", "writer", privateKey, b) }
+                requireNotNull(privateB).release()
+            } finally { privateA.release() }
+            held.release()
+            requireNotNull(withTimeout(2000) { next.await() }).release()
+        } finally {
+            held.release()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun synchronousDelegationAddsWaitEdgesButBackgroundDelegationDoesNot() {
+        val parent = syntheticTask("parent")
+        val child = syntheticTask("child").copy(parentTaskId = parent.id)
+        val sibling = syntheticTask("other", dependsOn = listOf(parent.id)).copy(runInBackground = true)
+        val tasks = listOf(parent, child, sibling)
+        assertNotNull(AgentTaskDependencyPolicy.cyclePath(child.id, listOf(parent.id), tasks))
+        assertNotNull(AgentTaskDependencyPolicy.cyclePath(child.id, listOf(sibling.id), tasks))
+        assertNull(AgentTaskDependencyPolicy.cyclePath(null, listOf(parent.id), tasks))
+        assertNull(AgentTaskDependencyPolicy.cyclePath(child.id, listOf(parent.id),
+            listOf(parent, child.copy(runInBackground = true))))
+    }
+
+    @Test
+    fun synchronousWriteRefreshesOnlyTheAffectedAncestorsAndTargets() {
+        val session = "demo-chain"
+        val key = "file:demo.txt"
+        val original = mapOf(key to "before", "file:other.txt" to "unchanged")
+        fun register(parent: SubagentTask?, background: Boolean = false) = SubagentTaskStore.register(
+            session, "run", "demo", "demo", (parent?.depth ?: 0) + 1, parent?.id,
+            runInBackground = background, resourceVersions = original
+        )
+        try {
+            val outer = register(null)
+            val parent = register(outer, background = true)
+            val child = register(parent)
+            val leaf = register(child)
+            val generations = SubagentTaskStore.synchronousOwnerGenerations(leaf)
+            SubagentTaskStore.checkpointWrites(leaf.id, leaf.executionGeneration, mapOf(key to "after"), generations)
+            for (task in listOf(leaf, child, parent)) {
+                assertEquals(original + (key to "after"), SubagentTaskStore.get(task.id)?.resourceVersions)
+            }
+            assertEquals(original, SubagentTaskStore.get(outer.id)?.resourceVersions)
+            SubagentTaskStore.interruptIfActive(parent.id, "pause")
+            val resumed = requireNotNull(SubagentTaskStore.beginResume(parent.id))
+            SubagentTaskStore.checkpointWrites(leaf.id, leaf.executionGeneration, mapOf(key to "late"), generations)
+            assertEquals("after", SubagentTaskStore.get(resumed.id)?.resourceVersions?.get(key))
+        } finally { SubagentTaskStore.clearSession(session) }
+    }
 
     @Test
     fun malformedCountsAndEscapingPathsDoNotWeakenTheContract() {

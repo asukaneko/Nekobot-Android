@@ -37,6 +37,7 @@ import com.nekobot.app.data.local.ai.AgentTaskScope
 import com.nekobot.app.data.local.ai.ProgressMonitor
 import com.nekobot.app.data.local.ai.RoomAgentTaskContractStore
 import com.nekobot.app.data.local.ai.WorkspaceTaskVerificationEnvironment
+import com.nekobot.app.data.local.ai.liveToolHistory
 import com.nekobot.app.data.local.ai.recoveredToolHistory
 import com.nekobot.app.data.local.ai.toPersistedRecord
 import com.nekobot.app.data.local.ai.AgentRunStatus
@@ -11919,7 +11920,7 @@ ${AiOutputLanguage.directive()}
     /** 读取本轮逐条落库的工具轨迹；没有未完成轮次时返回空。 */
     private suspend fun loadDurableToolHistory(sessionId: String): List<Map<String, Any>> {
         val run = agentRunDao.getBySession(sessionId) ?: return emptyList()
-        return db.recoveredToolHistory(sessionId, run.runId, run.recoveryGeneration)
+        return db.liveToolHistory(sessionId, run.runId, run.recoveryGeneration)
     }
 
     /**

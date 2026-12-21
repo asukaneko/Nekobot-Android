@@ -1,5 +1,7 @@
 package com.nekobot.app.data.local.ai
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import okhttp3.Call
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -12,6 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class LocalGenerationController {
     private val stopped = AtomicBoolean(false)
+    private val stopRequested = CompletableDeferred<Unit>()
+    val stopSignal: Deferred<Unit> get() = stopRequested
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     private val activeProcesses = ConcurrentHashMap.newKeySet<Process>()
 
@@ -20,6 +24,7 @@ internal class LocalGenerationController {
 
     fun requestStop() {
         if (!stopped.compareAndSet(false, true)) return
+        stopRequested.complete(Unit)
         activeCalls.forEach { call -> runCatching { call.cancel() } }
         activeProcesses.forEach(::stopProcess)
     }

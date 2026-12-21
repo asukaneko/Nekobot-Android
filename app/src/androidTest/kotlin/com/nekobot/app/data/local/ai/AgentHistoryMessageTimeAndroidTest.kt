@@ -3,6 +3,8 @@ package com.nekobot.app.data.local.ai
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.nekobot.app.data.local.db.LocalAgentOperationReceiptEntity
+import com.nekobot.app.data.local.db.LocalAgentRootRunEntity
 import com.nekobot.app.data.local.db.LocalAgentToolMessageEntity
 import com.nekobot.app.data.local.db.LocalAiModelEntity
 import com.nekobot.app.data.local.db.LocalCharacterEntity
@@ -92,6 +94,36 @@ class AgentHistoryMessageTimeAndroidTest {
                 assertEquals(before, db.messageDao().listBySession(session.id))
             } finally { db.close() }
         }
+    }
+
+    @Test
+    fun liveCallsStayPendingWhileRecoveryRepairsTheSameMissingResult() = runBlocking {
+        val db = database()
+        try {
+            val session = seed(db, inherited = false)
+            val history = db.agentRunHistoryDao()
+            history.upsertRoot(LocalAgentRootRunEntity("demo", session.id, createdAt = 1, updatedAt = 1))
+            history.upsertOperationReceipt(LocalAgentOperationReceiptEntity(
+                operationId = "demo-op", rootRunId = "demo", sessionId = session.id, taskId = "demo",
+                toolCallId = "demo-call", generation = 1, target = "demo", riskLevel = "high",
+                state = AgentOperationStates.RUNNING, createdAt = 1, updatedAt = 1
+            ))
+            val call = mapOf("id" to "demo-call", "name" to "file_write")
+            val message = mapOf("role" to "assistant", "content" to "", "tool_calls" to listOf(call))
+            db.agentToolMessageDao().insert(LocalAgentToolMessageEntity(
+                sessionId = session.id, runId = "demo", recoveryGeneration = 1, storageFormat = 1,
+                role = "assistant", payload = encodeAgentToolMessageRow(message), createdAt = "now"
+            ))
+            val live = db.liveToolHistory(session.id, "demo", 1)
+            assertEquals(0, completedAgentToolCallCount(live))
+            val record = toolCallRecordsFromHistory(live).single()
+            assertEquals(LocalToolCallRecord.STATUS_PENDING, record.status)
+            assertEquals(null, record.result)
+            val restored = db.recoveredToolHistory(session.id, "demo", 1)
+            assertEquals(1, completedAgentToolCallCount(restored))
+            assertEquals(true, restored.last()["content"].toString().contains("result_unknown"))
+            assertEquals(live, db.liveToolHistory(session.id, "demo", 1))
+        } finally { db.close() }
     }
 
     @Test

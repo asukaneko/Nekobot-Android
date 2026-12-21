@@ -2,7 +2,8 @@ package com.nekobot.app.data.local.ai
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.selects.select
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -244,6 +245,9 @@ internal object AgentTaskDependencyPolicy {
         tasks: List<SubagentTask>
     ): List<String>? {
         val byId = tasks.associateBy { it.id }
+        // 前台委派也是等待边，父任务要等同步子任务完成才能继续。
+        val synchronousChildren = tasks.filter { it.isActive && !it.runInBackground && it.parentTaskId != null }
+            .groupBy({ it.parentTaskId }, { it.id })
         val visiting = LinkedHashSet<String>()
         val visited = HashSet<String>()
 
@@ -255,7 +259,7 @@ internal object AgentTaskDependencyPolicy {
                 return null
             }
             val current = byId[node]
-            val children = current?.dependsOn.orEmpty()
+            val children = current?.dependsOn.orEmpty() + synchronousChildren[node].orEmpty()
             for (child in children) {
                 if (child == candidateTaskId) return path + node + child
                 val found = walk(child, path + node)
@@ -323,7 +327,7 @@ internal object AgentTaskDependencyPolicy {
 }
 
 /**
- * 会话内资源锁。
+ * 资源锁。
  *
  * 无锁任务（只读）可并行；不同写资源也可并行；同一资源、全局未知写操作或显式
  * `*` 互斥。等待者按入队顺序得到检查，兼容的等待者会被一起放行。
@@ -356,7 +360,8 @@ internal class AgentTaskResourceLocks {
     suspend fun acquire(
         owner: String,
         keys: Set<String>,
-        ancestors: Set<String> = emptySet()
+        ancestors: Set<String> = emptySet(),
+        stopSignal: Deferred<Unit>? = null
     ): Permit {
         val normalized = keys.filter(String::isNotBlank).toSet()
         if (normalized.isEmpty()) return Permit(owner, emptySet()) {}
@@ -366,7 +371,11 @@ internal class AgentTaskResourceLocks {
             promoteLocked()
         }
         try {
-            waiter.ready.await()
+            if (stopSignal == null) waiter.ready.await()
+            else select<Unit> {
+                stopSignal.onAwait { throw CancellationException("任务已停止") }
+                waiter.ready.onAwait { }
+            }
         } catch (e: CancellationException) {
             synchronized(lock) {
                 if (waiter.granted) {
@@ -382,6 +391,7 @@ internal class AgentTaskResourceLocks {
     }
 
     private fun promoteLocked() {
+        val granted = mutableListOf<Waiter>()
         val iterator = waiters.iterator()
         while (iterator.hasNext()) {
             val waiter = iterator.next()
@@ -389,8 +399,10 @@ internal class AgentTaskResourceLocks {
             active[waiter.owner] = waiter.keys
             waiter.granted = true
             iterator.remove()
-            waiter.ready.complete(Unit)
+            granted += waiter
         }
+        // 恢复的协程可能立即释放锁并重新入队，先完成本轮迭代。
+        granted.forEach { it.ready.complete(Unit) }
     }
 
     private fun compatibleLocked(owner: String, keys: Set<String>, ancestors: Set<String>): Boolean {
@@ -417,13 +429,32 @@ internal class AgentTaskResourceLocks {
 }
 
 internal object AgentTaskResourceLockRegistry {
-    private val locks = ConcurrentHashMap<String, AgentTaskResourceLocks>()
+    private val locks = AgentTaskResourceLocks()
 
-    fun forSession(sessionId: String): AgentTaskResourceLocks =
-        locks.computeIfAbsent(sessionId) { AgentTaskResourceLocks() }
-
-    fun clear(sessionId: String) {
-        locks.remove(sessionId)
+    /** 同一共享目录或项目目录中的文件按真实路径互斥，私有目录的同名文件可并行。 */
+    suspend fun acquire(
+        sessionId: String,
+        owner: String,
+        keys: Set<String>,
+        paths: AgentWorkspacePaths,
+        ancestors: Set<String> = emptySet(),
+        controller: LocalGenerationController? = null
+    ): AgentTaskResourceLocks.Permit? {
+        fun scoped(id: String) = "${sessionId.length}:$sessionId:$id"
+        val identities = keys.mapTo(linkedSetOf()) { key ->
+            when {
+                key == AgentTaskCoordination.GLOBAL_RESOURCE -> key
+                key.startsWith("file:") -> paths.resolve(key.removePrefix("file:"))
+                    ?.let { "file:${it.path}" } ?: AgentTaskCoordination.GLOBAL_RESOURCE
+                else -> scoped(key)
+            }
+        }
+        return try {
+            locks.acquire(scoped(owner), identities, ancestors.mapTo(mutableSetOf(), ::scoped), controller?.stopSignal)
+        } catch (cancelled: CancellationException) {
+            if (controller?.isStopped == true) return null
+            throw cancelled
+        }
     }
 }
 

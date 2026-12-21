@@ -310,15 +310,35 @@ object SubagentTaskStore {
         true
     }
 
-    /** 成功写入后只刷新实际写过的目标，保留其他目标的并发修改检测。 */
-    internal fun checkpointWrites(id: String, generation: Int, versions: Map<String, String>) = synchronized(lock) {
+    /** 委派开始时记录同步等待链上的代次，迟到的写回不能覆盖已恢复的祖先。 */
+    internal fun synchronousOwnerGenerations(task: SubagentTask): Map<String, Int> = synchronized(lock) {
+        AgentTaskCoordination.synchronousAncestors(task, tasks::get)
+            .mapNotNull { id -> tasks[id]?.takeIf { it.isActive }?.let { id to it.executionGeneration } }
+            .toMap()
+    }
+
+    /** 一次提交同步委派链中实际写过的文件版本，其他文件仍按原快照检查。 */
+    internal fun checkpointWrites(
+        id: String,
+        generation: Int,
+        versions: Map<String, String>,
+        ancestorGenerations: Map<String, Int> = emptyMap()
+    ) = synchronized(lock) {
         val current = tasks[id] ?: return@synchronized
         if (current.executionGeneration != generation || !current.isActive) return@synchronized
-        val confirmed = versions.filterKeys { it in current.resourceVersions }
-        if (confirmed.isEmpty()) return@synchronized
-        val next = current.copy(resourceVersions = current.resourceVersions + confirmed)
-        persist(next)
-        tasks[id] = next
+        val owners = mutableListOf(current)
+        for (ancestorId in AgentTaskCoordination.synchronousAncestors(current, tasks::get)) {
+            val ancestor = tasks[ancestorId] ?: break
+            if (!ancestor.isActive || ancestor.executionGeneration != ancestorGenerations[ancestorId]) break
+            owners += ancestor
+        }
+        val updated = owners.mapNotNull { task ->
+            val confirmed = versions.filterKeys { it in task.resourceVersions }
+            if (confirmed.isEmpty()) null else task.copy(resourceVersions = task.resourceVersions + confirmed)
+        }
+        if (updated.isEmpty()) return@synchronized
+        dao?.let { currentDao -> io { currentDao.upsertTasks(updated.map { it.toEntity() }) } }
+        updated.forEach { tasks[it.id] = it }
     }
 
     /** 记录已确认成功的写资源；仅保存资源键，不保存写入正文。 */
@@ -468,9 +488,10 @@ object SubagentTaskStore {
     }
 
     /** 在停止后台协程前先持久化中断状态，阻止迟到回调覆盖暂停结果。 */
-    fun interruptIfActive(id: String, reason: String): SubagentTask? = synchronized(lock) {
+    fun interruptIfActive(id: String, reason: String, expectedGeneration: Int? = null): SubagentTask? = synchronized(lock) {
         val current = tasks[id] ?: return@synchronized null
         if (!current.isActive) return@synchronized null
+        if (expectedGeneration != null && current.executionGeneration != expectedGeneration) return@synchronized null
         val pausedSteps = current.steps.map { step ->
             if (step.status == "active" || step.status == "running") {
                 step.copy(status = "error", detail = listOfNotNull(step.detail, reason).joinToString("；"))
@@ -831,7 +852,6 @@ object SubagentTaskStore {
         io { dao?.deleteForSession(sessionId) }
         SubagentTodoStore.clearTasks(removedIds.toSet())
         SubagentTaskNoticeBus.clearTasks(removedIds.toSet())
-        AgentTaskResourceLockRegistry.clear(sessionId)
     }
 
     fun size(): Int = tasks.size

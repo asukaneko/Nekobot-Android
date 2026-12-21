@@ -55,6 +55,23 @@ class AgentLoopExitReasonTest {
     }
 
     @Test
+    fun followUpCannotReuseAnEarlierSentAnswer() = runBlocking {
+        var calls = 0
+        val result = runToolCallLoop(
+            initialMessages = userMessage(),
+            pendingUserMessages = { if (calls == 1) listOf("新问题") else emptyList() },
+            modelCall = { _, _ ->
+                if (calls++ == 0) toolCallResponse + ("tool_calls" to listOf(mapOf(
+                    "id" to "demo", "name" to "send_message", "arguments" to mapOf("content" to "demo")
+                ))) else mapOf("content" to "", "finish_reason" to "stop")
+            },
+            toolExecutor = { _, _, _, _ -> mapOf("success" to true, "_send_message" to "demo") }
+        )
+        assertEquals(AgentLoopExitReason.EMPTY_RESPONSE, result.exitReason)
+        assertTrue(result.finalContent.isBlank())
+    }
+
+    @Test
     fun plainResponsesKeepTheRealTerminationReason() {
         assertEquals(AgentLoopExitReason.EMPTY_RESPONSE, classifyPlainResponse(" ", "stop"))
         assertEquals(AgentLoopExitReason.TRUNCATED, classifyPlainResponse("demo", "length"))

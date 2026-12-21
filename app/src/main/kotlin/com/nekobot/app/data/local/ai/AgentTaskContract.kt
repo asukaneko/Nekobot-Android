@@ -413,7 +413,27 @@ object TaskContractBuilder {
     )
     private val replaceGoal = Regex("""改为|改成|取代|\b(?:instead|replace)\b""", RegexOption.IGNORE_CASE)
 
-    fun replacesGoal(request: String): Boolean = cancelGoal.containsMatchIn(request) || replaceGoal.containsMatchIn(request)
+    private val clauseBoundary = Regex("[，,。；;！？!?\\n]")
+    private val trailingAction = Regex("""^[\x60"'”’\s]*(?:的内容)?\s*(?:更新|修改|编辑|补全|修复|写入|改成|改为)""")
+
+    fun replacesGoal(request: String): Boolean = clauseBoundary.split(request).any { clause ->
+        val change = cancelGoal.find(clause) ?: replaceGoal.find(clause)
+        change != null && !nonAction.containsMatchIn(clause.take(change.range.first))
+    }
+
+    private fun isOutput(sentence: String, file: MatchResult): Boolean {
+        val before = sentence.take(file.range.first)
+        val clause = clauseBoundary.split(before).last()
+        val after = sentence.substring(file.range.last + 1)
+        // “把文件更新为…”的文件在动词前。读取来源和否定、解释请求仍不建立交付条件。
+        if (trailingAction.containsMatchIn(after) && !nonAction.containsMatchIn(clause) &&
+            !cancelGoal.containsMatchIn(clause) && !inputMarker.containsMatchIn(clause.substringAfterLast('把').substringAfterLast('将'))
+        ) return true
+        val action = actionPattern.findAll(before).lastOrNull() ?: return false
+        val prefix = clauseBoundary.split(before.take(action.range.first)).last()
+        return !nonAction.containsMatchIn(prefix) && !cancelGoal.containsMatchIn(prefix) &&
+            !inputMarker.containsMatchIn(before.substring(action.range.last + 1))
+    }
 
     private val filePattern = Regex(
         "(?<![A-Za-z0-9_./-])((?:/workspace/|shared://)?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\\.(?:" +
@@ -439,15 +459,8 @@ object TaskContractBuilder {
             .map(String::trim)
             .filter(String::isNotBlank)
             .forEach { sentence ->
-                // 每个文件只归属它前面的动作，避免把输入文件当成交付物。
                 val paths = filePattern.findAll(sentence)
-                    .filter { match ->
-                        val before = sentence.take(match.range.first)
-                        val action = actionPattern.findAll(before).lastOrNull() ?: return@filter false
-                        val prefix = before.take(action.range.first).substringAfterLast('，').substringAfterLast(',')
-                        !nonAction.containsMatchIn(prefix) && !cancelGoal.containsMatchIn(prefix) &&
-                            !inputMarker.containsMatchIn(before.substring(action.range.last + 1))
-                    }
+                    .filter { isOutput(sentence, it) }
                     .map { it.groupValues[1] }
                     .map(::sanitizeTaskPath)
                     .filter { path ->

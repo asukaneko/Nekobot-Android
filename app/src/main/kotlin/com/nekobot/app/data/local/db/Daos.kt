@@ -530,6 +530,9 @@ interface MessageVariantDao {
 @Dao
 interface LocalSubagentTaskDao {
     @Upsert
+    fun upsertTasks(tasks: List<LocalSubagentTaskEntity>)
+
+    @Upsert
     fun upsert(task: LocalSubagentTaskEntity)
 
     @Query("SELECT * FROM local_subagent_tasks WHERE task_id = :taskId LIMIT 1")

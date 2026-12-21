@@ -1935,6 +1935,7 @@ class LocalWebDavBackupManager(
                 "local_agent_runs" -> if (get("status")?.asString in setOf("running", "active")) {
                     addProperty("status", "interrupted")
                 }
+                "local_agent_evidence" -> addProperty("available", 0)
                 "local_agent_root_runs" -> if (get("exit_reason") == null || get("exit_reason").isJsonNull) {
                     // 运行中的根任务不能把"尚未结束"同步成成功；异机按未确认处理。
                     addProperty("verdict_status", "unverified")
@@ -2401,7 +2402,7 @@ class LocalWebDavBackupManager(
         db.openHelper.writableDatabase.delete(table, selection, args)
     }
 
-    private fun upsertGenericIncrementalRecord(
+    internal fun upsertGenericIncrementalRecord(
         db: NekobotDatabase,
         record: WebDavSyncRecord,
         value: JsonObject
@@ -2433,6 +2434,16 @@ class LocalWebDavBackupManager(
             putSqlValue(values, column, raw)
         }
         orderedToolMessageId?.let { values.put("id", it) }
+        // 旧端发来的索引仍可能标为可用，增量包中没有对应正文。
+        if (table == "local_agent_evidence") values.put("available", 0)
+        if (table == "local_agent_root_runs") {
+            // REPLACE 会触发级联删除，增量包不会重发未变的预算、事件、回执和证据。
+            val rootId = requireNotNull(values.getAsString("root_run_id"))
+            val updated = database.update(table, SQLiteDatabase.CONFLICT_ABORT, values,
+                "root_run_id = ?", arrayOf(rootId))
+            if (updated == 0) check(database.insert(table, SQLiteDatabase.CONFLICT_ABORT, values) != -1L)
+            return
+        }
         check(database.insert(table, SQLiteDatabase.CONFLICT_REPLACE, values) != -1L) {
             "写入增量数据失败：$table"
         }

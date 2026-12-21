@@ -4,6 +4,12 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.gson.FieldNamingPolicy
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonObject
+import com.nekobot.app.data.local.LocalWebDavBackupManager
+import com.nekobot.app.data.local.PrefsManager
+import com.nekobot.app.data.local.WebDavSyncRecord
 import com.nekobot.app.data.local.ai.AgentRunStage
 import com.nekobot.app.data.local.ai.AgentRunStatus
 import kotlinx.coroutines.runBlocking
@@ -126,6 +132,48 @@ class AgentRunHistoryDaoTest {
         assertEquals(1, tools.listBySessionGeneration("session-demo", "run-demo", 2).size)
         runs.deleteRunForGeneration("session-demo", "run-demo", 2)
         assertNull(runs.getBySession("session-demo"))
+    }
+
+    @Test
+    fun incrementalRootUpdatesPreserveChildrenAndImportedEvidenceHasNoBody() = runBlocking {
+        val manager = LocalWebDavBackupManager(context, PrefsManager(context))
+        val gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
+        fun receive(table: String, entity: Any) {
+            val value = JsonObject().apply {
+                addProperty("table", table)
+                add("row", gson.toJsonTree(entity))
+            }
+            manager.upsertGenericIncrementalRecord(db, WebDavSyncRecord(type = "conversations"), value)
+        }
+        val history = db.agentRunHistoryDao()
+        val root = LocalAgentRootRunEntity("demo-root", "session-demo", createdAt = now, updatedAt = now)
+        db.sessionDao().upsert(LocalSessionEntity(root.sessionId, "示例会话", createdAt = "now", updatedAt = "now"))
+        receive("local_agent_root_runs", root)
+        assertTrue(history.appendEvent(event(root.rootRunId, 1)))
+        val evidence = LocalAgentEvidenceEntity(
+            evidenceId = "demo-index", profileId = "demo", rootRunId = root.rootRunId,
+            sessionId = root.sessionId, taskId = root.rootRunId, operationId = null,
+            sourceVersion = "demo", mimeType = "text/plain", sizeBytes = 100, available = true,
+            storageKey = "demo.bin", summary = "示例", createdAt = now, updatedAt = now
+        )
+        receive("local_agent_evidence", evidence)
+        assertEquals(false, history.evidence(evidence.evidenceId)?.available)
+        history.upsertBudgetRecord(LocalAgentBudgetRecordEntity(
+            rootRunId = root.rootRunId, requestId = "demo-budget", modelName = "demo",
+            estimatedTokens = 20, createdAt = now, updatedAt = now
+        ))
+        history.upsertOperationReceipt(LocalAgentOperationReceiptEntity(
+            operationId = "demo-write", rootRunId = root.rootRunId, sessionId = root.sessionId,
+            taskId = root.rootRunId, generation = 1, target = "demo", riskLevel = "low",
+            state = "needs_review", createdAt = now, updatedAt = now
+        ))
+        val updated = requireNotNull(history.root(root.rootRunId)).copy(generation = 2, updatedAt = now + 1)
+        repeat(2) { receive("local_agent_root_runs", updated) }
+        assertEquals(2, history.root(root.rootRunId)?.generation)
+        assertEquals(1, history.events(root.rootRunId).size)
+        assertEquals(1, history.budgetRecords(root.rootRunId).size)
+        assertEquals(1, history.operationReceipts(root.rootRunId).size)
+        assertEquals(false, history.evidence(evidence.evidenceId)?.available)
     }
 
     @Test

@@ -21,6 +21,30 @@ class AgentTaskContractTest {
     }
 
     @Test
+    fun fileBeforeActionKeepsOnlyTheExplicitDeliverable() {
+        val request = "读取 input.json，把 report.json 更新为三条记录，每条都有非空编号。"
+        val contract = TaskContractBuilder.build(request, 1, 1)
+        assertEquals(setOf("report.json"), contract.conditions.map { it.parameters["path"] }.toSet())
+        val records = contract.conditions.single { it.verification == TaskVerificationKinds.JSON_RECORDS }
+        assertEquals("3", records.parameters["expectedCount"])
+        assertEquals("true", records.parameters["requireNonBlankId"])
+        assertTrue(TaskContractBuilder.build("请解释如何把 demo.json 修改为数组", 1, 1).conditions.isEmpty())
+    }
+
+    @Test
+    fun negativeCancellationKeepsExistingGoal() {
+        val acceptance = controller(MemoryVerificationEnvironment())
+        acceptance.ensureContract("创建 demo.txt")
+        for (request in listOf("不要取消文件任务，继续", "别改成其他目标", "Do not cancel the task")) {
+            acceptance.reviseGoal(request)
+            assertTrue(acceptance.hasConditions())
+            assertFalse(acceptance.evaluate().completed)
+        }
+        acceptance.reviseGoal("取消文件任务，只回答问题")
+        assertFalse(acceptance.hasConditions())
+    }
+
+    @Test
     fun appendPreservesDeliverablesAndCancellationClearsThem() {
         val acceptance = controller(MemoryVerificationEnvironment())
         acceptance.ensureContract("创建 a.txt")
