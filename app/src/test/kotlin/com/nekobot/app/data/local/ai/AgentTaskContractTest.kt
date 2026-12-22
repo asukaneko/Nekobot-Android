@@ -35,13 +35,31 @@ class AgentTaskContractTest {
     fun negativeCancellationKeepsExistingGoal() {
         val acceptance = controller(MemoryVerificationEnvironment())
         acceptance.ensureContract("创建 demo.txt")
-        for (request in listOf("不要取消文件任务，继续", "别改成其他目标", "Do not cancel the task")) {
+        for (request in listOf(
+            "不要取消文件任务，继续", "别改成其他目标", "Do not cancel the task",
+            "请不要直接取消之前的任务", "不要继续检查也别取消文件任务", "解释如何取消任务",
+            "不要继续了请勿取消任务", "不要申请取消任务", "不要为了取消任务而重启"
+        )) {
             acceptance.reviseGoal(request)
             assertTrue(acceptance.hasConditions())
             assertFalse(acceptance.evaluate().completed)
         }
         acceptance.reviseGoal("取消文件任务，只回答问题")
         assertFalse(acceptance.hasConditions())
+    }
+
+    @Test
+    fun negatingAnEarlierActionDoesNotBlockExplicitCancellation() {
+        for (request in listOf(
+            "不要继续检查了请取消之前的任务", "不要继续检查了，请取消之前的任务",
+            "别继续了取消文件任务", "不要再检查请直接取消任务", "Do not continue please cancel the previous task"
+        )) {
+            val acceptance = controller(MemoryVerificationEnvironment())
+            acceptance.ensureContract("创建 demo.txt")
+            acceptance.reviseGoal(request)
+            assertFalse(request, acceptance.hasConditions())
+            assertTrue(request, acceptance.evaluate().completed)
+        }
     }
 
     @Test

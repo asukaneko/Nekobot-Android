@@ -12,6 +12,7 @@ import com.nekobot.app.data.local.PrefsManager
 import com.nekobot.app.data.local.WebDavSyncRecord
 import com.nekobot.app.data.local.ai.AgentRunStage
 import com.nekobot.app.data.local.ai.AgentRunStatus
+import com.nekobot.app.data.local.ai.RoomAgentRunHistoryWriter
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -134,17 +135,59 @@ class AgentRunHistoryDaoTest {
         assertNull(runs.getBySession("session-demo"))
     }
 
+    private val manager by lazy { LocalWebDavBackupManager(context, PrefsManager(context)) }
+    private val gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
+
+    private fun receive(table: String, entity: Any) {
+        val value = JsonObject().apply {
+            addProperty("table", table)
+            add("row", gson.toJsonTree(entity))
+        }
+        manager.upsertGenericIncrementalRecord(db, WebDavSyncRecord(type = "conversations"), value)
+    }
+
+    @Test
+    fun incrementalRootWithLowerSequenceStillAllowsResume() = runBlocking {
+        val history = db.agentRunHistoryDao()
+        val root = LocalAgentRootRunEntity("demo-root", "session-demo", createdAt = now, updatedAt = now)
+        db.sessionDao().upsert(LocalSessionEntity(root.sessionId, "示例会话", createdAt = "now", updatedAt = "now"))
+        receive("local_agent_root_runs", root)
+        repeat(2) { assertTrue(history.appendEvent(event(root.rootRunId, 1))) }
+
+        receive("local_agent_root_runs", root.copy(lastSequence = 1, updatedAt = now + 1))
+        assertEquals(2L, history.root(root.rootRunId)!!.lastSequence)
+        assertTrue(RoomAgentRunHistoryWriter(db).startRoot(root.rootRunId, root.sessionId, 2, now + 2, resumed = true))
+        assertEquals(listOf(1L, 2L, 3L), history.events(root.rootRunId).map { it.sequence })
+
+        // 模拟旧版留下的计数落后于已有事件的记录。
+        history.insertEvent(event(root.rootRunId, 2).copy(sequence = 4))
+        receive("local_agent_root_runs", root.copy(generation = 2, lastSequence = 2, updatedAt = now + 3))
+        assertEquals(4L, history.root(root.rootRunId)!!.lastSequence)
+        receive("local_agent_root_runs", root.copy(generation = 2, lastSequence = 8, updatedAt = now + 4))
+        assertEquals(8L, history.root(root.rootRunId)!!.lastSequence)
+    }
+
+    @Test
+    fun incrementalEventsAdvanceSequenceEvenWithoutANewerRoot() = runBlocking {
+        val history = db.agentRunHistoryDao()
+        val root = LocalAgentRootRunEntity("demo-root", "session-demo", createdAt = now, updatedAt = now)
+        db.sessionDao().upsert(LocalSessionEntity(root.sessionId, "示例会话", createdAt = "now", updatedAt = "now"))
+        receive("local_agent_root_runs", root)
+        for (sequence in listOf(5L, 2L, 5L)) {
+            receive("local_agent_events", event(root.rootRunId, 1).copy(sequence = sequence))
+        }
+        assertEquals(5L, history.root(root.rootRunId)!!.lastSequence)
+        assertTrue(history.appendEvent(event(root.rootRunId, 1)))
+        assertEquals(listOf(2L, 5L, 6L), history.events(root.rootRunId).map { it.sequence })
+
+        // 清理历史事件后也不能重复分配曾用过的序号。
+        history.deleteEventsBefore(root.rootRunId, now + 1, 6)
+        receive("local_agent_root_runs", root.copy(lastSequence = 1, updatedAt = now + 2))
+        assertEquals(6L, history.root(root.rootRunId)!!.lastSequence)
+    }
+
     @Test
     fun incrementalRootUpdatesPreserveChildrenAndImportedEvidenceHasNoBody() = runBlocking {
-        val manager = LocalWebDavBackupManager(context, PrefsManager(context))
-        val gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
-        fun receive(table: String, entity: Any) {
-            val value = JsonObject().apply {
-                addProperty("table", table)
-                add("row", gson.toJsonTree(entity))
-            }
-            manager.upsertGenericIncrementalRecord(db, WebDavSyncRecord(type = "conversations"), value)
-        }
         val history = db.agentRunHistoryDao()
         val root = LocalAgentRootRunEntity("demo-root", "session-demo", createdAt = now, updatedAt = now)
         db.sessionDao().upsert(LocalSessionEntity(root.sessionId, "示例会话", createdAt = "now", updatedAt = "now"))

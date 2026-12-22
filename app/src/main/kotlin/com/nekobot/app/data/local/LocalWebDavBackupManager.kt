@@ -2439,6 +2439,15 @@ class LocalWebDavBackupManager(
         if (table == "local_agent_root_runs") {
             // REPLACE 会触发级联删除，增量包不会重发未变的预算、事件、回执和证据。
             val rootId = requireNotNull(values.getAsString("root_run_id"))
+            // 本地计数可能已落后于事件，也可能因清理旧事件而领先。两者都不能回退。
+            val localSequence = database.query(
+                """SELECT last_sequence, (SELECT COALESCE(MAX(sequence), 0) FROM local_agent_events WHERE root_run_id = ?)
+                   FROM local_agent_root_runs WHERE root_run_id = ?""",
+                arrayOf(rootId, rootId)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) maxOf(cursor.getLong(0), cursor.getLong(1)) else 0L
+            }
+            values.put("last_sequence", maxOf(localSequence, values.getAsLong("last_sequence") ?: 0L))
             val updated = database.update(table, SQLiteDatabase.CONFLICT_ABORT, values,
                 "root_run_id = ?", arrayOf(rootId))
             if (updated == 0) check(database.insert(table, SQLiteDatabase.CONFLICT_ABORT, values) != -1L)
@@ -2446,6 +2455,14 @@ class LocalWebDavBackupManager(
         }
         check(database.insert(table, SQLiteDatabase.CONFLICT_REPLACE, values) != -1L) {
             "写入增量数据失败：$table"
+        }
+        if (table == "local_agent_events") {
+            // 事件可单独到达，也可在根记录之后乱序到达。
+            val sequence = requireNotNull(values.getAsLong("sequence"))
+            database.execSQL(
+                "UPDATE local_agent_root_runs SET last_sequence = ? WHERE root_run_id = ? AND last_sequence < ?",
+                arrayOf(sequence, values.getAsString("root_run_id"), sequence)
+            )
         }
     }
 

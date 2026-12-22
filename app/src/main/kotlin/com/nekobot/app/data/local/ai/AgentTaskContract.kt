@@ -416,9 +416,17 @@ object TaskContractBuilder {
     private val clauseBoundary = Regex("[，,。；;！？!?\\n]")
     private val trailingAction = Regex("""^[\x60"'”’\s]*(?:的内容)?\s*(?:更新|修改|编辑|补全|修复|写入|改成|改为)""")
 
+    // 无标点时，另起的请求也要单独判断否定词，避免“不要继续”否定后面的取消指令。
+    private val goalCommandBoundary = Regex(
+        """(?<!申)请(?!求)|\bplease\b|(?<!为)了(?=\s*(?:${cancelGoal.pattern}|${replaceGoal.pattern}))""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun replacesGoal(request: String): Boolean = clauseBoundary.split(request).any { clause ->
-        val change = cancelGoal.find(clause) ?: replaceGoal.find(clause)
-        change != null && !nonAction.containsMatchIn(clause.take(change.range.first))
+        goalCommandBoundary.split(clause).any { command ->
+            val change = cancelGoal.find(command) ?: replaceGoal.find(command)
+            change != null && !nonAction.containsMatchIn(command.take(change.range.first))
+        }
     }
 
     private fun isOutput(sentence: String, file: MatchResult): Boolean {
