@@ -46,41 +46,77 @@ internal object MemoryRecall {
     fun diagnostics(hits:List<Hit>)=hits.map{h->val p=h.points;mapOf("memoryId" to h.memory.id,"totalPoints" to p.total,"directPoints" to p.direct,"associationPoints" to p.association,"path" to h.path)}
     private val date=Regex("(?<!\\d)(\\d{4})[-年/](\\d{1,2})[-月/](\\d{1,2})日?")
     private fun dates(text:String)=date.findAll(text).map{m->m.groupValues.drop(1).map(String::toInt).joinToString("-")}.toSet()
-    private fun terms(text:String):Map<String,Int> = Regex("[a-z0-9_]+|[\\p{IsHan}]+").findAll(text.lowercase(Locale.ROOT)).flatMap { m ->
-        if(m.value.first().code>127) m.value.windowed(2).asSequence() else sequenceOf(m.value)
+    internal val CHINESE_STOPWORDS = setOf("我们","这个","那个","就是","还是","什么","知道","感觉","可以","没有","一个","不是","然后","但是","因为","所以","有点","觉得","其实","真的","怎么","这样","那样","你们","他们","她们","这些","那些","那种","这种","而且","不过","或者","可能","已经","如果","那么","这么","也是","还有")
+    const val ASSOCIATION_SLOTS = 2
+    // Android 8 的 ICU 和 JVM 都支持 sc=Han，保留基本区以外的汉字。
+    private val wordPattern=Regex("[a-z0-9_]+|[\\p{sc=Han}]+")
+    private fun terms(text:String):Map<String,Int> = wordPattern.findAll(text.lowercase(Locale.ROOT)).flatMap { m ->
+        val run=m.value
+        when {
+            run.first().code<=127 -> sequenceOf(run)
+            run.length%2==0 && run.chunked(2).all{it in CHINESE_STOPWORDS} -> emptySequence()
+            else -> run.windowed(2).asSequence().filterNot { it in CHINESE_STOPWORDS }
+        }
     }.groupingBy{it}.eachCount()
-    fun relevance(query:String,text:String):Double {
-        val q=terms(query);val t=terms(text)
-        if(q.isEmpty()||t.isEmpty())return 0.0
-        val dot=q.entries.sumOf{(term,n)->n.toDouble()*(t[term]?:0)}
-        val cosine=if(dot==0.0)0.0 else dot/sqrt(q.values.sumOf{it.toDouble()*it}*t.values.sumOf{it.toDouble()*it})
-        return cosine+(if(dates(query).intersect(dates(text)).isEmpty())0.0 else DATE_MATCH_BONUS)
+    private class Query(text:String){
+        private val words=terms(text)
+        private val norm=words.values.sumOf{it.toDouble()*it}
+        private val days=dates(text)
+        fun dateBonus(text:String)=if(days.isNotEmpty()&&dates(text).any{it in days})DATE_MATCH_BONUS else 0.0
+        fun relevance(text:String,bonus:Double=dateBonus(text)):Double {
+            if(words.isEmpty())return 0.0
+            val other=terms(text)
+            if(other.isEmpty())return 0.0
+            val dot=other.entries.sumOf{(word,n)->n.toDouble()*(words[word]?:0)}
+            return (if(dot==0.0)0.0 else dot/sqrt(norm*other.values.sumOf{it.toDouble()*it}))+bonus
+        }
     }
-    fun direct(query:String,m:StoredMemory)=relevance(query,m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty())
-    fun relationCandidates(query:String,existing:List<StoredMemory>)=existing.map{it to direct(query,it)}
-        .filter{it.second>0}.sortedWith(compareByDescending<Pair<StoredMemory,Double>>{it.second}.thenBy{it.first.id})
+    private fun searchText(m:StoredMemory)=m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty()
+    fun relevance(query:String,text:String)=Query(query).relevance(text)
+    fun direct(query:String,m:StoredMemory)=relevance(query,searchText(m))
+    private fun ranked(query:String,existing:List<StoredMemory>):List<Pair<StoredMemory,Double>> {
+        val prepared=Query(query)
+        return existing.map{it to prepared.relevance(searchText(it))}
+    }
+    private fun relationCandidates(scored:List<Pair<StoredMemory,Double>>)=scored.filter{it.second>0}
+        .sortedWith(compareByDescending<Pair<StoredMemory,Double>>{it.second}.thenBy{it.first.id})
         .take(RELATION_CANDIDATE_LIMIT).map{it.first}
-    fun summaryContext(query:String,existing:List<StoredMemory>)=(relationCandidates(query,existing)+existing.sortedWith(
-        compareByDescending<StoredMemory>{it.manual||it.locked}.thenByDescending{it.core}
-            .thenByDescending{direct(query,it)}.thenBy{it.id})).distinctBy{it.id}.take(SUMMARY_CONTEXT_LIMIT)
+    fun relationCandidates(query:String,existing:List<StoredMemory>)=relationCandidates(ranked(query,existing))
+    fun summaryContext(query:String,existing:List<StoredMemory>,targets:Set<SourceRef> = emptySet()):List<StoredMemory>{
+        val scored=ranked(query,existing)
+        val remaining=scored.sortedWith(compareByDescending<Pair<StoredMemory,Double>>{it.first.manual||it.first.locked}
+            .thenByDescending{it.first.core}.thenByDescending{it.second}.thenBy{it.first.id})
+        val ranked = (relationCandidates(scored) + remaining.map { it.first }).distinctBy { it.id }
+        val (fromBatch, others) = ranked.partition { row -> row.evidence.any { it.source in targets } }
+        return (fromBatch + others).take(SUMMARY_CONTEXT_LIMIT)
+    }
 
     /** Callers supply only verified current rows. Score every direct candidate before selecting. */
-    fun select(friendId:String,query:String,memories:List<StoredMemory>,edges:List<Edge>,limit:Int,vectors:Map<String,Double> = emptyMap()):List<Hit> {
+    fun select(friendId:String,query:String,memories:List<StoredMemory>,edges:List<Edge>,limit:Int,vectors:Map<String,Double> = emptyMap(),
+        minDirect:Double=0.0,lastRecalledAt:Map<String,Long> = emptyMap(),now:Long=0L,associationSlots:Int=0,
+        available:(StoredMemory)->Boolean = { true }):List<Hit> {
         require(limit>0)
         val valid=memories.filter{it.friendId==friendId&&it.valid&&it.life==MemoryLife.ACTIVE&&(it.expiresAt==null||it.expiresAt>System.currentTimeMillis())}.distinctBy{it.id}.associateBy{it.id}
+        val prepared=Query(query)
         fun hybrid(m:StoredMemory):Double {
-            val lexical=direct(query,m)
-            val dateBonus=if(dates(query).intersect(dates(m.text+" "+m.tags.joinToString(" ")+" "+m.eventDate.orEmpty())).isEmpty())0.0 else DATE_MATCH_BONUS
+            val text=searchText(m)
+            val dateBonus=prepared.dateBonus(text)
+            val lexical=prepared.relevance(text,dateBonus)
             val v=vectors["${m.id}@${m.version}"]?.takeIf{it.isFinite()&&it in 0.0..1.0}?:0.0
             return maxOf((lexical-dateBonus).coerceAtLeast(0.0),v)+dateBonus
         }
-        val ranked=valid.values.map{m->val s=hybrid(m);Hit(m,s,s)}
-            .filter{it.direct>0}.sortedWith(compareByDescending<Hit>{it.direct}.thenBy{it.memory.id})
+        fun cooldownLevel(id:String):Int {
+            val last=lastRecalledAt[id]?:return 0
+            if(last<=0 || now<last)return 0
+            return when(now-last){in 0 until 86_400_000L -> 2; in 86_400_000L until 259_200_000L -> 1; else -> 0}
+        }
+        val scores=valid.values.associate{it.id to (hybrid(it)-0.06*cooldownLevel(it.id)).coerceAtLeast(0.0)}
+        val ranked=valid.values.map{m->val s=scores.getValue(m.id);Hit(m,s,s)}
+            .filter{it.direct>0 && it.direct>=minDirect}.sortedWith(compareByDescending<Hit>{it.direct}.thenBy{it.memory.id})
         if(ranked.isEmpty())return emptyList()
-        val strong=ranked.filter{!it.memory.core&&it.direct>=STRONG_DIRECT}.take(limit)
+        val strong=ranked.filter{!it.memory.core&&it.direct>=STRONG_DIRECT}
         val hits=ranked.filter{!it.memory.core}.associateBy{it.memory.id}.toMutableMap()
         // Validate every edge endpoint before building adjacency; the repository also checks source evidence.
-        val scores=valid.values.associate{it.id to hybrid(it)}
         val adjacent=mutableMapOf<String,MutableList<Pair<StoredMemory,Edge>>>()
         for(edge in edges){
             if(edge.friendId!=friendId||edge.sourceId==edge.targetId||edge.reliability<MIN_RELIABILITY)continue
@@ -103,12 +139,13 @@ internal object MemoryRecall {
                     if(depth==2&&maxOf(own,reasonMatch)<MIN_SECOND_HOP_RELEVANCE)continue
                     val reliability=walk.reliability*edge.reliability
                     val decay=if(depth==1)1.0 else SECOND_HOP_DECAY
-                    val bonus=decay*(ENTRY_WEIGHT*entry.direct.coerceAtMost(1.0)+RELIABILITY_WEIGHT*reliability*reasonMatch).coerceAtMost(MAX_ASSOCIATION_BONUS)
+                    val rawBonus=decay*(ENTRY_WEIGHT*entry.direct.coerceAtMost(1.0)+RELIABILITY_WEIGHT*reliability*reasonMatch).coerceAtMost(MAX_ASSOCIATION_BONUS)
+                    val bonus=if(own==0.0)rawBonus*(1.0-0.25*cooldownLevel(neighbour.id)) else rawBonus
                     val path=walk.ids+neighbour.id;val reasons=walk.reasons+edge.reason
                     val candidate=Hit(neighbour,own+bonus,own,entry.memory.id,reasons.joinToString("；"),path)
                     val previous=hits[neighbour.id]
                     // Never accumulate over paths; prefer a shorter path when scores are equal.
-                    if(!neighbour.core&&(previous==null||candidate.score>previous.score||
+                    if(bonus>0 && !neighbour.core&&(previous==null||candidate.score>previous.score||
                             candidate.score==previous.score&&candidate.path.size<previous.path.size))hits[neighbour.id]=candidate
                     if(depth<MAX_HOPS)next+=Walk(neighbour,path,reasons,reliability)
                 }
@@ -118,7 +155,13 @@ internal object MemoryRecall {
         }
         val protected=strong.map{it.memory.id}.toSet()
         val rest=hits.values.filter{it.memory.id !in protected}.sortedWith(compareByDescending<Hit>{it.score}.thenByDescending{it.direct}.thenBy{it.memory.id})
-        return (strong+rest).distinctBy{it.memory.id}.take(limit).also{selected->Diagnostics.event("memory.recall.ranked",mapOf("character" to friendId,"query" to Diagnostics.raw(query),"candidate_count" to valid.size,"edge_count" to edges.size,"limit" to limit,"selected" to diagnostics(selected)))}
+        // Strong direct hits come first. A hit without usable text must not consume a slot.
+        val selected=if(associationSlots==0)(strong.asSequence()+rest.asSequence()).filter { available(it.memory) }.take(limit).toList() else {
+            val main=ranked.asSequence().filter{!it.memory.core && available(it.memory)}.take(limit).toList()
+            val used=main.mapTo(mutableSetOf()){it.memory.id}
+            main+rest.asSequence().filter{it.via!=null && it.memory.id !in used && available(it.memory)}.take(associationSlots)
+        }
+        return selected.also{selected->Diagnostics.event("memory.recall.ranked",mapOf("character" to friendId,"query" to Diagnostics.raw(query),"candidate_count" to valid.size,"edge_count" to edges.size,"limit" to limit,"selected" to diagnostics(selected)))}
     }
 }
 

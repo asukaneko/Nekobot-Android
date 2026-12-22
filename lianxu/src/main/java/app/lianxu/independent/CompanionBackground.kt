@@ -1,8 +1,6 @@
 package app.lianxu.independent
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -22,20 +20,18 @@ import java.util.concurrent.TimeUnit
 internal object CompanionScheduler {
     private val scheduling=kotlinx.coroutines.sync.Mutex()
     suspend fun enqueue(context:Context,repo:CompanionRepository,fromAlarm:Boolean=false)=scheduling.withLock {
-        val now=AppServices.companionClock()
+        val now=repo.clock()
         var next:Long?=null
         fun alarmAt(t:Long){ if(t>now)next=minOf(next?:t,t) }
-        val planWakes=DailyPlanner(repo).wakes()
-        if(planWakes.isNotEmpty()){
-            val quiet=ProcessingRepository(repo.store).read{QuietHours.read(it)}
-            alarmAt(quiet.nextMorning(now,java.time.ZoneId.systemDefault()))
-        }
-        planWakes.forEach{w->
-            val delay=(w.due-now).coerceAtLeast(0)
-            ContactWake.plan(context,w,delay,fromAlarm && delay==0L);alarmAt(w.due)
-        }
+        repo.reconcileWake()?.let(::alarmAt)
+        WorkManager.getInstance(context).cancelAllWorkByTag("app.lianxu.independent.DailyAgendaWorker")
         repo.refreshRelationshipContacts()
         repo.queued().forEach{o->
+            if(o.kind=="say"){
+                if(o.notBefore>now)alarmAt(o.notBefore)
+                else repo.deliverSay(o.id)?.let{message->CompanionRuntime.changed();CompanionNotifications(context,repo.store,repo).post(message)}
+                return@forEach
+            }
             val backoff=(o.attempt>0 && o.notBefore<=now)||CompanionRuntime.busy(o.role)||repo.inputPending(o.role)
             alarmAt(o.notBefore)
             val immediate=fromAlarm && o.notBefore<=now
@@ -77,27 +73,53 @@ class CompanionWorker(context:Context,params:WorkerParameters):CoroutineWorker(c
                 var recover=false
                 var failure:ContactFailureKind?=null
                 var temporary=false;var failureDetail="";var secret:String?=null
+                var snapshotRef:CompanionSnapshot?=null
+                var accessRef:ModelAccess?=null
+                var credentialRef:ModelCredential?=null
                 try{
                     currentCoroutineContext().ensureActive()
-                    val access=ModelAccess(vault)
-                    val credential=access.credential(ModelPurpose.CHAT)?:throw CompanionModelFailure(ChatFailure.MISSING_CONFIG)
+                    val access=ModelAccess(vault);accessRef=access
+                    val credential=access.credential(ModelPurpose.CHAT)?:throw CompanionModelFailure(ChatFailure.MISSING_CONFIG);credentialRef=credential
                     secret=credential.key
-                    val history=repo.contactHistory(o.role);val recent=ProactiveMaterial.recent(history)
-                    val query=ProactiveMaterial.ownReason(o).ifBlank{recent.takeLast(4).joinToString("\n"){it.text}}
-                    val snapshot=repo.snapshot(o.role,query,tokenBudget=(credential.config.contextTokens-credential.config.outputTokens).coerceAtLeast(0))
-                    if(!access.current(ModelPurpose.CHAT,credential.stamp))return@withLock
+                    if(!access.current(ModelPurpose.CHAT,credential.stamp)){recover=true;return@withLock}
                     if(!repo.current(o,CompanionRuntime.owner)){recover=true;return@withLock}
+                    val recent=repo.recentContactRounds(o.role)
+                    val plan=repo.proactiveQueryPlan(o,recent)
+                    var queryInvalid=false
+                    val canEmbed:suspend()->Boolean={
+                        val valid=!isStopped&&!CompanionRuntime.busy(o.role)&&access.current(ModelPurpose.CHAT,credential.stamp)&&
+                            repo.proactiveQueryCurrent(o,CompanionRuntime.owner,plan.dependencies)
+                        if(!valid)queryInvalid=true
+                        valid
+                    }
+                    // At most one foreground query embedding; timeout/failure/unconfigured falls back to keywords.
+                    val vectors=MemoryVectorIndex(ProcessingRepository(store),access).scores(o.role,plan.query,canEmbed=canEmbed)
+                    if(queryInvalid){recover=true;return@withLock}
+                    if(!access.current(ModelPurpose.CHAT,credential.stamp)){recover=true;return@withLock}
+                    if(!repo.proactiveQueryCurrent(o,CompanionRuntime.owner,plan.dependencies)){recover=true;return@withLock}
                     val factsNow=AppServices.companionClock()
-                    val facts=repo.contactPace(o.role,factsNow).facts(factsNow)+"\n"+repo.contactFacts(o.role,factsNow)
+                    val topicsNow=repo.recentTopics(o.role)
+                    val facts=repo.contactPaceDescription(o.role,factsNow)+"\n"+"最近已发话题："+topicsNow
                     val sourceAt=store.readableDatabase.rawQuery("SELECT created FROM companion_sources WHERE role=? AND source_id=? ORDER BY revision DESC LIMIT 1",arrayOf(o.role,o.source.toString())).use{if(it.moveToFirst())it.getLong(0)else null}
                     val decisionAt=AppServices.companionClock()
-                    val decision=CompanionModel(AppServices.createTextClient()).reconsider(credential.config,credential.key,o,snapshot,snapshot.roleProfile,decisionAt,facts,sourceAt,recent,history.firstOrNull{it.id==o.source}){access.current(ModelPurpose.CHAT,credential.stamp)&&repo.current(store.readableDatabase,snapshot)&&!isStopped&&!CompanionRuntime.busy(o.role)}
+                    val snapshot=repo.contactSnapshot(o,plan.query,budget=0,vectors=vectors,readFacts=facts,config=credential.config,decisionAt=decisionAt);snapshotRef=snapshot
+                    if(snapshot.recentTopics!=topicsNow){recover=true;return@withLock}
+                    if(!access.current(ModelPurpose.CHAT,credential.stamp)){recover=true;return@withLock}
+                    if(!repo.current(o,CompanionRuntime.owner) || !repo.current(store.readableDatabase,snapshot)){recover=true;return@withLock}
+                    val recentForModel=snapshot.proactiveRecent.orEmpty()
+                    val decision=CompanionModel(AppServices.createTextClient()).reconsider(credential.config,credential.key,o,snapshot,snapshot.roleProfile,decisionAt,facts,sourceAt,recentForModel,recentForModel.firstOrNull{it.id==o.source}){access.current(ModelPurpose.CHAT,credential.stamp)&&repo.current(store.readableDatabase,snapshot)&&!isStopped&&!CompanionRuntime.busy(o.role)}
                     currentCoroutineContext().ensureActive()
                     if(isStopped||CompanionRuntime.busy(o.role)){recover=true;return@withLock}
                     val message=repo.conclude(o,CompanionRuntime.owner,decision,snapshot,executionCurrent={job.isActive&&!isStopped&&!CompanionRuntime.busy(o.role)},decisionAt=decisionAt){access.current(ModelPurpose.CHAT,credential.stamp)}
                     if(message!=null){CompanionRuntime.changed();CompanionNotifications(applicationContext,store,repo).post(message)}
                 }catch(e:CancellationException){recover=true;throw e}
-                catch(e:Exception){ temporary=ContactFailures.transient(e);failure=ContactFailures.classify(e);failureDetail=ContactFailures.detail(e,listOfNotNull(secret)) }
+                catch(e:Exception){
+                    val snapshotInvalid=e is CompanionModelFailure && e.failure==ChatFailure.SOURCE_CHANGED &&
+                        (snapshotRef==null || !repo.current(store.readableDatabase,snapshotRef!!) ||
+                            accessRef?.let{it.current(ModelPurpose.CHAT,credentialRef?.stamp.orEmpty())}==false || isStopped || CompanionRuntime.busy(o.role))
+                    if(snapshotInvalid)recover=true
+                    else{temporary=ContactFailures.transient(e);failure=ContactFailures.classify(e);failureDetail=ContactFailures.detail(e,listOfNotNull(secret))}
+                }
                 finally{withContext(NonCancellable){repo.release(o,CompanionRuntime.owner,recover,failure,failureDetail,temporary)}}
             }}finally{CompanionRuntime.unregister(candidate.role,job)}
             return if(busy)Result.retry() else Result.success()
@@ -110,32 +132,40 @@ class CompanionWorker(context:Context,params:WorkerParameters):CoroutineWorker(c
 
 internal class CompanionNotifications(private val context:Context,private val store:Store,private val repo:CompanionRepository){
     private val manager=context.getSystemService(NotificationManager::class.java)
-    companion object{const val CHANNEL="lianxu_companion_messages";const val ROLE="companion_role";const val MESSAGE="companion_message";const val TAG="lianxu-companion"}
+    companion object{const val CHANNEL="lianxu_companion_messages_v2";const val ROLE="companion_role";const val MESSAGE="companion_message";const val TAG="lianxu-companion"}
     fun allowed()=(Build.VERSION.SDK_INT<33||context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)&&manager.areNotificationsEnabled()
     suspend fun post(id:Long){
         if(!repo.claimNotification(id))return
         if(!allowed()){repo.delivery(id,"permission_missing");return}
-        val message=store.messages().firstOrNull{it.id==id}?:run{repo.delivery(id,"unknown");return}
-        val friend=store.friends().firstOrNull{it.id==message.friendId}?:run{repo.delivery(id,"unknown");return}
-        manager.createNotificationChannel(NotificationChannel(CHANNEL,"角色消息",NotificationManager.IMPORTANCE_DEFAULT))
+        val message=store.message(id)?:run{repo.delivery(id,"unknown");return}
+        val friend=store.friends().firstOrNull{it.id==message.friendId}
+        MessageNotifications.ensureChannel(manager)
         val intent=LianxuActivity.createIntent(context).apply{
             action=Intent.ACTION_MAIN;addCategory(Intent.CATEGORY_LAUNCHER)
             flags=Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(ROLE,friend.id);putExtra(MESSAGE,id)
+            putExtra(ROLE,message.friendId);putExtra(MESSAGE,id)
         }
         val pending=PendingIntent.getActivity(context,id.toInt(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val preview=message.text.replace(Regex("""(?:\r?\n[ \t]*){2,}"""),"\n")
-        val notification=Notification.Builder(context,CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(friend.name).setContentText(preview).setStyle(Notification.BigTextStyle().bigText(preview))
-            .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).build()
+        val notification=MessageNotifications.build(store,message,friend?.name,pending)
         try{
-            if(!repo.publishIfCurrent(id){manager.notify(TAG,id.toInt(),notification);true}){repo.delivery(id,"cancelled");return}
-            if(!repo.notificationCurrent(id)){manager.cancel(TAG,id.toInt());repo.delivery(id,"cancelled");return}
-            val observed=manager.activeNotifications.any{it.tag==TAG&&it.id==id.toInt()}
+            if(!repo.publishIfCurrent(id){MessageNotifications.post(manager,TAG,message,notification);true}){repo.delivery(id,"cancelled");return}
+            if(!repo.notificationCurrent(id) || store.message(id)!=message){
+                MessageNotifications.cancelMessages(store,message.friendId,setOf(id));repo.delivery(id,"cancelled");return
+            }
+            val observed=manager.activeNotifications.any{MessageNotifications.isChild(it.tag,TAG)&&MessageNotifications.messageId(it)==id}
             repo.delivery(id,"requested",observed)
         }catch(_:Exception){repo.delivery(id,"unknown")}
     }
     suspend fun reconcile(){
-        manager.activeNotifications.filter{it.tag==TAG}.forEach{if(!repo.notificationCurrent(it.id.toLong()))manager.cancel(TAG,it.id)}
+        val stale=mutableSetOf<Long>()
+        val active=manager.activeNotifications.filter(MessageNotifications::isMessage).distinctBy(MessageNotifications::messageId)
+        for(notice in active){
+            val id=MessageNotifications.messageId(notice)
+            if(MessageNotifications.isChild(notice.tag,TAG)){
+                if(!repo.notificationCurrent(id))stale+=id
+            }else if(store.message(MessageNotifications.targetMessageId(store,notice))
+                ?.let{!it.deleted&&it.friendId==MessageNotifications.role(notice)}!=true)stale+=id
+        }
+        MessageNotifications.cancel(manager){MessageNotifications.messageId(it) in stale}
     }
 }

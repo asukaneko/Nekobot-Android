@@ -26,11 +26,11 @@ internal object BackupZipDirectory {
             require(u32(header,16)==0L&&u32(header,20)==0L){"暂不支持分卷ZIP64备份"}
             onDisk=u64(header,24);count=u64(header,32);size=u64(header,40);offset=u64(header,48);expectedEnd=at
         }
-        require(count in 2..BackupArchive.MAX_ENTRIES.toLong()&&count==onDisk){"备份文件数量无效或过多"}
+        require(count>=2 && count<=size/46&&count==onDisk){"备份文件数量无效或过多"}
         require(size in 92..MAX_DIRECTORY_BYTES&&offset>=4&&offset<=expectedEnd&&size==expectedEnd-offset){"备份ZIP目录体积或边界无效"}
         val limit=offset+size;var at=offset;var actual=0;val names=hashSetOf<String>()
         while(at<limit){
-            valid();require(++actual<=BackupArchive.MAX_ENTRIES){"备份目录实际文件数量过多"}
+            valid();require(++actual<=count){"备份目录实际文件数量超过声明"}
             require(limit-at>=46){"备份ZIP目录记录不完整"};val header=read(f,at,46)
             require(u32(header,0)==0x02014b50L){"备份ZIP目录记录无效"}
             val nameLength=u16(header,28);val extra=u16(header,30);val comment=u16(header,32)

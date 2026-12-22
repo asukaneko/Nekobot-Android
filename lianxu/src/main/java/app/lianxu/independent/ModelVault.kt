@@ -15,11 +15,32 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Per-config AES-GCM keys stay in AndroidKeyStore. Entire records live encrypted in noBackupFilesDir. */
-class ModelVault(context:Context,private val namespace:String="model-configs",private val store:Store?=null) {
+class ModelVault(private val context:Context,private val namespace:String="model-configs",private val store:Store?=null) {
     private val root=File(context.noBackupFilesDir,namespace).apply {mkdirs()}
     /** Non-secret scope for per-configuration status lines. */
     internal val statusNamespace get()=namespace
     internal val generationKey get()="model-vault-generation:$namespace"
+    private val catalogStore get()=ModelCatalogStore(context,namespace)
+    internal fun catalogSnapshot():ModelCatalogSnapshot{
+        ModelCatalogCache.get(namespace)?.let{return it}
+        val loaded=catalogStore.load()
+        ModelCatalogCache.publish(namespace,loaded)
+        return loaded
+    }
+    internal fun catalogEntry(config:ModelConfig):ModelDirectoryEntry?{
+        if(config.providerId!="opencode-go"||!ProviderRequestMetadata.verifiedGoBase(config.baseUrl))return null
+        return (ModelCatalogCache.get(namespace)?:catalogSnapshot()).find(config.modelId)
+    }
+    internal fun bindCatalog(config:ModelConfig):ModelConfig=config.withCatalog(catalogEntry(config))
+    /** Persist a refreshed Go directory without touching vault config versions, in-flight configs or key caches. */
+    internal fun publishCatalog(entries:List<ModelDirectoryEntry>):ModelCatalogSnapshot=AppMutationGate.read{
+        val saved=catalogStore.save(entries)
+        ModelCatalogCache.publish(namespace,saved)
+        ModelVaultCache.rebindConfigs(namespace,directory.canonicalPath){config->
+            config.withCatalog(if(config.providerId=="opencode-go"&&ProviderRequestMetadata.verifiedGoBase(config.baseUrl))saved.find(config.modelId) else null)
+        }
+        saved
+    }
     private val directory:File get(){
         val generation=store?.readableDatabase?.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(generationKey))?.use{if(it.moveToFirst())it.getString(0) else ""}.orEmpty()
         require(generation.isEmpty()||generation.matches(Regex("[a-f0-9-]{36}")))
@@ -77,8 +98,11 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
         return Looper.myLooper()===main
     }
     private fun snapshot():ModelVaultCache.Snapshot = ModelVaultCache.getOrLoad(namespace,directory.canonicalPath,onMainThread()) {
+        val catalog=catalogSnapshot()
         val dir=directory
-        val loaded=dir.listFiles().orEmpty().filter {it.extension=="enc"}.map {f ->
+        val files=dir.listFiles()
+        val records=files.orEmpty().filter {it.extension=="enc"}
+        val loaded=records.mapNotNull {f -> try {
             val j=read(f.nameWithoutExtension)
             val provider=j.getString("provider");val base=j.getString("base");val model=j.getString("model")
             val context=j.optInt("contextTokens",ModelTokenPolicy.DEFAULT_CONTEXT)
@@ -87,27 +111,42 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
             // default, so it is lifted to the current default (capped by a checked model's real ceiling);
             // any other saved value stays exactly as the user set it.
             val (liftedContext,liftedOutput)=if(f.nameWithoutExtension.isHostModel()) context to output else ModelTokenPolicy.liftLegacy(context,output,provider,base,model)
-            val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true))
-            config to j.getString("key")
-        }
-        ModelVaultCache.Snapshot(dir.canonicalPath,loaded.map{it.first}.sortedBy {it.name},loaded.associate{it.first.id to it.second})
+            val config=ModelConfig(f.nameWithoutExtension,j.getString("name"),provider,base,model,liftedContext,liftedOutput,j.optInt("memoryOutputTokens",0),j.optString("thinkingMode",ThinkingMode.DEFAULT.key),j.optString("thinkingCustom",""),j.optBoolean("streamReplies",true),j.optBoolean("stickerTextOnly",false),j.optBoolean("embedding",false))
+            val secret=j.getString("key")
+            require(validModelMetadata(config))
+            val bound=if(config.providerId=="opencode-go"&&ProviderRequestMetadata.verifiedGoBase(config.baseUrl))config.withCatalog(catalog.find(config.modelId))else config
+            bound to secret
+        } catch (e:Exception) {
+            Diagnostics.event("model.record.unreadable", mapOf("type" to e.javaClass.simpleName))
+            null
+        } }
+        ModelVaultCache.Snapshot(dir.canonicalPath,loaded.map{it.first}.sortedBy {it.name},loaded.associate{it.first.id to it.second},
+            readError=files==null || loaded.size!=records.size)
     }
     internal fun matchesCached(config:ModelConfig):Boolean=AppMutationGate.read {
         ModelVaultCache.peek(namespace,directory.canonicalPath)?.configs?.any{it==config}==true
     }
+    /** Non-decrypting snapshot peek (null when the cache was invalidated). */
+    internal fun cachedConfigs():List<ModelConfig>?=AppMutationGate.read {
+        ModelVaultCache.peek(namespace,directory.canonicalPath)?.configs
+    }
     fun list():List<ModelConfig> = AppMutationGate.read { snapshot().configs.toList() }
+    internal fun hasReadError():Boolean = AppMutationGate.read { snapshot().readError }
     fun secret(id:String)=AppMutationGate.read { snapshot().secrets[id]?.also{Diagnostics.registerSecret(it)} ?: read(id).getString("key").also{Diagnostics.registerSecret(it)} }
     fun save(config:ModelConfig,secret:String):Unit = AppMutationGate.write {
         Diagnostics.registerSecret(secret)
         require(ConfigRules.validate(config,secret)==null)
         writeAt(directory,config,secret)
+        ModelVaultCache.configChanged(namespace,config.id)
         ModelVaultCache.invalidate(namespace)
         // New configurations require an explicit purpose selection; an embedding must not become chat by saving it.
     }
+    /** Per-config edit/stamp generation; editing or switching an unrelated config never changes it. */
+    fun configVersion(id:String):Long = AppMutationGate.read { ModelVaultCache.configVersion(namespace,id) }
     private fun writeAt(destination:File,config:ModelConfig,secret:String){
         Diagnostics.registerSecret(secret)
         destination.mkdirs()
-        val data=JSONObject().put("name",config.name).put("provider",config.providerId).put("base",config.baseUrl).put("model",config.modelId).put("key",secret).put("contextTokens",config.contextTokens).put("outputTokens",config.outputTokens).put("memoryOutputTokens",config.memoryOutputTokens).put("thinkingMode",config.thinkingMode).put("thinkingCustom",config.thinkingCustom).put("streamReplies",config.streamReplies).toString().toByteArray(Charsets.UTF_8)
+        val data=JSONObject().put("name",config.name).put("provider",config.providerId).put("base",config.baseUrl).put("model",config.modelId).put("key",secret).put("contextTokens",config.contextTokens).put("outputTokens",config.outputTokens).put("memoryOutputTokens",config.memoryOutputTokens).put("thinkingMode",config.thinkingMode).put("thinkingCustom",config.thinkingCustom).put("streamReplies",config.streamReplies).put("stickerTextOnly",config.stickerTextOnly).put("embedding",config.embedding).toString().toByteArray(Charsets.UTF_8)
         val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key(config.id));cipher.updateAAD(config.id.toByteArray(Charsets.UTF_8))
         val encrypted=byteArrayOf(1)+cipher.iv+cipher.doFinal(data); data.fill(0)
         val atomic=AtomicFile(File(destination,"${config.id}.enc"));val stream=atomic.startWrite()
@@ -117,16 +156,25 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
         keyStore.deleteEntry(alias(id)); AtomicFile(file(id)).delete()
         val selections=ModelPurpose.entries.associateWith{purposeId(it)}
         selections.filterValues{it==id}.keys.forEach{setPurpose(it, "")}
+        ModelVaultCache.configChanged(namespace,id)
         ModelVaultCache.invalidate(namespace)
     }
     // Existing default-id is read as the chat purpose until first explicit purpose write.
     // Saving/selecting never contacts a provider. A deleted selection is cleared, not switched silently.
+    internal class InvalidSelections(cause:Exception) : IllegalArgumentException("模型用途记录损坏", cause)
     private fun readSelections(file:AtomicFile):JSONObject {
-        val raw=String(file.readFully(),Charsets.UTF_8);require('\u0000' !in raw)
-        val parser=JSONTokener(raw);val value=parser.nextValue()
-        require(value is JSONObject)
-        while(parser.more())require(parser.next() in charArrayOf(' ','\t','\r','\n'))
-        return value
+        val raw=String(file.readFully(),Charsets.UTF_8)
+        try {
+            require('\u0000' !in raw)
+            val parser=JSONTokener(raw);val value=parser.nextValue()
+            require(value is JSONObject)
+            while(parser.more())require(parser.next() in charArrayOf(' ','\t','\r','\n'))
+            return value
+        } catch (e:org.json.JSONException) {
+            throw InvalidSelections(e)
+        } catch (e:IllegalArgumentException) {
+            throw InvalidSelections(e)
+        }
     }
     private fun purposeValues():JSONObject {
         val file=File(directory,"purpose-selections")
@@ -140,9 +188,11 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
         val value=purposeValues().put(purpose.key,id).put(purpose.key+".revision",java.util.UUID.randomUUID().toString())
         val atomic=AtomicFile(File(directory,"purpose-selections"));val stream=atomic.startWrite()
         try{stream.write(value.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)}catch(e:Exception){atomic.failWrite(stream);throw e}
+        ModelVaultCache.selectionChanged(namespace)
     }
     fun defaultId():String = purposeId(ModelPurpose.CHAT)
     fun setDefault(id:String) {setPurpose(ModelPurpose.CHAT,id)}
+    internal fun purposeRevision(purpose:ModelPurpose):String = AppMutationGate.read { purposeValues().optString(purpose.key+".revision") }
     internal fun recordStamp(id:String):String = AppMutationGate.read {
         if(!file(id).exists())"" else stableDigest(java.util.Base64.getEncoder().encodeToString(AtomicFile(file(id)).readFully()))
     }
@@ -152,8 +202,9 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     fun hasKey(id:String)=AppMutationGate.read {keyStore.containsAlias(alias(id))}
     internal fun backup(includeKeys:Boolean):Pair<List<BackupModel>,Map<ModelPurpose,String>> = AppMutationGate.read {
-        list().filterNot { it.id.isHostModel() }.map{BackupModel(it,if(includeKeys)secret(it.id) else null)} to
-            backupPurposeIds(::purposeId)
+        val models=list().filterNot { it.id.isHostModel() }.map{BackupModel(it,if(includeKeys)secret(it.id) else null)}
+        val ids=models.mapTo(hashSetOf()){it.config.id}
+        models to backupPurposeIds { purposeId(it).takeIf(ids::contains).orEmpty() }
     }
     internal class Prepared(val generation:String,val directory:File,val createdAliases:List<String>)
     internal fun prepareRestore(incoming:List<BackupModel>,selections:Map<ModelPurpose,String>,includeKeys:Boolean):Prepared = AppMutationGate.read {
@@ -186,6 +237,7 @@ class ModelVault(context:Context,private val namespace:String="model-configs",pr
     }
     internal fun finishRestore(prepared:Prepared){
         check(isActive(prepared)==true){"密钥记录尚未完成切换"}
+        ModelVaultCache.allConfigsChanged(namespace)
         ModelVaultCache.invalidate(namespace)
         // Cleanup is best-effort after publication. Failure cannot turn a successful restore into failure.
         runCatching{

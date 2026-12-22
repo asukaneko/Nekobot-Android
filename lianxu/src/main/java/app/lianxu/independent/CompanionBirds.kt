@@ -10,15 +10,20 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.Path
@@ -31,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -40,6 +46,26 @@ import androidx.compose.ui.graphics.vector.PathParser
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.min
+
+/** Rasterize just the small illustration at twice the measured size, retaining one buffer per size. */
+@Composable private fun BirdCanvas(modifier: Modifier, paint: DrawScope.() -> Unit) {
+    Spacer(modifier.drawWithCache {
+        if (size.isEmpty()) return@drawWithCache onDrawBehind {}
+        val destination = IntSize(size.width.toInt(), size.height.toInt())
+        val raster = size * 2f
+        val image = ImageBitmap(raster.width.toInt(), raster.height.toInt())
+        val canvas = Canvas(image)
+        val software = CanvasDrawScope()
+        onDrawBehind {
+            software.draw(this, layoutDirection, canvas, raster) {
+                drawRect(Color.Transparent, blendMode = BlendMode.Clear)
+                paint()
+            }
+            // At exactly 2:1 bilinear filtering averages the four subpixels of each output pixel.
+            drawImage(image, dstSize = destination, filterQuality = FilterQuality.Low)
+        }
+    })
+}
 
 /** Approved v5 acting poses: planted-foot anticipation, tucked toes, landing absorption and delayed tail. */
 @Composable internal fun CompanionBirds(modifier:Modifier=Modifier){
@@ -60,12 +86,14 @@ import kotlin.math.min
     }
     val phase=if(motion&&resumed)rememberInfiniteTransition(label="共栖").animateFloat(0f,1f,infiniteRepeatable(tween(24000,easing=LinearEasing),RepeatMode.Restart),label="错时靠近")else rememberUpdatedState(0f)
     val artwork=ImageBitmap.imageResource(R.drawable.companion_birds_approved_v4)
-    Canvas(modifier.width(104.dp).height(42.dp).testTag("companion-birds").clearAndSetSemantics{}){
+    val branch=remember { Path() }
+    BirdCanvas(modifier.width(104.dp).height(42.dp).testTag("companion-birds").clearAndSetSemantics{}){
         val t=phase.value*24f
         val leftStarts=LeftHopStarts;val rightStarts=RightHopStarts
         fun progress(starts:FloatArray)=starts.map{companionEase((t-it)/HopDurationSeconds)}
         val lp=progress(leftStarts);val rp=progress(rightStarts)
         val active=motion&&resumed
+        val perch=if(active)companionPerchAt(t) else PerchBend.Still
         val lx=if(active)-3f+3f*(lp[0]-lp[1])else 0f
         val rx=if(active)3f-3f*(rp[0]-rp[1])else 0f
         fun lift(starts:FloatArray)=starts.sumOf{start->val u=(t-start)/HopDurationSeconds;if(u>0f&&u<1f)4.0*u*(1.0-u)*4.5 else 0.0}.toFloat()
@@ -73,16 +101,14 @@ import kotlin.math.min
         val cuddle=if(t in 9.8f..13.4f)sin(PI*(t-9.8f)/3.6).toFloat()else 0f
         val sourceScale=104f/1190f
         withTransform({scale(size.width/104f,size.height/42f,pivot=Offset.Zero);translate(0f,6f);scale(sourceScale,sourceScale,pivot=Offset.Zero);translate(-390f,-30f)}){
-            clipRect(left=390f,top=30f,right=1580f,bottom=370f){
-                drawPath(PerchUnderFeet,Color(0xFFA68B59),style=Stroke(9f,cap=StrokeCap.Round))
-                clipPath(LeftBird,ClipOp.Difference){clipPath(RightBird,ClipOp.Difference){drawImage(artwork)}}
-            }
+            drawCompanionPerch(artwork,perch,branch)
             fun DrawScope.bird(left:Boolean,x:Float,y:Float,speech:Float,starts:FloatArray){
                 val pose=companionMechanics(t,starts)
                 val delayed=companionMechanics(t-.065f,starts)
                 val direction=if(left)1f else -1f
                 val outline=if(left)LeftBird else RightBird
                 val head=if(left)LeftHead else RightHead
+                val headCut=if(left)LeftHeadCut else RightHeadCut
                 val tail=if(left)LeftTail else RightTail
                 val hipPivot=if(left)Offset(818f,264f)else Offset(1157f,273f)
                 val neck=if(left)Offset(885f,159f)else Offset(1080f,171f)
@@ -93,13 +119,18 @@ import kotlin.math.min
                     val angle=bodyAngle*PI/180;val v=point-hipPivot
                     return hipPivot+Offset((v.x*cos(angle)-v.y*sin(angle)).toFloat(),(v.x*sin(angle)+v.y*cos(angle)).toFloat()+bodyY)
                 }
-                withTransform({translate(x/sourceScale,y/sourceScale)}){
+                val feet=if(left)arrayOf(Offset(790f,309f),Offset(884f,299f))else arrayOf(Offset(1087f,305f),Offset(1159f,315f))
+                val dx=x/sourceScale
+                val first=perch.offset(feet[0].x+dx)
+                val second=perch.offset(feet[1].x+dx)
+                val ride=(first+second)*.5f*(1f-pose.tuck)
+                withTransform({translate(dx,y/sourceScale+ride)}){
                     // Feet stay planted while the breast lowers; in flight the toes fold under the belly.
                     val hips=if(left)arrayOf(Offset(769f,267f),Offset(865f,265f))else arrayOf(Offset(1117f,275f),Offset(1190f,273f))
-                    val feet=if(left)arrayOf(Offset(790f,309f),Offset(884f,299f))else arrayOf(Offset(1087f,305f),Offset(1159f,315f))
                     val legColor=if(left)Color(0xFF554F45)else Color(0xFF62533C)
                     for(i in hips.indices){
-                        val hip=bodyPoint(hips[i]);val grounded=feet[i]
+                        val hip=bodyPoint(hips[i])
+                        val grounded=feet[i]+Offset(0f,(if(i==0)first else second)-ride)
                         val folded=hip+Offset(-direction*5f,14f+i*3f)
                         val foot=grounded+(folded-grounded)*pose.tuck
                         val vector=foot-hip;val length=vector.getDistance().coerceAtLeast(1f)
@@ -116,7 +147,7 @@ import kotlin.math.min
                     }
                     withTransform({translate(0f,bodyY);rotate(bodyAngle,hipPivot)}){
                         clipPath(outline){clipRect(left=390f,top=30f,right=1580f,bottom=if(left)280f else 284f){
-                            clipPath(tail,ClipOp.Difference){clipPath(head,ClipOp.Difference){drawImage(artwork)}}
+                            clipPath(tail,ClipOp.Difference){clipPath(headCut,ClipOp.Difference){drawImage(artwork)}}
                         }}
                         // Tail follows the mass rather than leading or stopping with it.
                         withTransform({rotate(direction*(-11f*delayed.crouch+6f*delayed.tuck),tailRoot)}){
@@ -141,6 +172,7 @@ import kotlin.math.min
 private const val HopDurationSeconds=.32f
 private val LeftHopStarts=floatArrayOf(5f,21.3f)
 private val RightHopStarts=floatArrayOf(8.5f,18.3f)
+internal fun companionPerchAt(t:Float)=PerchBend.at(t,LeftHopStarts,RightHopStarts,HopDurationSeconds)
 private fun companionEase(x:Float)=((1-cos(PI*x.coerceIn(0f,1f)))/2).toFloat()
 private data class CompanionMechanics(val crouch:Float,val tuck:Float)
 private fun companionMechanics(t:Float,starts:FloatArray):CompanionMechanics{
@@ -163,9 +195,10 @@ private val LeftBird=PathParser().parsePathString("M590 312 L640 260 L641 235 L7
 private val RightBird=PathParser().parsePathString("M976 104 L1012 104 C1041 66 1103 62 1142 110 L1182 152 L1334 244 L1350 279 L1328 291 L1276 269 L1244 273 L1201 290 L1178 309 L1185 327 L1150 334 L1133 321 L1145 299 L1158 285 L1125 280 L1104 301 L1111 319 L1080 324 L1060 310 L1073 290 L1087 280 C1040 263 1025 225 1021 186 L1009 145 L976 134Z").toPath()
 private val LeftHead=PathParser().parsePathString("M775 40 L1000 40 L1000 165 L931 184 L878 181 L816 156 L775 139Z").toPath()
 private val RightHead=PathParser().parsePathString("M960 50 L1155 50 L1170 153 L1123 177 L1075 183 L1015 166 L960 150Z").toPath()
+// Keep a narrow band of feathers behind the rotating heads so the paper never shows at the neck.
+private val LeftHeadCut=Path().apply{addPath(LeftHead, Offset(0f,-14f))}
+private val RightHeadCut=Path().apply{addPath(RightHead, Offset(0f,-14f))}
 private val LeftBeak=PathParser().parsePathString("M943 91 L984 91 L984 120 L943 120Z").toPath()
 private val RightBeak=PathParser().parsePathString("M976 107 L1021 107 L1021 140 L976 140Z").toPath()
-private val PerchUnderFeet=PathParser().parsePathString("M752 317 C805 314 864 304 923 298 M1052 302 C1098 313 1147 326 1202 325").toPath()
-
-private val LeftTail=PathParser().parsePathString("M594 304 L649 243 L723 244 L715 266 L635 309Z").toPath()
-private val RightTail=PathParser().parsePathString("M1230 241 L1275 235 L1352 268 L1351 291 L1320 292 L1242 267Z").toPath()
+private val LeftTail=PathParser().parsePathString("M590 299 L662 243 L727 242 L716 261 L634 312 L603 307Z").toPath()
+private val RightTail=PathParser().parsePathString("M1231 247 L1281 240 L1343 273 L1330 295 L1303 297 L1230 267Z").toPath()

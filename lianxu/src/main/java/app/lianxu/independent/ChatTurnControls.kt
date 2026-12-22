@@ -1,5 +1,6 @@
 package app.lianxu.independent
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -7,22 +8,28 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-@Composable internal fun ChatTurnControls(vm:AppState,turn:ChatTurn){
-    if(turn.state in setOf(TurnState.COMPLETED,TurnState.PENDING,TurnState.SUPERSEDED))return
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun ChatTurnControls(vm:AppState,turn:ChatTurn,sticker:StickerSnapshot?,sendBlocked:Boolean){
+    if(turn.state !in setOf(TurnState.FAILED,TurnState.INTERRUPTED))return
     val ambient = LocalContext.current
     val context = ambient.hostActivity() ?: ambient
     val reveal=remember(turn.id){BringIntoViewRequester()}
     val latest=vm.turns.lastOrNull{it.friendId==turn.friendId}?.id==turn.id
+    val hasReply=turn.assistantMessageId!=null
     var reason by remember(turn.id,turn.attempt){mutableStateOf(false)}
     LaunchedEffect(turn.id,turn.attempt,turn.state,latest){
         if(latest&&turn.state==TurnState.FAILED){
@@ -32,8 +39,10 @@ import androidx.compose.ui.unit.dp
         }
     }
     Column(Modifier.widthIn(max=292.dp).bringIntoViewRequester(reveal).testTag("turn-state-${turn.id}")){
-        if(turn.state==TurnState.FAILED)Text("没发出去，点这里看原因",Modifier.heightIn(min=32.dp).clickable{reason=true}.padding(vertical=6.dp).testTag("turn-failure-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
-        else Text(when(turn.state){TurnState.PENDING->"正在请求回复…";TurnState.CANCELLED->"已取消，没有自动重发。";TurnState.INTERRUPTED->ChatFailure.INTERRUPTED.display;else->"回复未完成。"},style=MaterialTheme.typography.bodySmall,color=Muted)
+        if(turn.state==TurnState.FAILED)
+            Text(if(hasReply)"回复未完成，点这里看原因" else "没发出去，点这里看原因",Modifier.heightIn(min=32.dp).clickable{reason=true}.padding(vertical=6.dp).testTag("turn-failure-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=if(hasReply)Muted else MaterialTheme.colorScheme.error)
+        else if(hasReply) Text("回复未完成，点这里看原因",Modifier.heightIn(min=32.dp).clickable{reason=true}.padding(vertical=6.dp).testTag("turn-failure-${turn.id}"),style=MaterialTheme.typography.bodySmall,color=Muted)
+        else Text(ChatFailure.INTERRUPTED.display,style=MaterialTheme.typography.bodySmall,color=Muted)
         if(reason){
             val background=remember(turn.id,turn.attempt,reason){DiagnosticEnvironment.backgroundState(context)}
             val guidance=remember(turn.failure,turn.failureDetail,turn.failureMeta,background){ChatFailureGuidance.build(turn.failure,turn.failureDetail,background,turn.failureMeta)}
@@ -60,7 +69,34 @@ import androidx.compose.ui.unit.dp
                 dismiss={reason=false}
             )
         }
-        if(vm.turns.lastOrNull{it.friendId==turn.friendId}?.id==turn.id)TextButton(onClick={vm.retryChat(turn)},enabled=!vm.chatSending,modifier=Modifier.heightIn(min=48.dp).testTag("retry-turn-${turn.id}")){Text("重试")}
+        if(latest){
+            val dark=Paper.luminance()<.5f
+            val retryFill=if(dark)Color(0xFF24382C) else Color(0xFFE8F1EB)
+            val retryBorder=if(dark)Color(0xFF395A46) else Color(0xFFC8DDD0)
+            val retryInk=if(dark)Color(0xFF9ED0B0) else ContactAccent
+            val canRetry=!vm.chatSending
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                SoftOutlinedButton(onClick={vm.retryChat(turn)},enabled=canRetry,shape=CircleShape,
+                    modifier=Modifier.heightIn(min=48.dp).testTag("retry-turn-${turn.id}"),
+                    border=BorderStroke(1.dp,if(canRetry)retryBorder else Line),
+                    colors=ButtonDefaults.outlinedButtonColors(containerColor=retryFill,contentColor=retryInk,
+                        disabledContainerColor=retryFill.copy(alpha=.45f),disabledContentColor=Muted),
+                    contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp)){
+                    Text(if(hasReply)"续答" else "重试",fontWeight=FontWeight.SemiBold)
+                }
+                if(turn.state==TurnState.FAILED && !hasReply && sticker!=null && sticker.label.isNotBlank() && !sticker.textOnly){
+                    val labelFill=if(dark)MaterialTheme.colorScheme.surfaceContainerHigh else Paper
+                    SoftOutlinedButton(onClick={vm.retryStickerLabel(turn)},enabled=canRetry && !sendBlocked,shape=CircleShape,
+                        modifier=Modifier.heightIn(min=48.dp).testTag("retry-sticker-label-${turn.id}"),
+                        border=BorderStroke(1.dp,Line),
+                        colors=ButtonDefaults.outlinedButtonColors(containerColor=labelFill,contentColor=Ink,
+                            disabledContainerColor=labelFill,disabledContentColor=Muted),
+                        contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp)){
+                        Text("改用标签发送",fontWeight=FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -88,39 +124,34 @@ internal object ChatFailureText {
 }
 @Composable internal fun ChatFailureDialog(text:String,guidance:FailureGuidance?,onAction:((FailureGuidanceAction)->Unit)?,dismiss:()->Unit){
     val clipboard=LocalClipboardManager.current
-    var copied by remember{mutableStateOf(false)}
+    val safe=remember(text){Diagnostics.redact(text)}
+    var expanded by remember(text){mutableStateOf(false)}
     val action=guidance?.action
-    AlertDialog(
-        onDismissRequest=dismiss,
-        title={Text(guidance?.title?:"没发出去的原因")},
-        text={
-            Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                if(guidance!=null && guidance.steps.isNotEmpty()){
-                    Text(guidance.summary,style=MaterialTheme.typography.bodyMedium,color=Ink,modifier=Modifier.testTag("turn-failure-guidance-summary"))
-                    Column(verticalArrangement=Arrangement.spacedBy(4.dp),modifier=Modifier.testTag("turn-failure-guidance-steps")){
-                        guidance.steps.forEach{step->Text(step,style=MaterialTheme.typography.bodySmall,color=Muted)}
+    val copy = { clipboard.setText(AnnotatedString(safe)) }
+    BackupSheet(guidance?.title?:"没发出去的原因",guidance?.summary?:"可以查看下面的详细原因，再决定是否重试。",dismiss,
+        subtitleModifier=Modifier.testTag("turn-failure-guidance-summary"),footer={
+            if(action!=null && onAction!=null && guidance.actionLabel.isNotBlank()) {
+                Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    SheetPrimary(guidance.actionLabel,{onAction(action)},Modifier.testTag("turn-failure-action"))
+                    SheetButtonRow {
+                        BackupCancel(dismiss,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-dismiss"),"暂不")
+                        LianxuCopyButton("复制原文",Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-copy"),copy)
                     }
-                    HorizontalDivider(color=Line,thickness=.5.dp)
                 }
-                SelectionContainer(Modifier.testTag("turn-failure-detail")){
-                    Text(text,style=MaterialTheme.typography.bodySmall.copy(fontFamily=FontFamily.Monospace),color=Ink)
-                }
+            } else SheetButtonRow {
+                BackupCancel(dismiss,Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-dismiss"),"关闭")
+                LianxuCopyButton("复制原文",Modifier.weight(1f).fillMaxHeight().testTag("turn-failure-copy"),copy)
             }
-        },
-        confirmButton={
-            if(action!=null && onAction!=null && guidance.actionLabel.isNotBlank()){
-                TextButton(onClick={onAction(action)},modifier=Modifier.testTag("turn-failure-action")){Text(guidance.actionLabel,color=GreenText)}
-            } else {
-                TextButton({clipboard.setText(AnnotatedString(text));copied=true},modifier=Modifier.testTag("turn-failure-copy")){Text(if(copied)"已复制" else "复制",color=GreenText)}
-            }
-        },
-        dismissButton={
-            Row{
-                if(action!=null && onAction!=null && guidance.actionLabel.isNotBlank()){
-                    TextButton({clipboard.setText(AnnotatedString(text));copied=true},modifier=Modifier.testTag("turn-failure-copy")){Text(if(copied)"已复制" else "复制",color=Muted)}
-                }
-                TextButton(dismiss,modifier=Modifier.testTag("turn-failure-dismiss")){Text(if(action!=null)"暂不" else "关闭",color=Muted)}
-            }
+        }) {
+        if(guidance!=null && guidance.steps.isNotEmpty()) SheetPanel(Modifier.testTag("turn-failure-guidance-steps"),accent=true) {
+            guidance.steps.forEach { Text(it,style=MaterialTheme.typography.bodyMedium,color=Ink) }
         }
-    )
+        SheetPanel {
+            SheetSettingRow(if(expanded)"收起技术详情" else "查看技术详情",Modifier.testTag("turn-failure-detail-toggle")){expanded=!expanded}
+            androidx.compose.animation.AnimatedVisibility(expanded){ SelectionContainer(Modifier.testTag("turn-failure-detail")) {
+                Text(safe,Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState()),
+                    style=MaterialTheme.typography.bodySmall.copy(fontFamily=FontFamily.Monospace),color=Ink)
+            }}
+        }
+    }
 }

@@ -9,38 +9,40 @@ internal data class RelationshipView(val template:RelationTemplate,val start:Rel
 
 /** The same valid, finished history used by memory: stopping does not erase a real user message. */
 internal fun CompanionRepository.relationshipContacts(db:SQLiteDatabase,role:String,at:Long=clock()):List<Pair<SourceRef,Long>> {
-    val repo=ProcessingRepository(store)
-    return db.rawQuery("SELECT t.user_message_id,t.source_revision,m.created FROM chat_turns t JOIN messages m ON m.id=t.user_message_id WHERE t.friend_id=? AND t.state IN ('COMPLETED','SUPERSEDED') AND m.created<=? ORDER BY m.created,t.user_message_id",arrayOf(role,at.toString())).use{c->buildList{
-        while(c.moveToNext()){
-            val source=SourceRef(role,c.getLong(0),c.getLong(1))
-            if(repo.sourceValid(db,source))add(source to c.getLong(2))
-        }
-    }}
+    return db.rawQuery("""SELECT t.user_message_id,t.source_revision,m.created FROM chat_turns t
+        JOIN messages m ON m.id=t.user_message_id ${ProcessingRepository.SOURCE_JOINS}
+        WHERE ${ProcessingRepository.VALID_SOURCE} AND m.created<=? ORDER BY m.created,t.user_message_id""",
+        arrayOf(role,at.toString())).use{c->buildList{
+            while(c.moveToNext())add(SourceRef(role,c.getLong(0),c.getLong(1)) to c.getLong(2))
+        }}
 }
 
 /** The input lives in the existing versioned, backed-up companion_sources row. No score column. */
 internal fun CompanionRepository.relationshipInputs(db:SQLiteDatabase,role:String,includeInvalid:Boolean=false):List<RelationInput> =
-    db.rawQuery("SELECT source_id,revision,proposal FROM companion_sources WHERE role=? AND committed=1 ORDER BY source_id,revision",arrayOf(role)).use{c->buildList{
+    db.rawQuery("""SELECT s.source_id,s.revision,s.proposal,t.id IS NOT NULL AND COALESCE(ms.deleted,0)=0 AND b.source_id IS NULL
+        FROM companion_sources s LEFT JOIN chat_turns t ON t.friend_id=s.role AND t.user_message_id=s.source_id AND t.source_revision=s.revision
+        LEFT JOIN message_state ms ON ms.message_id=t.user_message_id LEFT JOIN companion_blocks b ON b.role=s.role AND b.source_id=s.source_id
+        WHERE s.role=? AND s.committed=1 ORDER BY s.source_id,s.revision""",arrayOf(role)).use{c->buildList{
         while(c.moveToNext()){
             val source=SourceRef(role,c.getLong(0),c.getLong(1))
             val cache=RelationCaches.get(db,role);val raw=c.getString(2);val prior=cache.parsed[source]
-            val row=(if(prior?.first==raw)prior.second else runCatching{Gson().fromJson(raw,ExperienceProposal::class.java).relationInput}.getOrNull().also{cache.parsed[source]=raw to it})?:continue
+            val row=(if(prior?.first==raw)prior.second else runCatching{gson.fromJson(raw,ExperienceProposal::class.java).relationInput}.getOrNull().also{cache.parsed[source]=raw to it})?:continue
             if(row.source!=source||!RelationInputContract.validStored(row))continue
             val basis=row.repairBasis
             val effective=if(basis!=null&&(!refCurrent(db,basis)||!CompanionRepository.aiAllowed(db,role,basis.turnId)))row.copy(repairs=null,repairCompleted=false)else row
-            if(includeInvalid||refCurrent(db,source)&&row.status=="valid")add(effective)
+            if(includeInvalid||c.getInt(3)!=0 && row.status=="valid")add(effective)
         }
     }}
 
-internal fun CompanionRepository.relationship(db:SQLiteDatabase,role:String,at:Long=clock()):RelationshipView {
+internal fun CompanionRepository.relationship(db:SQLiteDatabase,role:String,at:Long=clock(),readOnly:Boolean=false):RelationshipView {
     // Also serialize first-read rebuilds. A query-time decay is never saved as an event snapshot.
     if(!db.inTransaction()){
-        return db.transaction { relationship(db,role,at) }
+        return db.transaction { relationship(db,role,at,readOnly) }
     }
     val prompts=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(RolePromptStore.key(role))).use{if(it.moveToFirst())RolePromptStore.decode(it.getString(0))else RolePrompts()}
     val template=RelationTemplate.named(prompts.relationTemplate)?:RelationTemplate.STEADY
     val start=runCatching{RelationStart.valueOf(prompts.relationStart)}.getOrDefault(RelationStart.NEW)
-    val rows=relationshipInputs(db,role)
+    val rows=relationshipInputs(db,role).let{records->if(readOnly)records.filter{it.at<=at} else records}
     val history=RelationStorage.read(db,role)
     val changes=history.changes.filter{it.at<=at}
     val initial=history.changes.firstOrNull()?.old?:template.parameters
@@ -50,7 +52,7 @@ internal fun CompanionRepository.relationship(db:SQLiteDatabase,role:String,at:L
     val time=clock()
     val inputs=rows+program;val contactTimes=contacts.ifEmpty{rows.map{it.at}};val reach=relationshipSent(db,role).map{it.at}
     val cache=RelationCaches.get(db,role)
-    val state=if(at<time-RelationFeeling.HISTORY_SLACK){
+    val state=if(readOnly||at<time-RelationFeeling.HISTORY_SLACK){
         // 查过去某一刻：临时按各笔算一遍，不动存下的当前感觉。
         RelationProjectionCache().project(initial,inputs,at,start,contactTimes,history.changes,reach,history.corrections,template.name,at,readOnly=true)
     } else {
@@ -81,7 +83,7 @@ internal suspend fun CompanionRepository.relationshipHistory(role:String)=Proces
 /** User correction affects relationship interpretation only; source text and all history remain. */
 internal suspend fun CompanionRepository.correctRelationshipRecord(source:SourceRef,voided:Boolean=true)=ProcessingRepository(store).tx{db->
     val raw=db.rawQuery("SELECT proposal FROM companion_sources WHERE role=? AND source_id=? AND revision=? AND committed=1",arrayOf(source.characterId,source.turnId.toString(),source.version.toString())).use{if(it.moveToFirst())it.getString(0)else null}?:return@tx false
-    val p=Gson().fromJson(raw,ExperienceProposal::class.java);val row=p.relationInput?:return@tx false
+    val p=gson.fromJson(raw,ExperienceProposal::class.java);val row=p.relationInput?:return@tx false
     val status=if(voided)"disputed"else"valid";if(row.status==status)return@tx false
     db.execSQL("UPDATE companion_sources SET proposal=? WHERE role=? AND source_id=? AND revision=?",arrayOf<Any>(Gson().toJson(p.copy(relationInput=row.copy(status=status))),source.characterId,source.turnId,source.version))
     val h=RelationStorage.read(db,source.characterId);val correction=RelationCorrection(source,clock(),voided)

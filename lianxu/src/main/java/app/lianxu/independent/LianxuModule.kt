@@ -25,6 +25,9 @@ object LianxuModule {
         private set
     val rolesIfInitialized: HostRoleSync? get() = if (::roles.isInitialized) roles else null
 
+    /** True only inside the module's private `:lianxu_web` renderer process. */
+    fun isIsolatedWebProcess(context: Context): Boolean = BrowserWebProcess.isIsolated(context)
+
     fun initialize(application: Application, hostModels: HostModelBridge, hostRoles: HostRoleBridge,
         privacyGate: (FragmentActivity) -> HostPrivacyGate, onReturnToHost: (Context) -> Unit) {
         this.privacyGate = privacyGate

@@ -14,7 +14,19 @@ internal data class ReceivedChatReply(
     val memory:ReceivedMemoryEffects,
     val recordAccepted:Boolean,
     val replyLayout:String?=null,
-    val voiceTarget:VoiceTarget?=null
+    val voiceTarget:VoiceTarget?=null,
+    val sticker:StickerSnapshot?=null,
+    val followMinutes:Int=0,
+    val stickerShown:Boolean=false,
+    /** Compact same-turn research source snapshot; null on old receipts and when no source was retrieved. */
+    val research:ReceivedResearchSnapshot?=null,
+    /** Transient director modifiers per voice segment; only for cold delivery recovery, removed with receipt. */
+    val voiceTones:List<String?>?=emptyList(),
+    val voiceGuidances:List<Double?>?=emptyList(),
+    /** Same-hop tool prose already present in the final bubbles; cleared from receipts in the reply transaction. */
+    val absorbedBeforeIds:List<String>?=null,
+    /** Runtime same-fact correction proof: failed write activity id -> committed operation digest. */
+    val recoveredWrites:Map<String,String>?=null
 ) {
     companion object {
         fun create(db:SQLiteDatabase){
@@ -30,8 +42,20 @@ internal data class ReceivedChatReply(
 }
 
 internal data class ReceivedMemoryEffects(val recalls:Map<String,RecallSource>, val at:Long,val rulesStamp:String)
+/** Restorable compact source snapshot for a saved inline research reply (summaries only, at most three). */
+internal data class ReceivedResearchSnapshot(
+    val taskId:String,
+    val attempt:Int=0,
+    val revision:Long=0,
+    val progress:ResearchProgress=ResearchProgress(),
+    val sources:List<ResearchEvidence> = emptyList(),
+    val stamp:String="",
+    val backend:String="",
+    val question:String="",
+    val steps:Int=0
+)
 internal data class ReceivedObservation(val ref:ChatImageRef,val revision:Long,val model:String,val text:String)
 internal data class ReceivedImageEffects(
     val sensitive:Boolean,val route:String,val revisions:Map<Long,Long>,val used:List<ChatImageRef>,
-    val observations:List<ReceivedObservation>,val auxiliaryConfig:String?
+    val observations:List<ReceivedObservation>,val auxiliaryConfig:String?,val cachedQuestions:List<SourceRef>?=null,val stickerIds:Set<Long>?=null
 )

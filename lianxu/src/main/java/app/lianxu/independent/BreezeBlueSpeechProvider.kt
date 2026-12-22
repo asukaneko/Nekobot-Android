@@ -20,6 +20,76 @@ import java.net.URLEncoder
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
+private const val CLOSING_SPEECH_CHARS = "\"'”’」』》）)】]"
+private const val TERMINAL_SPEECH_PUNCTUATION = "。！？.!?…；;"
+
+/**
+ * Completes an outbound role-reply TTS sentence without changing caller text, chat history or audio cache keys.
+ * Preserves existing terminal punctuation, pure-emoji/symbol text and the MAX_TEXT code-point limit.
+ */
+internal fun normalizeSpeechText(text: String): String {
+    if (text.isBlank()) return text
+    val trimmed = text.trimEnd()
+    var coreEnd = trimmed.length
+    while (coreEnd > 0) {
+        val cp = trimmed.codePointBefore(coreEnd)
+        if (isSpeechTailDecor(cp)) coreEnd -= Character.charCount(cp) else break
+    }
+    if (coreEnd == 0) return text
+    val last = trimmed.codePointBefore(coreEnd)
+    if (last <= 0xFFFF && last.toChar() in TERMINAL_SPEECH_PUNCTUATION) return text
+
+    var tildeStart = coreEnd
+    while (tildeStart > 0) {
+        val cp = trimmed.codePointBefore(tildeStart)
+        if (cp == '~'.code || cp == '～'.code) tildeStart -= Character.charCount(cp) else break
+    }
+    val suffix = trimmed.substring(coreEnd)
+    if (tildeStart < coreEnd) {
+        if (!hasSubstantiveSpeechText(trimmed, tildeStart)) return text
+        val replaced = trimmed.substring(0, tildeStart) + speechPunctuation(trimmed) + suffix
+        return if (replaced.codePointCount(0, replaced.length) <= BreezeBlueSpeechProvider.MAX_TEXT) replaced else text
+    }
+
+    if (trimmed.codePointCount(0, trimmed.length) >= BreezeBlueSpeechProvider.MAX_TEXT) return text
+    return trimmed.substring(0, coreEnd) + speechPunctuation(trimmed) + suffix
+}
+
+private fun speechPunctuation(text: String): String = if (containsCjkOrFullwidth(text)) "。" else "."
+
+private fun hasSubstantiveSpeechText(text: String, end: Int): Boolean {
+    var index = 0
+    while (index < end) {
+        val cp = text.codePointAt(index)
+        if (!isSpeechTailDecor(cp)) return true
+        index += Character.charCount(cp)
+    }
+    return false
+}
+
+private fun isSpeechTailDecor(cp: Int): Boolean =
+    (cp <= 0xFFFF && cp.toChar() in CLOSING_SPEECH_CHARS) ||
+        Character.isWhitespace(cp) || Character.isSpaceChar(cp) ||
+        cp == 0x200C || cp == 0x200D ||
+        cp in 0x20D0..0x20FF || cp == 0x20E3 ||
+        cp in 0xFE00..0xFE0F || cp in 0xFE20..0xFE2F ||
+        cp in 0x1F3FB..0x1F3FF ||
+        cp in 0xE0020..0xE007F || cp in 0xE0100..0xE01EF ||
+        cp in 0x2300..0x23FF || cp in 0x2600..0x27BF || cp in 0x2B00..0x2BFF ||
+        cp in 0x1F000..0x1FAFF
+
+private fun containsCjkOrFullwidth(text: String): Boolean {
+    var index = 0
+    while (index < text.length) {
+        val cp = text.codePointAt(index)
+        if (cp in 0x3000..0x303F || cp in 0x3400..0x4DBF || cp in 0x4E00..0x9FFF ||
+            cp in 0xF900..0xFAFF || cp in 0xFE10..0xFE1F || cp in 0xFE30..0xFE4F ||
+            cp in 0xFF00..0xFFEF || cp in 0x20000..0x2FA1F) return true
+        index += Character.charCount(cp)
+    }
+    return false
+}
+
 /** Safe to surface without the key, sentence, provider message or response body. */
 internal class BreezeBlueSpeechException(val reason: Reason, val code: Int? = null) : IOException(reason.name) {
     enum class Reason { INVALID_INPUT, MISSING_CREDENTIAL, HTTP, INVALID_AUDIO, TOO_LARGE, BUSY, TIMEOUT, NETWORK }
@@ -29,7 +99,7 @@ internal class BreezeBlueSpeechException(val reason: Reason, val code: Int? = nu
 internal class BreezeBlueSpeechProvider(
     private val speechKey: () -> String?,
     private val connections: HttpsConnectionFactory = HttpsConnectionFactory { it.openConnection() as HttpsURLConnection },
-    private val networkTimeoutMillis: Long = 30_000L
+    private val networkTimeoutMillis: Long = 60_000L
 ) {
     companion object {
         private const val ENDPOINT = "https://api.breeze.blue/v1/text-to-speech"
@@ -59,18 +129,26 @@ internal class BreezeBlueSpeechProvider(
         }
     }
 
-    suspend fun synthesize(text: String, voiceId: String): ByteArray {
+    suspend fun synthesize(text: String, voiceId: String, instructions: String? = null, guidanceScale: Double? = null, ensureTerminalPunctuation: Boolean = false): ByteArray {
         if (text.length > 2 * MAX_TEXT || text.isBlank() || text.codePointCount(0, text.length) > MAX_TEXT ||
             voiceId.length !in 1..256 || voiceId.isBlank() || voiceId == "." || voiceId == ".." ||
             voiceId.any { it.isISOControl() || it == '/' || it == '\\' } ||
             !Charsets.UTF_8.newEncoder().canEncode(voiceId) || !Charsets.UTF_8.newEncoder().canEncode(text)) {
             fail(BreezeBlueSpeechException.Reason.INVALID_INPUT)
         }
-        val payload = JSONObject().put("text", text).put("model_id", MODEL).toString().toByteArray(Charsets.UTF_8)
+        val body = JSONObject().put("text", if (ensureTerminalPunctuation) normalizeSpeechText(text) else text).put("model_id", MODEL)
+        val validInstructions = instructions?.takeIf {
+            it.isNotBlank() && it.codePointCount(0, it.length) <= MAX_TEXT && Charsets.UTF_8.newEncoder().canEncode(it)
+        }
+        if (validInstructions != null) {
+            body.put("instructions", validInstructions)
+            body.put("voice_settings", JSONObject().put("guidance_scale", sanitizeVoiceGuidanceScale(guidanceScale)))
+        }
+        val payload = body.toString().toByteArray(Charsets.UTF_8)
         val segment = URLEncoder.encode(voiceId, "UTF-8").replace("+", "%20")
         val url = URL("$ENDPOINT/$segment?output_format=mp3&delivery=sync")
         return try {
-            withTimeoutOrNull(networkTimeoutMillis.coerceIn(1L, 30_000L)) { exchange(url, payload) }
+            withTimeoutOrNull(networkTimeoutMillis.coerceIn(1L, 60_000L)) { exchange(url, payload) }
                 ?: fail(BreezeBlueSpeechException.Reason.TIMEOUT)
         } catch (e: BreezeBlueSpeechException) {
             throw e
@@ -141,8 +219,8 @@ internal class BreezeBlueSpeechProvider(
     private fun post(connection: HttpsURLConnection, key: String, payload: ByteArray, checkActive: () -> Unit): ByteArray {
         connection.instanceFollowRedirects = false
         connection.useCaches = false
-        connection.connectTimeout = 8_000
-        connection.readTimeout = 15_000
+        connection.connectTimeout = 12_000
+        connection.readTimeout = 30_000
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.setFixedLengthStreamingMode(payload.size)

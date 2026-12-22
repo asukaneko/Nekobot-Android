@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatReplyQuoteTest {
+    @Test fun stickerQuoteNamesTheMediaAndItsSender() {
+        val q=ChatReplyQuote(1,false,"[表情：拥抱]","sticker")
+        assertEquals("[引用你之前发的表情（标签：拥抱）]\n",q.prefix(UserPersona()))
+        assertEquals("[引用${UserPersona().addressee()}之前发的未标注表情]\n",q.copy(mine=true,snippet="[表情]").prefix(UserPersona()))
+    }
     @Test fun compactUnicodeSnippetRoundTripsAndRemapsBothReferences() {
         val quote=ChatReplyQuote(31,true,"  山\n 风 "+"🌙".repeat(220),"voice")
         val decoded=requireNotNull(ChatReplyQuote.decode(quote.encode()))

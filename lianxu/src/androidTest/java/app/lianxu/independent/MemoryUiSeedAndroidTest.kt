@@ -45,7 +45,8 @@ class MemoryUiSeedAndroidTest {
    }
    vm.refreshProcessing()
   }
-  ui.runOnIdle{vm.open("processing-role",role)}
+  ui.runOnIdle{vm.open("detail",role)}
+  ui.onNodeWithTag("role-memory-open").performScrollTo().performClick()
   ui.waitUntil(15000){ui.onAllNodesWithTag("memory-$detailId").fetchSemanticsNodes().isNotEmpty()}
   fun shot(name:String){ui.waitForIdle();Thread.sleep(500);val context=InstrumentationRegistry.getInstrumentation().targetContext;val dir=File(context.getExternalFilesDir(null),"memory-task-a").apply{mkdirs()};
       val bitmap=InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
@@ -54,7 +55,7 @@ class MemoryUiSeedAndroidTest {
       } finally { bitmap.recycle() }
     }
   shot("after_list")
-  ui.onNodeWithText("更多").performClick();shot("after_list_menu");ui.onNodeWithText("总结记忆与维护").performClick();ui.onNodeWithTag("back").performClick()
+  ui.onNodeWithTag("memory-maintenance").performClick();shot("after_manage");ui.dismissMemoryMaintenance()
   ui.onNodeWithText("我写的").performClick();shot("after_mine")
   ui.onNodeWithText("她记下的").performClick();ui.onNodeWithTag("memory-$detailId").performClick();shot("after_detail")
   ui.onNodeWithTag("memory-detail-menu").performClick();shot("after_more")
@@ -74,7 +75,7 @@ class MemoryUiSeedAndroidTest {
   ui.mainClock.autoAdvance=true
   InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
   ui.waitUntil(10000){ui.onAllNodesWithTag("memory-timeline").fetchSemanticsNodes().isNotEmpty()}
-  ui.onNodeWithTag("inner-tab-2").assertIsSelected()
+  ui.onNodeWithTag("memory-hub-tab-list").assertIsSelected()
  }
  /** 那轮聊天后来被改过：来源卡仍显示她记下时的原话（回退到证据原句），跳转按钮按轮次照常出现。 */
 

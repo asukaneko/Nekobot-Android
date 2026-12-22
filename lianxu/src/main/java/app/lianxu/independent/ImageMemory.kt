@@ -13,6 +13,21 @@ data class ImageObservation(val evidence:ImageEvidence,val text:String){
     companion object{fun from(j:JSONObject)=ImageObservation(ImageEvidence.from(j.getJSONObject("image")),j.getString("text"))}
 }
 internal object ImageMemory {
+    data class Cached(val question:SourceRef,val text:String)
+
+    fun latest(db:SQLiteDatabase,ref:ChatImageRef,revision:Long):Cached? {
+        return db.rawQuery("""SELECT question_message_id,question_revision,body FROM image_observations
+            WHERE friend_id=? AND message_id=? AND source_revision=? AND image_hash=? ORDER BY created DESC,id DESC""",
+            arrayOf(ref.friendId,ref.messageId.toString(),revision.toString(),ref.hash)).use { cursor ->
+            while(cursor.moveToNext()){
+                val question=SourceRef(ref.friendId,cursor.getLong(0),cursor.getLong(1))
+                val text=cursor.getString(2)
+                if(text.isNotBlank() && text.length<=ChatImages.MAX_OBSERVATION_CHARS && ProcessingRepository.validSourceOnly(db,question))
+                    return@use Cached(question,text)
+            }
+            null
+        }
+    }
     fun observations(db:SQLiteDatabase,source:SourceRef):List<ImageObservation> =db.rawQuery("SELECT o.id,o.message_id,o.source_revision,o.image_hash,o.body FROM image_observations o WHERE o.friend_id=? AND o.question_message_id=? AND o.question_revision=? ORDER BY o.created,o.id",arrayOf(source.characterId,source.turnId.toString(),source.version.toString())).use{c->buildList{while(c.moveToNext()){
         val e=ImageEvidence(SourceRef(source.characterId,c.getLong(1),c.getLong(2)),c.getString(3),c.getString(0))
         if(validImage(db,e))add(ImageObservation(e,c.getString(4)))

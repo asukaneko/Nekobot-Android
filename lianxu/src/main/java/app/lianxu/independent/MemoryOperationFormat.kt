@@ -5,6 +5,11 @@ import org.json.JSONObject
 
 /** Structural feedback only; source, version, protection and whole-batch checks still run afterwards. */
 internal object MemoryOperationFormat {
+    private val optionalFields=listOf("date_type","date_expression","core","tags")
+    /** Normalize JSON null optional fields on a copy only; original JSON stays authoritative for digest/storage. */
+    fun normalizedOptional(op:JSONObject):JSONObject=JSONObject(op.toString()).apply{
+        for(key in optionalFields)if(isNull(key))remove(key)
+    }
     fun issues(op:JSONObject,position:Int):List<MemoryRepairFeedback.Issue>{
         val problems=mutableListOf<String>()
         fun string(name:String,required:Boolean=true):String?{
@@ -21,8 +26,8 @@ internal object MemoryOperationFormat {
         string("category",kind=="ADD")?.let{if(!(kind!="ADD"&&it.isBlank())&&it !in MemoryCategory.entries.map{c->c.name})problems+="category 不是已有分类取值"}
         string("about",kind=="ADD")?.let{if(it !in MemoryAbout.entries.map{a->a.name})problems+="about 只能是 USER/CHARACTER/BOTH"}
         string("text",kind=="ADD")?.let{if(it.length>4000||kind=="ADD"&&it.isBlank())problems+="text 必须为非空正文且最多4000字"}
-        if(op.has("core")&&runCatching{op.getBoolean("core")}.isFailure)problems+="core 必须是布尔值 true/false"
-        if(op.has("date_type")&&runCatching{op.getString("date_type") in setOf("day","habit","birthday")}.getOrDefault(false).not())problems+="date_type 只能是 day/habit/birthday"
+        if(op.has("core")&&!op.isNull("core")&&runCatching{op.getBoolean("core")}.isFailure)problems+="core 必须是布尔值 true/false"
+        if(op.has("date_type")&&!op.isNull("date_type")&&runCatching{op.getString("date_type") in setOf("day","habit","birthday")}.getOrDefault(false).not())problems+="date_type 只能是 day/habit/birthday"
         val evidence=op.optJSONArray("evidence")
         if(evidence==null)problems+="缺少 evidence 数组；用提供的S编号，例如 [\"S1\"]"
         else if(evidence.length() !in 1..20)problems+="evidence 必须有1至20条来源"
@@ -39,8 +44,8 @@ internal object MemoryOperationFormat {
                 else->problems+="evidence[${i+1}] 必须是S编号或完整来源对象"
             }
         }
-        if(op.has("tags")&&(op.opt("tags") !is JSONArray||op.getJSONArray("tags").length()>12))problems+="tags 必须是最多12项的数组"
-        else op.optJSONArray("tags")?.let{tags->for(i in 0 until tags.length())if(runCatching{tags.getString(i)}.isFailure)problems+="tags[${i+1}] 必须是字符串"}
+        if(op.has("tags")&&!op.isNull("tags")&&(op.opt("tags") !is JSONArray||op.getJSONArray("tags").length()>12))problems+="tags 必须是最多12项的数组"
+        else if(!op.isNull("tags"))op.optJSONArray("tags")?.let{tags->for(i in 0 until tags.length())if(runCatching{tags.getString(i)}.isFailure)problems+="tags[${i+1}] 必须是字符串"}
         if(problems.isEmpty())return emptyList()
         val name=id?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{1,64}"))}?:"operations[$position]"
         return listOf(MemoryRepairFeedback.Issue(name,"FORMAT",problems.joinToString("；")))

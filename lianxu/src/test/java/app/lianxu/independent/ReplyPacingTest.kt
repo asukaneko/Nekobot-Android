@@ -21,4 +21,12 @@ class ReplyPacingTest {
         assertEquals(5,ReplyPacing.target(null,"一\n\n二\n\n三\n\n四\n\n五"))
         assertEquals(0,ReplyPacing.target(null,null))
     }
+
+    @Test fun handoffWaitsOnlyTheUnelapsedPartOfTheSameGap(){
+        val withSticker=listOf("在呢","", "下一句")
+        assertEquals(0L,ReplyPacing.remaining(0,withSticker,null,1000L))
+        assertEquals(500L,ReplyPacing.remaining(1,withSticker,1000L,1000L))
+        assertEquals(250L,ReplyPacing.remaining(1,withSticker,1000L,1250L))
+        assertEquals(0L,ReplyPacing.remaining(1,withSticker,1000L,1600L))
+    }
 }

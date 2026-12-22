@@ -8,6 +8,10 @@ internal object ReplyPacing {
     fun gapMillis(segment:String)=(300L+segment.length*50L).coerceIn(500L,2000L)
     /** Wait before bubble [index] appears; the first one appears at once. */
     fun waitBefore(index:Int,segments:List<String>)=if(index<=0)0L else gapMillis(segments.getOrElse(index){""})
+    fun remaining(index:Int,segments:List<String>,lastShownAt:Long?,now:Long):Long {
+        val gap=waitBefore(index,segments)
+        return if(lastShownAt==null)gap else (gap-(now-lastShownAt)).coerceAtLeast(0L)
+    }
     /** How many bubbles may be shown now: closed ones while streaming, all once the reply is stored. */
     fun target(streamingText:String?,storedText:String?):Int=when{
         storedText!=null->ChatBubbleSegments.forMessage(storedText,false).size

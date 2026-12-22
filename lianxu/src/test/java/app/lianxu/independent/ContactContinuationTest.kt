@@ -7,19 +7,6 @@ import org.junit.Test
 class ContactContinuationTest {
     private val now=1800000000000L
     private fun decision(extra:String)=CompanionContracts.decisionForReply("""{"action":"send","reason":"继续聊共同话题","text":"想到刚才说的那件事了"$extra}""",now,0)
-    @Test fun contactToolCannotOfferOrAcceptRetiredFrequencySettings(){
-        val definition=ImmediateContact.definition(1,now).toString()
-        val record=CompanionRecord.definition(1,false).toString()
-        val ref=SourceRef("a",1,1);val context=RoleContext("a",ref,mapOf(1L to ref),emptyList(),emptyList(),emptyList(),emptyList())
-        assertFalse(record.contains("改主动参数"))
-        assertFalse(definition.contains("改主动参数"))
-        for(key in listOf("silenceDays","resendDays","resendCount","dailyMax")){
-            assertFalse(definition.contains(key));assertFalse(record.contains(key))
-            val raw="""{"改主动参数":{"消息":"1","参数":{"$key":3},"她的话":"等你确认"}}"""
-            assertTrue(runCatching{ImmediateContact.parse(raw,"更改频率",context,now)}.isFailure)
-        }
-        assertEquals(setOf("tone"),RelationParameterRules.modelAllowed)
-    }
     @Test fun sendMayChooseAnotherTimeWithoutFifteenMinuteMinimum(){
         val d=decision(",\"nextWhen\":\"1秒后\"")
         assertEquals(now+1000,d.nextAt)

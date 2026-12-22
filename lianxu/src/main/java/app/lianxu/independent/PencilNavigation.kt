@@ -27,14 +27,17 @@ private class BadgeArt(val paper:Color,val ink:Color,body:String,detail:String){
     val lines=detail.takeIf{it.isNotEmpty()}?.let{PathParser().parsePathString(it).toPath()}
 }
 private val badgeArt=mapOf(
+    "check-release" to BadgeArt(Color(0xFFE7F1EC),Color(0xFF357553),"M12 2.5a9.5 9.5 0 1 1 0 19a9.5 9.5 0 1 1 0-19Z","M12 17V7 M7.5 11.5 12 7l4.5 4.5"),
     "voice" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M4 11h2v2H4Z","M8 8v8 M12 4v16 M16 7v10 M20 10v4"),
     "play" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M8.5 6.4c0-1.15 1.26-1.85 2.25-1.24l8.35 5.1c.94.58.94 1.94 0 2.52l-8.35 5.1c-.99.61-2.25-.09-2.25-1.24V6.4Z",""),
     "design" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M10.5 4.2 Q11.5 9.5 16.5 11.5 Q11.5 13.5 10.5 19 Q9.5 13.5 4.5 11.5 Q9.5 9.5 10.5 4.2Z","M18 4v4.2 M15.9 6.1h4.2 M17.2 15.8v2.8 M15.8 17.2h2.8"),
     "clone" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M8.8 6.7a3.2 3.2 0 0 1 6.4 0v3.8a3.2 3.2 0 0 1 -6.4 0Z","M5.6 10.8a6.4 6.4 0 0 0 12.8 0 M12 17.2v3.3 M9.2 20.5h5.6"),
+    "research" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"","M10 4.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11 M14 14l5.5 5.5"),
     "review" to BadgeArt(Color(0xFFEFE6F2),Color(0xFF7C588C),"M14.5 4.2a7.3 7.3 0 1 0 5.3 12.2A6.2 6.2 0 0 1 14.5 4.2Z","M17.5 5.2v3.6M15.7 7h3.6"),
     "embedding" to BadgeArt(Color(0xFFE2EAF0),Color(0xFF4B6B88),"M12 3.1a2.4 2.4 0 1 0 .01 0Z M6 15.1a2.4 2.4 0 1 0 .01 0Z M18 15.1a2.4 2.4 0 1 0 .01 0Z","M10.5 7.5 6.8 15.5M13.5 7.5l3.7 8M8.5 17.5h7"),
     "model" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M11 3 Q12 9 18 12 Q12 14 10 21 Q9 15 3 12 Q9 10 11 3Z","M18 3v5 M15.5 5.5h5"),
     "purposes" to BadgeArt(Color(0xFFEFE6F2),Color(0xFF7C588C),"M8 5a3 3 0 1 0 .1 0Z M16 13a3 3 0 1 0 .1 0Z","M3 8h2 M11 8h10 M3 16h10 M19 16h2"),
+    "delay" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M12 3a9 9 0 1 0 .01 0Z","M12 6v6l4 2"),
     "memory" to BadgeArt(Color(0xFFF4E5DC),Color(0xFFB4634A),"M6 4 Q6 3 8 3 H16 Q18 3 18 5 V21 L12 17 L6 21Z","M12 6l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z"),
     "tools" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M4 4h6v6H4Q3 10 3 9V5Q3 4 4 4Z M15 4h4q1 0 1 1v4q0 1-1 1h-4q-1 0-1-1V5q0-1 1-1Z M4 14h5q1 0 1 1v4q0 1-1 1H4q-1 0-1-1v-4q0-1 1-1Z M17 14a3.2 3.2 0 1 0 .1 0Z",""),
     "archive" to BadgeArt(Color(0xFFE2EAF0),Color(0xFF4B6B88),"M3 5Q3 4 5 4H19Q21 4 21 6V9H3Z M5 9H19V18Q19 20 17 20H7Q5 20 5 18Z","M10 12v2h4v-2"),
@@ -42,6 +45,7 @@ private val badgeArt=mapOf(
     "about" to BadgeArt(Color(0xFFF2EAE4),Color(0xFF8A6756),"M12 20C8 17 2 13 3 8C4 3 9 3 12 7C16 2 21 4 21 9C21 13 16 18 12 20Z","M6 9q0-2 2-2"),
     "edit" to BadgeArt(Color(0xFFF5E9DA),Color(0xFFA66E38),"M4 19l1-5L16 3q1-1 2 0l3 3L9 18Z","M14 5l4 4 M4 21h16"),
     "chat" to BadgeArt(Color(0xFFE3ECE5),Color(0xFF4C7759),"M4 4h15q2 0 2 2v9q0 2-2 2h-8l-5 4v-4H4q-2 0-2-2V6q0-2 2-2Z","M7 9h10 M7 12h7"),
+    "nodes" to BadgeArt(Color(0xFFE4EDF2),Color(0xFF447084),"M12 4.5a2.2 2.2 0 1 0 .01 0Z M5 16a2.2 2.2 0 1 0 .01 0Z M19 16a2.2 2.2 0 1 0 .01 0Z","M10.9 6.6 6.2 14 M13.1 6.6 17.8 14 M7.2 18h9.6"),
     "list" to BadgeArt(Color(0xFFEFE6F2),Color(0xFF7C588C),"M3 5q5-2 9 1q5-3 9-1v14q-5-1-9 2q-4-3-9-2Z","M12 6v15 M5.5 9q2-.5 4 .5 M15 10l3-1")
 )
 
@@ -118,6 +122,45 @@ private val badgeArt=mapOf(
     Canvas(Modifier.size(box)) {
         withTransform({scale(size.width/24f,size.height/24f,pivot=Offset.Zero)}) {
             when(kind) {
+                "clock" -> {
+                    drawCircle(iconColor,9f,Offset(12f,12f),style=IconStroke)
+                    drawPath(Path().apply{moveTo(12f,6f);lineTo(12f,12f);lineTo(16f,14.5f)},iconColor,style=IconStroke)
+                }
+                "moon" -> drawPath(Path().apply{
+                    moveTo(19.9f,14.1f)
+                    cubicTo(13.3f,16f,7.6f,10f,10f,3.8f)
+                    cubicTo(5.7f,4.7f,2.8f,9f,3.9f,13.7f)
+                    cubicTo(5.8f,22.7f,17.5f,23.2f,20.5f,14f);close()
+                },iconColor,style=IconStroke)
+                "bell" -> drawPath(Path().apply{
+                    moveTo(4f,17f);quadraticTo(6.5f,14.5f,6.5f,10f)
+                    cubicTo(6.5f,2.8f,17.5f,2.8f,17.5f,10f)
+                    quadraticTo(17.5f,14.5f,20f,17f);close()
+                    moveTo(10f,20f);quadraticTo(12f,22f,14f,20f)
+                },iconColor,style=IconStroke)
+                "globe"->{
+                    drawCircle(iconColor,9f,Offset(12f,12f),style=IconStroke)
+                    drawOval(iconColor,Offset(8f,3f),androidx.compose.ui.geometry.Size(8f,18f),style=IconStroke)
+                    drawLine(iconColor,Offset(3f,12f),Offset(21f,12f),IconStroke.width,cap=StrokeCap.Round)
+                }
+                "browser"->{
+                    drawPath(Path().apply{
+                        addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(3f,4f,21f,20f),2f,2f))
+                        moveTo(3f,9f);lineTo(21f,9f)
+                    },iconColor,style=IconStroke)
+                    drawCircle(iconColor,1f,Offset(6f,6.5f))
+                }
+                "film"->{
+                    drawPath(Path().apply{addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(3f,5f,21f,19f),2f,2f))
+                        for(x in listOf(7f,17f)){moveTo(x,5f);lineTo(x,19f)}
+                        for(y in listOf(10f,14f)){moveTo(3f,y);lineTo(7f,y);moveTo(17f,y);lineTo(21f,y)}
+                    },iconColor,style=IconStroke)
+                }
+                "smile"->{
+                    drawCircle(iconColor,9f,Offset(12f,12f),style=IconStroke)
+                    drawCircle(iconColor,1f,Offset(9f,10f));drawCircle(iconColor,1f,Offset(15f,10f))
+                    drawArc(iconColor,10f,160f,false,Offset(7f,10f),androidx.compose.ui.geometry.Size(10f,7f),style=IconStroke)
+                }
                 "waveform"->drawPath(Path().apply { moveTo(2f,12f);lineTo(6f,12f);lineTo(9f,4f);lineTo(13f,20f);lineTo(16f,9f);lineTo(18f,12f);lineTo(22f,12f) },iconColor,style=IconStroke)
                 "landscape"->{drawPath(Path().apply{addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(3f,4f,21f,20f),3f,3f));moveTo(4f,17f);lineTo(9f,11f);lineTo(14f,17f);lineTo(17f,13f);lineTo(20f,17f)},iconColor,style=IconStroke);drawCircle(iconColor,1.5f,Offset(16f,8f),style=IconStroke)}
                 "camera"->{drawPath(Path().apply{addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(2f,6f,16f,19f),2.5f,2.5f));moveTo(16f,10f);lineTo(22f,7f);lineTo(22f,18f);lineTo(16f,15f)},iconColor,style=IconStroke)}
@@ -153,6 +196,12 @@ private val badgeArt=mapOf(
                     drawPath(Path().apply {moveTo(12f,17f);lineTo(12f,18.5f);cubicTo(12f,22f,6f,22f,6f,18.5f)},iconColor,style=IconStroke)
                 }
                 "search"->{drawCircle(iconColor,6.5f,Offset(10f,10f),style=IconStroke);drawLine(iconColor,Offset(14.6f,14.6f),Offset(20.5f,20.5f),IconStroke.width,cap=StrokeCap.Round)}
+                "key"->{
+                    drawCircle(iconColor,4.2f,Offset(8f,12f),style=IconStroke)
+                    drawLine(iconColor,Offset(12.2f,12f),Offset(21f,12f),IconStroke.width,cap=StrokeCap.Round)
+                    drawLine(iconColor,Offset(17f,12f),Offset(17f,15.5f),IconStroke.width,cap=StrokeCap.Round)
+                    drawLine(iconColor,Offset(20f,12f),Offset(20f,14.8f),IconStroke.width,cap=StrokeCap.Round)
+                }
                 "model"->{
                     drawPath(Path().apply {addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(6f,6f,18f,18f),2.5f,2.5f))},iconColor,style=IconStroke)
                     for(p in listOf(9f,15f)) {

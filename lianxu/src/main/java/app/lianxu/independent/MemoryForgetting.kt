@@ -11,6 +11,7 @@ enum class MemoryImportance(val halfLife:Double,val weight:Double){HIGH(3650.0,1
 internal enum class RecallSource { CUE_HIT, TOOL_HIT, HISTORY_HIT, PRIVATE_LIFE }
 internal interface MemoryRecallSink { fun recalled(db:SQLiteDatabase,friendId:String,memoryId:String,at:Long,source:RecallSource) }
 internal data class MemoryRecallState(val at:Long,val count:Int,val halfLife:Double,val anchor:Double,val day:String?=null){
+    val lastRecalledAt get()=at.takeIf{count>0}
     fun clarity(now:Long)=(anchor*0.5.pow((now.toDouble()-at).coerceAtLeast(0.0)/86400000/halfLife)).coerceIn(0.0,100.0)
     fun reinforce(now:Long):MemoryRecallState {
         val today=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toString()
@@ -43,6 +44,29 @@ internal object MemoryForgetting:MemoryRecallSink {
         val old=db.rawQuery("SELECT last_recalled_at,recall_count,half_life_days,anchor_clarity,last_reinforce_day,memory_created_at FROM memory_recall_state WHERE memory_id=? AND friend_id=?",arrayOf(m.id,m.friendId)).use{c->
             if(c.moveToFirst()&&(!m.createdAtStored||c.getLong(5)==m.createdAt))MemoryRecallState(c.getLong(0),c.getInt(1),c.getDouble(2),c.getDouble(3),if(c.isNull(4))null else c.getString(4))else null}
         return old?:MemoryRecallState(initial,0,importance(m).halfLife,100.0)
+    }
+    /** A matching persisted creation identity already satisfies ensure without four statements per memory. */
+    fun clarities(db:SQLiteDatabase,role:String,values:List<StoredMemory>,at:Long,ensure:Boolean=false)=recallMeta(db,role,values,at,ensure).clarities
+    data class RecallMeta(val clarities:Map<String,Double>,val lastRecalledAt:Map<String,Long>)
+    fun recallMeta(db:SQLiteDatabase,role:String,values:List<StoredMemory>,at:Long,ensure:Boolean):RecallMeta{
+        if(values.isEmpty())return RecallMeta(emptyMap(),emptyMap())
+        if(ensure)check(db.inTransaction()&&!db.isReadOnly)
+        val saved=db.rawQuery("""SELECT memory_id,memory_created_at,last_recalled_at,recall_count,half_life_days,anchor_clarity,last_reinforce_day
+            FROM memory_recall_state WHERE friend_id=?""",arrayOf(role)).use{c->buildMap{
+            while(c.moveToNext())put(c.getString(0),c.getLong(1) to MemoryRecallState(c.getLong(2),c.getInt(3),c.getDouble(4),c.getDouble(5),c.getString(6)))
+        }}
+        val last=mutableMapOf<String,Long>()
+        val clarities=values.associate{m->
+            val row=saved[m.id]
+            val state=when{
+                row!=null && (row.first==m.createdAt || !ensure && !m.createdAtStored)->row.second
+                ensure->ensure(db,m,at)
+                else->MemoryRecallState(m.createdAt,0,importance(m).halfLife,100.0)
+            }
+            if(row?.first==m.createdAt)state.lastRecalledAt?.let{last[m.id]=it}
+            m.id to state.clarity(at)
+        }
+        return RecallMeta(clarities,last)
     }
     fun ensure(db:SQLiteDatabase,m:StoredMemory,now:Long):MemoryRecallState {
         check(db.inTransaction()&&!db.isReadOnly)
@@ -79,12 +103,17 @@ internal object MemoryForgetting:MemoryRecallSink {
         else->m.trace.orEmpty()
     }
     fun core(repo:ProcessingRepository,db:SQLiteDatabase,role:String,values:List<StoredMemory>,clarity:Map<String,Double>):List<StoredMemory>{
+        val chosen=coreReadOnly(repo,db,role,values,clarity)
+        val key="memory-core-set:$role"
+        db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key);put("value",org.json.JSONArray(chosen.map{it.id}).toString())},SQLiteDatabase.CONFLICT_REPLACE)
+        return chosen
+    }
+    /** Same selection as core(), without persisting the core-set preference (safe for read-only proactive context). */
+    fun coreReadOnly(repo:ProcessingRepository,db:SQLiteDatabase,role:String,values:List<StoredMemory>,clarity:Map<String,Double>):List<StoredMemory>{
         val key="memory-core-set:$role"
         val previous=db.rawQuery("SELECT value FROM preferences WHERE key=?",arrayOf(key)).use{if(it.moveToFirst())runCatching{org.json.JSONArray(it.getString(0))}.getOrNull()else null}
         val ids=previous?.let{a->(0 until a.length()).map{a.optString(it)}.toSet()}.orEmpty()
-        val chosen=selectCore(values,clarity,ids,repo.policy(db,role).first.coreGoal){repo.describe(it)}
-        db.insertWithOnConflict("preferences",null,ContentValues().apply{put("key",key);put("value",org.json.JSONArray(chosen.map{it.id}).toString())},SQLiteDatabase.CONFLICT_REPLACE)
-        return chosen
+        return selectCore(values,clarity,ids,repo.policy(db,role).first.coreGoal){repo.describe(it)}
     }
     fun selectCore(values:List<StoredMemory>,clarity:Map<String,Double>,ids:Set<String>,goal:Int,describe:(StoredMemory)->String):List<StoredMemory>{
         val pinned=values.filter{it.manual&&it.core&&text(it,clarity.getValue(it.id)){describe(it)}.isNotBlank()};val chosen=pinned.toMutableList()

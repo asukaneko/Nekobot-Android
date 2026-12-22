@@ -25,7 +25,7 @@ internal object MemoryRepairFeedback {
         "UNKNOWN_TARGET"->"target「${clean(target,40)}」不是提供的已有记忆编号；更新只能用 existing_memories 的 M 编号，新增用 N 编号"
         "EVIDENCE"->"evidence「${clean(evidence,80)}」无效；只能引用 target_sources 中存在的 S 编号，R 辅助原话不能作证据"
         "USER_EVIDENCE"->"about=USER 但没有引用用户原话（side=user 的 S 编号）"
-        "DATE_EVIDENCE"->"date_expression/due_expression 必须逐字出现在所引原话中，且不能提供 due_date"
+        "DATE_EVIDENCE"->"date_expression 和 due_expression 请逐字引用所选原话中的完整时间词，具体日期由程序换算"
         "PROTECTED"->"不能包含 locked 或 manual 字段"
         "LEGACY_READ_ONLY"->"不能更新未归入当前四分类的历史记录"
         "OPERATION_CHANGED"->"同一 id 的内容与之前不一致，或 ADD 与既有事实冲突"
@@ -54,6 +54,7 @@ internal object MemoryRepairFeedback {
         "MODEL_STREAM_LIMIT"->"模型一次回的内容太长，超过读取上限（本次没有采用）";"MODEL_STREAM_PROTOCOL"->"模型返回的不是正常的事件流（本次没有采用）"
         "CAPACITY","TURN_TOO_LARGE","INPUT_TOO_LARGE"->"模型容量不足"
         "CANCELLED"->"已停止"
+        "INTERRUPTED"->"总结中途被打断"
         else->if(code.startsWith("MODEL_"))"模型服务错误（${code.removePrefix("MODEL_")}）" else code
     }
 }

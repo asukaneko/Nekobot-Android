@@ -55,15 +55,17 @@ class LearningRecordsUiTest {
         val item="learning-item-${record.state.id}"
         val before=runBlocking{vm.processing.store.messages()}
         ui.runOnIdle{vm.open("detail","seed-lin")}
-        ui.onNodeWithTag("role-learning-open").performScrollTo().performClick()
+        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-1").performClick()
         awaitTag(item)
         ui.onNodeWithTag("inner-tab-1").assertIsSelected()
         for(kind in listOf("interest","habit","viewpoint","all")){
             ui.onNodeWithTag("learning-filter-$kind").performScrollTo().performClick().assertIsSelected()
         }
         ui.onNodeWithTag("learning-list").performTouchInput{swipe(Offset(width*.80f,height*.78f),Offset(width*.20f,height*.78f),380)}
-        awaitTag("memory-timeline");ui.onNodeWithTag("inner-tab-2").assertIsSelected()
-        ui.onNodeWithTag("memory-browser").performTouchInput{swipe(Offset(width*.20f,height*.72f),Offset(width*.80f,height*.72f),380)}
+        ui.waitForIdle()
+        ui.onNodeWithTag("inner-tab-1").assertIsSelected()
+        ui.onAllNodesWithTag("inner-tab-2").assertCountEquals(0)
+        ui.onNodeWithTag("memory-browser").assertDoesNotExist()
         awaitTag(item)
         ui.onNodeWithTag(item).performScrollTo().performClick()
         fun act(tag:String){awaitTag(tag);ui.onNodeWithTag(tag).performScrollTo().performClick()}
@@ -121,7 +123,7 @@ class LearningRecordsUiTest {
         val record=records.single{it.state.kind=="habit"}
         val before=runBlocking{vm.processing.store.messages()}
         ui.runOnIdle{vm.open("detail","seed-lin")}
-        ui.onNodeWithTag("role-learning-open").performScrollTo().performClick()
+        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick();ui.onNodeWithTag("inner-tab-1").performClick()
         awaitTag("learning-item-${record.state.id}")
         shot("01-learning-list")
         ui.onNodeWithTag("learning-filter-interest").performClick()
@@ -135,7 +137,7 @@ class LearningRecordsUiTest {
         ui.runOnIdle{WindowInsetsControllerCompat(ui.activity.window,ui.activity.window.decorView).hide(WindowInsetsCompat.Type.ime())}
         ui.onNodeWithTag("learning-item-${record.state.id}").performScrollTo().performClick()
         ui.onNodeWithTag("learning-detail").assertExists()
-        ui.onNodeWithText("${record.state.familiarity} · 聊天时会参考").assertExists()
+        ui.onNodeWithText("旧记录 · 聊天时会参考").assertExists()
         ui.onNodeWithTag("learning-evidence").assertDoesNotExist()
         ui.onNodeWithTag("learning-history").assertDoesNotExist()
         shot("02-learning-detail")
@@ -148,25 +150,31 @@ class LearningRecordsUiTest {
         ui.onNodeWithTag("detail-back").performClick()
         ui.onNodeWithTag("learning-search").assertTextContains(record.state.scope)
         ui.onNodeWithTag("learning-back").performClick()
-        ui.onNodeWithTag("role-learning-open").assertExists()
+        ui.onNodeWithTag("role-inner-world-open").assertExists()
         assertEquals(0,calls.get())
         assertEquals(records,runBlocking{vm.companion.learningRecords("seed-lin")})
         assertEquals(before,runBlocking{vm.processing.store.messages()})
     }
-    @Test fun roleMemoryEntryOpensMemoryAndBackFromMoodReturnsToRole(){
+    @Test fun roleEntryOpensMoodAndBackReturnsToRole(){
         start()
         ui.runOnIdle{vm.open("detail","seed-lin")}
-        ui.onNodeWithTag("role-processing-open").performScrollTo().performClick()
-        ui.onNodeWithTag("inner-tab-2").assertIsSelected()
-        ui.onNodeWithTag("inner-tab-0").performClick();awaitTag("mood-hero")
-        ui.waitUntil(8000){ui.onAllNodesWithTag("memory-browser").fetchSemanticsNodes().isEmpty()}
+        ui.onAllNodesWithText("内心与记忆").assertCountEquals(0)
+        ui.onNodeWithText("内心世界").assertExists()
+        ui.onNodeWithText("心情日记与跨日学习").assertExists()
+        ui.onNodeWithText("记忆与向量").assertExists()
+        ui.onNodeWithText("回忆列表、记忆星图与本地向量库").assertExists()
+        ui.onNodeWithTag("role-memory-open").performScrollTo().assertExists()
+        ui.onNodeWithTag("role-inner-world-open").performScrollTo().performClick()
+        awaitTag("mood-hero")
         ui.onNodeWithTag("inner-tab-0").assertIsSelected()
+        ui.onNodeWithTag("inner-tab-1").assertExists()
+        ui.onAllNodesWithTag("inner-tab-2").assertCountEquals(0)
         ui.onNodeWithTag("mood-hero").assertIsDisplayed()
         if (InstrumentationRegistry.getArguments().getString("captureMoodHero") == "true") {
             shot("04-mood-hero")
         }
         ui.onNodeWithTag("back").performClick()
-        ui.onNodeWithTag("role-processing-open").assertExists()
+        ui.onNodeWithTag("role-inner-world-open").assertExists()
         assertEquals(0,calls.get())
     }
     @Test fun roleSwitchAndWithdrawnSourceDoNotLeaveStaleLearning(){

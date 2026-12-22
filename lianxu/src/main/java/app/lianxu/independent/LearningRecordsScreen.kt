@@ -10,6 +10,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
@@ -45,9 +49,9 @@ import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 /** Opening a journal reads the saved projection without a model request. */
-@Composable internal fun LearningRecordsScreen(vm:AppState,worldTabs:@Composable ()->Unit={},onDetail:(Boolean)->Unit={}){
+@Composable internal fun LearningRecordsScreen(vm:AppState, navigation: LearningNavigation){
     val role=vm.activeId
-    val friend=vm.friends.firstOrNull{it.id==role}
+    val friend=vm.friends.firstOrNull{it.id==role} ?: return
     val revision=vm.processingRevision
     val scope=rememberCoroutineScope()
     val sourceRevision by CompanionRuntime.revision.collectAsState()
@@ -55,8 +59,7 @@ import kotlin.coroutines.coroutineContext
     // A new role or source revision must not display the previous snapshot while loading.
     var records by remember(role,revision,retry){mutableStateOf<List<LearningRecord>?>(null)}
     var failed by remember(role,revision,retry){mutableStateOf(false)}
-    LaunchedEffect(role,revision,retry,friend!=null,sourceRevision){
-        if(friend==null)return@LaunchedEffect
+    LaunchedEffect(role,revision,retry,sourceRevision){
         try{
             val result=withContext(Dispatchers.IO){vm.companion.learningRecords(role)}
             coroutineContext.ensureActive()
@@ -67,13 +70,8 @@ import kotlin.coroutines.coroutineContext
             if(vm.activeId==role&&vm.processingRevision==revision)failed=true
         }
     }
-    if(friend==null){
-        Column(Modifier.fillMaxSize().background(Chrome).testTag("learning-page")){
-            AppTopBar("学习记录",{vm.back()})
-            Text("角色不存在或已移除。",Modifier.padding(UiSpace.page),style=MaterialTheme.typography.bodyLarge,color=Muted)
-        }
-    }else key(role){
-        LearningRecordsContent(friend,records,failed,{retry++},{vm.back()},worldTabs,onDetail){id,action->
+    key(role){
+        LearningRecordsContent(friend,records,failed,{retry++},navigation){id,action->
             scope.launch{try{vm.companion.controlLearning(role,id,action);retry++}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}}
         }
     }
@@ -84,25 +82,20 @@ import kotlin.coroutines.coroutineContext
     records:List<LearningRecord>?,
     loadFailed:Boolean,
     onRetry:()->Unit,
-    onBack:()->Unit,
-    worldTabs:@Composable ()->Unit={},onDetail:(Boolean)->Unit={},onControl:(String,String)->Unit={_,_->}
+    navigation: LearningNavigation,
+    onControl:(String,String)->Unit={_,_->}
 ){
-    var query by rememberSaveable(friend.id){mutableStateOf("")}
+    var query by navigation.query
     var page by rememberSaveable(friend.id){mutableIntStateOf(0)}
-    var searching by rememberSaveable(friend.id){mutableStateOf(false)}
+    val searching by navigation.searching
     var archived by rememberSaveable(friend.id){mutableStateOf(false)}
     val kinds=listOf("","habit","interest","viewpoint")
     val lists=key(friend.id){listOf(rememberLazyListState(),rememberLazyListState(),rememberLazyListState(),rememberLazyListState())}
 
-    var detailId by rememberSaveable(friend.id){mutableStateOf<String?>(null)}
-    fun back(){if(detailId!=null)detailId=null else onBack()}
-    LaunchedEffect(detailId){onDetail(detailId!=null)}
-    BackHandler(detailId!=null){back()}
+    var detailId by navigation.detailId
+    BackHandler(detailId!=null){detailId=null}
     Column(Modifier.fillMaxSize().background(Chrome).testTag("learning-page")){
-        AppTopBar(if(detailId==null)friend.name else "学习详情",{back()},backTag=if(detailId==null)"learning-back"else"detail-back",extra={
-            if(detailId==null)IconButton({searching=!searching;if(!searching)query=""},modifier=Modifier.testTag("learning-open-search").semantics{contentDescription="搜索学习"}){ControlIcon("search",Muted)}
-        })
-        if(detailId==null)worldTabs()
+        if(detailId!=null)AppTopBar("学习详情",{detailId=null},backTag="detail-back")
         SoftPage(detailId,{_,to->if(to==null)-1 else 1}){shownId->when{
             loadFailed->Column(Modifier.fillMaxWidth().padding(UiSpace.page).testTag("learning-error"),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Text("学习记录暂时无法读取。",style=MaterialTheme.typography.bodyLarge)
@@ -121,7 +114,7 @@ import kotlin.coroutines.coroutineContext
                 else Column(Modifier.fillMaxWidth().padding(UiSpace.page).testTag("learning-detail-missing"),verticalArrangement=Arrangement.spacedBy(12.dp)){
                     Text("这条学习已不在当前记录中。",style=MaterialTheme.typography.bodyLarge)
                     Text("它的来源可能已被修改或撤回。",style=MaterialTheme.typography.bodyMedium,color=Muted)
-                    TextButton({detailId=null},modifier=Modifier.heightIn(min=UiSpace.action)){Text("返回列表")}
+                    SoftTextButton({detailId=null},modifier=Modifier.heightIn(min=UiSpace.action)){Text("返回列表")}
                 }
             }
             else->{
@@ -158,7 +151,7 @@ import kotlin.coroutines.coroutineContext
                             }
                             if(shown.isNotEmpty() && !showArchived)item{
                                 Box(Modifier.fillMaxWidth().padding(vertical=8.dp),contentAlignment=Alignment.Center){
-                                    Text("她从平时聊天里慢慢攒下的印象，点开可以调整",style=MaterialTheme.typography.bodySmall,color=Muted)
+                                    Text("跨不同日期印证才成默契；你明确叮嘱的会立刻生效",style=MaterialTheme.typography.bodySmall,color=Muted)
                                 }
                             }
                         }
@@ -173,12 +166,20 @@ private val learningGold=Color(0xFFC49352)
 private val cardShape=RoundedCornerShape(18.dp)
 private val RoleLearningState.archived get()=state=="paused" || state=="faded"
 private val RoleLearningState.remembered get()=pinned && !archived
-private val RoleLearningState.displayStatus get()=when{
+internal val RoleLearningState.displayStatus get()=when{
     state=="paused" -> "已暂停"
     state=="faded" -> "已自然淡忘"
     pinned -> "一直记住"
-    dots==1 -> "刚记下"
-    else -> familiarity
+    explicit -> "你明确说过"
+    else -> evidenceLabel
+}
+
+internal val LearningRecord.evidenceNote get()=when(state.displayStatus){
+    "你明确说过" -> "直接叮嘱 · 立即生效"
+    "观察中" -> "仅 1 天 · 暂不写入聊天"
+    "已成默契" -> "来自 ${state.evidenceDays.orEmpty().size} 天里 ${factCount} 句原话"
+    "旧记录" -> "旧记录 · 印证日期未完整记录"
+    else -> if(state.archived)"点开可重新启用" else "不会淡忘"
 }
 
 @Composable private fun LearningFilters(kinds:List<String>,page:Int,onPage:(Int)->Unit,archived:Boolean,count:Int,onArchive:()->Unit){
@@ -213,10 +214,10 @@ private val RoleLearningState.displayStatus get()=when{
 }
 
 @Composable private fun HeatDots(state:RoleLearningState){
-    val color=if(state.remembered)learningGold else GreenText
+    val color=if(state.remembered || state.explicit)ContactTone.Amber.ink else ContactTone.Sage.ink
     Row(horizontalArrangement=Arrangement.spacedBy(3.dp)){
         repeat(3){index->
-            val filled=!state.archived && index<state.dots
+            val filled=!state.archived && state.displayStatus!="观察中" && index<state.dots
             Spacer(Modifier.size(6.dp).then(if(filled)Modifier.background(color,CircleShape) else Modifier.border(1.dp,Muted.copy(alpha=.45f),CircleShape)))
         }
     }
@@ -225,20 +226,28 @@ private val RoleLearningState.displayStatus get()=when{
 @Composable private fun LearningCard(record:LearningRecord,open:()->Unit){
     val state=record.state
     val press=remember{MutableInteractionSource()}
-    val tint=if(state.remembered)lerp(Paper,learningGold,.08f) else Paper
+    val observing=state.displayStatus=="观察中"
+    val gold=state.remembered || state.displayStatus=="你明确说过"
+    val accent=when {gold->ContactTone.Amber.ink;state.displayStatus=="已成默契"->ContactTone.Sage.ink;else->Muted}
+    val tint=if(gold)lerp(Paper,learningGold,.06f) else if(observing)lerp(Paper,Chrome,.48f) else Paper
+    val line=Line
+    val border=if(observing)Modifier.drawWithCache{
+        val stroke=Stroke(1.dp.toPx(),pathEffect=PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(),2.dp.toPx())))
+        onDrawBehind{drawRoundRect(line,cornerRadius=CornerRadius(18.dp.toPx()),style=stroke)}
+    }else Modifier.border(.5.dp,if(gold)accent.copy(alpha=.45f)else line,cardShape)
     Column(Modifier.fillMaxWidth().alpha(if(state.archived).82f else 1f).pressScale(press)
-        .clip(cardShape).background(tint).border(.5.dp,if(state.remembered)learningGold.copy(alpha=.65f) else Line,cardShape)
+        .clip(cardShape).background(tint).then(border)
         .clickable(interactionSource=press,indication=LocalIndication.current,onClick=open)
         .testTag("learning-item-${state.id}").padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
             LearningCategory(state,Modifier.weight(1f))
             HeatDots(state)
-            Text(state.displayStatus,color=Muted,style=MaterialTheme.typography.labelSmall)
+            Text(state.displayStatus,color=accent,style=MaterialTheme.typography.labelSmall)
         }
         Text(state.content,fontFamily=FontFamily.Serif,style=MaterialTheme.typography.titleMedium,lineHeight=26.sp,color=Ink)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text(record.dateLabel(),Modifier.weight(1f),style=MaterialTheme.typography.labelSmall,color=Muted)
-            if(state.archived || state.remembered)Text(if(state.archived)"点开可重新启用" else "不会淡忘",style=MaterialTheme.typography.labelSmall,color=Muted)
+            Text(record.evidenceNote,style=MaterialTheme.typography.labelSmall,color=Muted)
         }
     }
 }
@@ -248,8 +257,8 @@ private val RoleLearningState.displayStatus get()=when{
     var deleting by rememberSaveable(state.id){mutableStateOf(false)}
     var expanded by rememberSaveable(state.id){mutableStateOf(false)}
     if(deleting)AlertDialog(onDismissRequest={deleting=false},title={Text("忘掉这条学习？")},text={Text("原聊天记录会完整保留。")},
-        confirmButton={TextButton({deleting=false;onControl("delete")},modifier=Modifier.testTag("learning-delete-confirm")){Text("忘掉")}},
-        dismissButton={TextButton({deleting=false}){Text("取消")}})
+        confirmButton={SoftTextButton({deleting=false;onControl("delete")},modifier=Modifier.testTag("learning-delete-confirm")){Text("忘掉")}},
+        dismissButton={SoftTextButton({deleting=false}){Text("取消")}})
     Column(Modifier.fillMaxSize().background(Chrome).testTag("learning-detail").verticalScroll(rememberScrollState())
         .padding(UiSpace.page),verticalArrangement=Arrangement.spacedBy(14.dp)){
         PaperCard{
@@ -263,7 +272,10 @@ private val RoleLearningState.displayStatus get()=when{
                     state.state=="paused" -> "已暂时停用 · 聊天时不参考" to "已收进「已收起」，随时可以重新启用"
                     state.state=="faded" -> "已自然淡忘 · 聊天时不参考" to "很久没再提起，点下方可重新启用或一直记住"
                     state.remembered -> "已一直记住 · 聊天时会参考" to "不会随时间淡忘，也会置顶在学习列表里"
-                    else -> "${state.displayStatus} · 聊天时会参考" to "常提到会记更牢，很久不提会慢慢淡忘"
+                    state.explicit -> "你明确叮嘱过，聊天时立即遵守" to record.evidenceNote
+                    state.displayStatus=="观察中" -> "仅在 1 天里出现过，暂不写入聊天" to "后续再印证后成为默契"
+                    state.displayStatus=="已成默契" -> "${record.evidenceNote} · 聊天时会参考" to "已成默契"
+                    else -> (if(state.eligible)"旧记录 · 聊天时会参考" else "旧记录 · 暂不写入聊天") to "常提到会记更牢，很久不提会慢慢淡忘"
                 }
                 val tint=when{state.archived->MaterialTheme.colorScheme.surfaceContainer;state.remembered->lerp(Paper,learningGold,.12f);else->MaterialTheme.colorScheme.surfaceContainerLow}
                 Row(Modifier.fillMaxWidth().background(tint,RoundedCornerShape(12.dp)).padding(12.dp),
@@ -339,8 +351,9 @@ private val RoleLearningState.displayStatus get()=when{
 }
 
 @Composable private fun ControlRow(title:String,note:String,tag:String,checked:Boolean?=null,titleColor:Color=Ink,action:()->Unit){
+    val ink=remember(tag){InkAction()}
     val interaction=if(checked==null)Modifier.clickable(onClick=action)
-        else Modifier.toggleable(checked,role=Role.Switch,onValueChange={action()})
+        else Modifier.toggleable(checked,role=Role.Switch,onValueChange={ink.change(it){action()}})
     Row(Modifier.fillMaxWidth().then(interaction).heightIn(min=56.dp).testTag(tag).padding(horizontal=16.dp,vertical=10.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
@@ -348,7 +361,7 @@ private val RoleLearningState.displayStatus get()=when{
             Text(note,style=MaterialTheme.typography.bodySmall,color=Muted)
         }
         if(checked==null)Text("›",color=Muted,fontSize=20.sp)
-        else Switch(checked=checked,onCheckedChange=null,colors=SwitchDefaults.colors(checkedTrackColor=if(tag=="learning-pin")learningGold else GreenText))
+        else LianxuInkSwitch(checked,null,accentColor=if(tag=="learning-pin")learningGold else GreenText,action=ink)
     }
 }
 

@@ -34,7 +34,7 @@ class ChatMessageMenuUiTest {
     private lateinit var vm:AppState
     private val segment="晚饭记得趁热吃。"
 
-    private fun open(dark:Boolean):Long {
+    private fun open(dark:Boolean, showApp:Boolean=false):Long {
         ui.runOnUiThread { vm=ViewModelProvider(ui.activity)[AppState::class.java] }
         ui.waitUntil(15000) { vm.ready }
         val id=runBlocking {
@@ -52,7 +52,7 @@ class ChatMessageMenuUiTest {
                 val density=LocalDensity.current
                 CompositionLocalProvider(LocalDensity provides Density(density.density,if(dark) 1.6f else 1f)) {
                     Box(if(dark) Modifier.width(320.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
-                        LianxuTheme(dark) { Chat(vm) }
+                        LianxuTheme(dark) { if (showApp) ui.activity.Lianxu(vm, ui.activity::finish) else Chat(vm) }
                     }
                 }
             }
@@ -105,6 +105,43 @@ class ChatMessageMenuUiTest {
         }
         screenshot.recycle()
     }
+    private fun resendEarlierMessage(dark:Boolean){
+        val replyId=open(dark)
+        // This case exercises immediate resend while a separate quoted draft stays in the editor.
+        kotlinx.coroutines.runBlocking { vm.processing.store.setPreference(ReplyDelay.KEY, "0") }
+        val original=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
+        hold(replyId)
+        ui.onNodeWithTag("chat-menu-resend").assertDoesNotExist()
+        ui.onNodeWithTag("chat-menu-quote").performClick()
+        ui.onNodeWithTag("message-input").performTextInput("正在写的草稿")
+        ui.onNodeWithTag("bubble-${original.id}-0",true).performScrollTo().performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-copy").assertIsDisplayed()
+        ui.onNodeWithTag("chat-menu-quote").assertIsDisplayed()
+        val resend=ui.onNodeWithTag("chat-menu-resend").assertIsDisplayed()
+        val shot=ui.onRoot().captureToImage().asAndroidBitmap()
+        File(ui.activity.getExternalFilesDir(null),"resend-menu-${if(dark)"dark" else "light"}.png").outputStream().use{
+            assertTrue(shot.compress(Bitmap.CompressFormat.PNG,100,it))
+        }
+        shot.recycle()
+        resend.performClick()
+        ui.waitUntil(20000){!vm.chatSending && vm.messages.count{it.mine&&it.text==original.text}==2}
+        ui.onNodeWithTag("message-input").assertTextContains("正在写的草稿")
+        ui.onNodeWithTag("chat-composer-quote").assertExists()
+        assertNull(vm.turns.last{it.friendId==original.friendId}.replyQuote)
+    }
+    @Test fun editedLongMessageShowsResendLengthFeedback(){
+        open(false, showApp=true)
+        val old=vm.messages.single{it.mine && it.text=="今天回家吃饭"}
+        val edits=SourceChanges(vm.processing)
+        runBlocking{edits.confirm(edits.preview(old.friendId,old.id,"user","长".repeat(2001),false))}
+        runBlocking{kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main){vm.refreshChat()}};ui.waitUntil(10000){vm.messages.any{it.id==old.id && it.text.length==2001}}
+        ui.onNodeWithTag("bubble-${old.id}-0",true).performScrollTo().performTouchInput{longClick()}
+        ui.onNodeWithTag("chat-menu-resend").performClick()
+        ui.onNodeWithText("这条原话超过 2,000 字，请缩短后再重发。").assertIsDisplayed()
+    }
+    @Test fun lightMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(false)
+    @Test fun darkMenuResendsEarlierMessageWithoutConsumingDraft()=resendEarlierMessage(true)
+
     @Test fun narrowDarkLargeTextKeepsQuoteAndDismissReachable() {
         val id=open(true)
         hold(id)

@@ -107,7 +107,7 @@ internal val FirstEncounterSaver=listSaver<FirstEncounterState,String>(
                         Text("写下她的性格与你们的关系，\n之后的每一次相处都会慢慢留下来。",
                             color = Color(0xFF786654), fontSize = 14.sp, lineHeight = 25.sp, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(32.dp))
-                        Button(onClick = { onChoose(FirstEncounterDestination.CREATE) }, enabled = enabled,
+                        SoftButton(onClick = { onChoose(FirstEncounterDestination.CREATE) }, enabled = enabled,
                             modifier = Modifier.fillMaxWidth(.90f).height(56.dp).testTag("first-encounter-create"),
                             shape = RoundedCornerShape(28.dp), colors = ButtonDefaults.buttonColors(
                                 containerColor = ink, contentColor = white, disabledContainerColor = ink, disabledContentColor = white)) {
@@ -116,7 +116,7 @@ internal val FirstEncounterSaver=listSaver<FirstEncounterState,String>(
                         Spacer(Modifier.height(10.dp))
                         val milk = white.copy(alpha = 0.62f)
                         val secondaryInk = Color(0xFF514235)
-                        OutlinedButton(onClick = { onChoose(FirstEncounterDestination.RESTORE) }, enabled = enabled,
+                        SoftOutlinedButton(onClick = { onChoose(FirstEncounterDestination.RESTORE) }, enabled = enabled,
                             modifier = Modifier.fillMaxWidth(.90f).height(52.dp).testTag("first-encounter-restore"),
                             shape = RoundedCornerShape(28.dp), border = BorderStroke(1.dp, Color(0xFFD4C4B2)),
                             colors = ButtonDefaults.outlinedButtonColors(containerColor = milk, contentColor = secondaryInk,
@@ -125,7 +125,7 @@ internal val FirstEncounterSaver=listSaver<FirstEncounterState,String>(
                         }
                     }
                 }
-                TextButton(onClick = { onState(state.dismiss()) }, enabled = enabled,
+                SoftTextButton(onClick = { onState(state.dismiss()) }, enabled = enabled,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 16.dp)
                         .then(fade).testTag("first-encounter-enter-home")) {
                     Text("先进入主页", color = Color(0xFF786654))

@@ -4,7 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import org.json.JSONObject
 
-/** Ephemeral display values only. The existing history table remains the only persisted snapshot. */
+/** Ephemeral display values only. Resolve each committed write against the current memory. */
 internal data class BatchMemoryDetail(val id:String,val version:Int,val text:String?,val updated:Boolean) {
     val deleted get()=text==null
 }
@@ -13,7 +13,7 @@ internal sealed interface MemoryPillDetails {
     data object Unavailable:MemoryPillDetails
 }
 
-/** Read the same committed writes counted by savedCount, then their exact historical versions. */
+/** Read the same committed writes counted by savedCount, then their current values. */
 internal object MemoryPillDetailReader {
     private data class Saved(val id:String,val version:Int,val kind:String)
     private fun unavailable():Nothing=throw IllegalStateException("Memory batch details unavailable")
@@ -23,14 +23,14 @@ internal object MemoryPillDetailReader {
         it.toInt()
     }?:unavailable()
     fun read(db:SQLiteDatabase,friend:String,batch:String):MemoryPillDetails {
-        // Also prevents a deletion/restore from committing between the current-state and history reads.
+        // Resolve the batch and its current memories in one snapshot.
         val ownTransaction=!db.inTransaction()
         var started=false
         var result:MemoryPillDetails=MemoryPillDetails.Unavailable
         try {
             if(ownTransaction){
                 // Android 15+ supports a DEFERRED read snapshot. Older releases keep the short
-                // compatibility transaction rather than risk mixing deletion and history reads.
+                // compatibility transaction for consistent reads.
                 if(Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly() else db.beginTransactionNonExclusive()
                 started=true
             }
@@ -65,6 +65,7 @@ internal object MemoryPillDetailReader {
                 buildList{while(c.moveToNext())if(JSONObject(c.getString(1)).getString("op") in setOf("ADD","UPDATE"))add(c.getString(0))}
             }
             if(owners!=listOf(batch))unavailable()
+            if(write.id.startsWith("deleted:"))return@map BatchMemoryDetail(write.id,write.version,null,write.kind=="UPDATE"||write.version>1)
             val current=db.rawQuery("SELECT friend_id,version,json FROM memory_current WHERE id=?",arrayOf(write.id)).use{c->
                 if(!c.moveToFirst()||c.getString(0)!=friend||c.getInt(1)<write.version)unavailable()
                 JSONObject(c.getString(2)).also{j->if(j.getString("id")!=write.id||j.getString("character")!=friend||version(j)!=c.getInt(1))unavailable()}
@@ -72,36 +73,13 @@ internal object MemoryPillDetailReader {
             val updated=write.kind=="UPDATE"||write.version>1
             if(deleted(current))BatchMemoryDetail(write.id,write.version,null,updated)
             else {
-                // Never read historical content for a currently deleted memory.
-                val historical=db.rawQuery("SELECT json FROM memory_history WHERE memory_id=? AND version=?",arrayOf(write.id,write.version.toString())).use{c->if(!c.moveToFirst())unavailable();JSONObject(c.getString(0))}
-                if(historical.getString("id")!=write.id||historical.getString("character")!=friend||version(historical)!=write.version||deleted(historical))unavailable()
-                verifyLaterVersions(db,friend,write,version(current))
-                val text=historical.opt("text") as? String?:unavailable();if(text.isBlank())unavailable()
+                val text=current.opt("text") as? String?:unavailable();if(text.isBlank())unavailable()
                 BatchMemoryDetail(write.id,write.version,text,updated)
             }
         }
         return MemoryPillDetails.Available(items)
     }
-    /** A lost final write must not masquerade as an earlier snapshot with the same deduped count. */
-    private fun verifyLaterVersions(db:SQLiteDatabase,friend:String,write:Saved,currentVersion:Int) {
-        var next=write.version+1
-        db.rawQuery("SELECT version,json FROM memory_history WHERE memory_id=? AND version>? ORDER BY version",arrayOf(write.id,write.version.toString())).use{c->
-            while(c.moveToNext()) {
-                val version=c.getInt(0);val value=JSONObject(c.getString(1))
-                if(version!=next++||version>currentVersion||version(value)!=version||value.getString("id")!=write.id||value.getString("character")!=friend||deleted(value))unavailable()
-                val manual=if(!value.has("manual"))false else value.get("manual") as? Boolean?:unavailable()
-                val recorded=db.rawQuery("SELECT o.json FROM memory_operations o JOIN memory_batches b ON b.id=o.batch_id WHERE o.result_id=? AND o.result_version=? AND o.saved=1 AND b.friend_id=? AND b.state='COMMITTED'",arrayOf(write.id,version.toString(),friend)).use{rows->
-                    var found=false
-                    while(rows.moveToNext())if(JSONObject(rows.getString(0)).getString("op") in setOf("ADD","UPDATE","CANCEL","COMPLETE","RETRACT"))found=true
-                    found
-                }
-                // Manual edits are explicitly external to a model batch; other untracked versions
-                // cannot prove whether this batch lost its last operation, so fail closed.
-                if(!manual&&!recorded)unavailable()
-            }
-        }
-        if(next!=currentVersion+1)unavailable()
-    }
+
 }
 
 internal suspend fun ProcessingRepository.memoryPillDetails(friend:String,batch:String):MemoryPillDetails =

@@ -16,11 +16,12 @@ data class ToolInstruction(val start:Int,val text:String,val tools:Set<String>,v
 data class WireMessage(val role:String,val content:String,val toolCalls:List<ChatToolCall> = emptyList(),val toolCallId:String="",val name:String="",val memoryIds:List<String> = emptyList(),val sourceMessageId:String="",
     /** Length of the program-added time head in front of a history message; the original text starts after it. */
     val sourcePrefix:Int=0,val capabilityRange:IntRange?=null,val turnContext:Boolean=false,val thinkingContext:Boolean=false,@Transient val continuation:ProviderContinuation?=null,
-    val imageRefs:List<ChatImageRef> = emptyList(),val images:List<WireImage> = emptyList(),val videos:List<WireVideo> = emptyList(),val toolInstructions:List<ToolInstruction> = emptyList()) {
+    val imageRefs:List<ChatImageRef> = emptyList(),val images:List<WireImage> = emptyList(),val videos:List<WireVideo> = emptyList(),val toolInstructions:List<ToolInstruction> = emptyList(),
+    @Transient val historyNote:Boolean=false) {
     init {require(role in setOf("system","user","assistant","tool"));require(content.isNotBlank()||(role=="assistant"&&toolCalls.isNotEmpty())||(role=="user"&&(imageRefs.isNotEmpty()||images.isNotEmpty()||videos.isNotEmpty())));require(role!="tool"||toolCallId.isNotBlank());require(role=="user"||(imageRefs.isEmpty()&&images.isEmpty()&&videos.isEmpty()))}
 }
-data class TextChatRequest(val messages:List<WireMessage>,val outputLimit:Int=2048,val timeoutMillis:Int=120000,val tools:List<Map<String,Any>> = emptyList(),val conversationId:String=java.util.UUID.randomUUID().toString(),val jsonObject:Boolean=false) {
-    init {require(conversationId.matches(Regex("[A-Za-z0-9_-]{1,160}")));require(messages.isNotEmpty());require(outputLimit in 1..ModelTokenPolicy.MAX_OUTPUT);require(timeoutMillis in 1..300000)}
+data class TextChatRequest(val messages:List<WireMessage>,val outputLimit:Int=2048,val timeoutMillis:Int=120000,val tools:List<Map<String,Any>> = emptyList(),val conversationId:String=java.util.UUID.randomUUID().toString(),val jsonObject:Boolean=false,val streamIdleTimeoutMillis:Int?=null,val allowUnknownToolResults:Boolean=false) {
+    init {require(conversationId.matches(Regex("[A-Za-z0-9_-]{1,160}")));require(messages.isNotEmpty());require(outputLimit in 1..ModelTokenPolicy.MAX_OUTPUT);require(timeoutMillis in 1..300000);require(streamIdleTimeoutMillis==null||streamIdleTimeoutMillis in 1..timeoutMillis)}
 }
 enum class ChatFailure(val display:String) {
     FOREGROUND_UNAVAILABLE("系统未能启动本次聊天的后台服务，未发送模型请求。请回到聊天页后手动重试。"),
@@ -40,6 +41,7 @@ enum class ChatFailure(val display:String) {
     TLS("HTTPS 证书校验失败。"),REDIRECT("服务返回重定向，已停止且没有向新地址转发密钥。"),
     NETWORK("网络连不上，可手动重试。"),SERVER("服务暂时不可用，可稍后重试。"),
     REJECTED("服务未接受请求，请检查模型 ID 和兼容接口。"),
+    CONTENT_FILTERED("模型服务商的内容安全审核拦截了这次回复，本次没有采用；原消息保留，可改用表情标签、调整措辞或切换模型后重试。"),
     FORMAT("服务没有返回可用的文本回复。"),STREAM_LIMIT("服务一次回的内容太长，超过了读取上限，本次没有采用；原消息保留，可手动重试。"),STREAM_PROTOCOL("服务返回的不是可解析的事件流，本次没有采用；原消息保留，可手动重试。"),STRUCTURED_FORMAT("输入理解未通过结构校验，有限重试已结束；原消息已保留，可手动重试。"),
     REPLY_TEXT_INVALID("回复文字缺失、为空、类型错误或超过长度限制，有限重试已结束；原消息已保留，可手动重试。"),
     STORAGE("本地保存失败，本轮未完成。已保存的原消息保留；若输入仍在输入框，请保留后重试。"),TRUNCATED("回复未完整生成，原消息已保留。请检查输出预留或模型后重试。"),
@@ -141,7 +143,7 @@ data class ChatFailureMeta(
 }
 sealed interface TextChatResult {    data class Success(val text:String,val toolCalls:List<ChatToolCall> = emptyList(),@Transient val continuation:ProviderContinuation?=null,val displayReasoning:String=""):TextChatResult
     /** detail: what the provider actually said (HTTP status plus body) or the low-level error, keys masked. */
-    data class Failure(val reason:ChatFailure,val httpStatus:Int?=null,val detail:String="",val meta:ChatFailureMeta?=null):TextChatResult {
+    data class Failure(val reason:ChatFailure,val httpStatus:Int?=null,val detail:String="",val meta:ChatFailureMeta?=null,val emptyNormalCompletion:Boolean=false):TextChatResult {
         // Set only when the wire parser recognized this tool but could not return a tool batch.
         internal var rejectedVoiceCall = false
     }
@@ -173,5 +175,5 @@ interface TextChatClient {
     }
 }
 enum class ModelPurpose(val key:String,val title:String) {
-    EMBEDDING("embedding","记忆向量（可选）"),CHAT("chat","聊天"),MEMORY("memory","总结记忆"),AUX_VISION("aux-vision","辅助看图"),REVIEW("review","心情与学习回顾（可选）")
+    EMBEDDING("embedding","记忆向量（可选）"),CHAT("chat","聊天"),MEMORY("memory","总结记忆"),AUX_VISION("aux-vision","辅助看图"),RESEARCH("research","查资料与联网（可选）"),REVIEW("review","心情与学习回顾（可选）")
 }

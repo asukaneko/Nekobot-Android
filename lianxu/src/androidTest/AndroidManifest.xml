@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider android:name="app.lianxu.independent.ArchiveFixtureProvider"
+            android:authorities="${applicationId}.archivefixture" android:exported="false" />
+        <provider android:name="app.lianxu.independent.ColdStartFixtureProvider"
+            android:authorities="${applicationId}.coldfixture" android:exported="false" android:process=":cold_fixture" />
+    </application>
+</manifest>

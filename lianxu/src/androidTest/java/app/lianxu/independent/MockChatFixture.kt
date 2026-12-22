@@ -24,11 +24,21 @@ internal fun syntheticCompanionStage(request:TextChatRequest):TextChatResult? {
 /** The user's own words in the latest user message; thinking language is a separate system message. */
 internal fun TextChatRequest.latestUserText()=messages.last{it.role=="user"}.content
 
+/**
+ * 查资料最终回复的背景参考区：刚查到的公开资料、这次没查成或没找到。
+ * 命中就说明这是一次查资料回复，而不是普通聊天或整理步。
+ */
+internal fun TextChatRequest.researchNote():String?=messages.firstOrNull{
+    it.role=="system"&&!it.turnContext&&
+        (ResearchReply.POINTS in it.content||ResearchReply.MISS in it.content||ResearchReply.EMPTY in it.content)
+}?.content
+
 /** Protocol C: true when this request already carries a successful record (raw tool result or the compact note). */
 internal fun TextChatRequest.recordTaken()=messages.any{(it.role=="tool"&&it.name==CompanionRecord.NAME&&runCatching{JSONObject(it.content).optBoolean("success")}.getOrDefault(false))||it.content.startsWith(CompanionRecord.receiptNote)}
 
 /** The current source turn: the record tool guide names it as 「当前来源 N」 (older contracts ended with a current_source JSON line). */
 internal fun TextChatRequest.currentSourceTurn():Long {
+    messages.lastOrNull{it.role=="user"}?.sourceMessageId?.toLongOrNull()?.let{return it}
     Regex("当前来源[ =：]*(\\d+)").find(tools.toString())?.let{return it.groupValues[1].toLong()}
     messages.firstOrNull{it.content.startsWith("[这一轮的笔记")}?.let{note->
         Regex("这条消息的编号是 (\\d+)，版本").find(note.content)?.let{return it.groupValues[1].toLong()}
@@ -69,8 +79,17 @@ internal fun seedLegacyTestRoles(context:android.content.Context,database:String
     }finally{store.close()}
 }
 
+internal fun initializeTestModule(context:android.content.Context, hostModels:HostModelBridge=HostModelBridge { emptyList() }) {
+    LianxuModule.initialize(context.applicationContext as android.app.Application,
+            hostModels, HostRoleBridge { null },
+            { object : HostPrivacyGate {
+                @androidx.compose.runtime.Composable override fun Content(content: @androidx.compose.runtime.Composable () -> Unit) = content()
+                override fun returningToHost() {}
+            } }, {})
+}
+
 /** Instrumentation-only data/client injection; no credentials or fake reply in the production default. */
-class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,private val hostModels:HostModelBridge=HostModelBridge { emptyList() }):ExternalResource(){
+class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,private val hostModels:HostModelBridge=HostModelBridge { emptyList() }, @Suppress("UNUSED_PARAMETER") wrapFinalReply:Boolean=true):ExternalResource(){
     private val id=System.nanoTime().toString()
     val namespace="mock-chat-$id"
     val database="mock-chat-$id.db"
@@ -81,17 +100,8 @@ class MockChatFixture(private val clientFactory:(()->TextChatClient)?=null,priva
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         previousDatabase=AppServices.databaseName;previousNamespace=AppServices.vaultNamespace;previousClient=AppServices.createTextClient
         AppServices.databaseName=database;AppServices.vaultNamespace=namespace
-        LianxuModule.initialize(context.applicationContext as android.app.Application,
-            hostModels, HostRoleBridge { null },
-            { object : HostPrivacyGate {
-                @androidx.compose.runtime.Composable override fun Content(content: @androidx.compose.runtime.Composable () -> Unit) = content()
-                override fun returningToHost() {}
-            } }, {})
+        initializeTestModule(context, hostModels)
         seedLegacyTestRoles(context,database)
-        runBlocking { val store=Store(context,database); try {
-            val code=InstalledBuild.read(context).versionCode
-            if(LocalReleaseNotes.forVersion(code)!=null)LocalUpdateRepository(store).acknowledge(code)
-        } finally { store.close() } }
         ModelVault(context,namespace).apply{
             save(ModelConfig("fixture","合成测试服务","custom","https://example.invalid/v1","synthetic-model"),"synthetic-key-only")
             setPurpose(ModelPurpose.CHAT,"fixture")
