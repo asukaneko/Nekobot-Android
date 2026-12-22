@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_outcome_iteration_limit">【已达到工具轮次上限】当前进度与工具记录已保存；回复「继续」可接着执行未完成部分。</string>
+    <string name="agent_outcome_stalled">【已停止：长时间无进展】最近的有效结果已保存；可调整要求后回复「继续」。</string>
+    <string name="agent_outcome_empty">【模型未返回内容】本轮没有形成完成结论；请重试或回复「继续」。</string>
+    <string name="agent_outcome_truncated">【回复被截断】已保存当前进度；请回复「继续」接着执行。</string>
+    <string name="agent_outcome_budget_unknown">【无法确认剩余预算】上次任务的额度状态未知，已暂停而不是自动发放新额度；请在设置中调整后重试。</string>
+</resources>

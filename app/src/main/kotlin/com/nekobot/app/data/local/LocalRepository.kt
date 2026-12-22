@@ -30,8 +30,19 @@ import com.nekobot.app.data.local.ai.CharacterChatQueue
 import com.nekobot.app.data.local.ai.CharacterQueueModel
 import com.nekobot.app.data.local.ai.CharacterQueueSettings
 import com.nekobot.app.data.local.ai.AgentRunStage
+import com.nekobot.app.data.local.ai.AgentHarnessStorageFormat
+import com.nekobot.app.data.local.ai.RoomAgentRunHistoryWriter
+import com.nekobot.app.data.local.ai.AgentTaskAcceptanceController
+import com.nekobot.app.data.local.ai.AgentTaskScope
+import com.nekobot.app.data.local.ai.ProgressMonitor
+import com.nekobot.app.data.local.ai.RoomAgentTaskContractStore
+import com.nekobot.app.data.local.ai.WorkspaceTaskVerificationEnvironment
+import com.nekobot.app.data.local.ai.liveToolHistory
+import com.nekobot.app.data.local.ai.recoveredToolHistory
+import com.nekobot.app.data.local.ai.toPersistedRecord
 import com.nekobot.app.data.local.ai.AgentRunStatus
 import com.nekobot.app.data.local.ai.FailoverCoordinator
+import com.nekobot.app.data.local.ai.toolNameOf
 import com.nekobot.app.data.local.ai.FailoverExecution
 import com.nekobot.app.data.local.ai.FailoverHealthStore
 import com.nekobot.app.data.local.ai.FailoverHttpException
@@ -95,11 +106,9 @@ import com.nekobot.app.data.local.ai.CONTEXT_USAGE_AGENT_OVERHEAD_TOKENS
 import com.nekobot.app.data.local.ai.decodeThinkingCardsForUi
 import com.nekobot.app.data.local.ai.mergeProgressCards
 import com.nekobot.app.data.local.ai.boundAgentToolHistoryJson
-import com.nekobot.app.data.local.ai.decodeAgentToolMessageRow
 import com.nekobot.app.data.local.ai.decodeToolCallHistory
 import com.nekobot.app.data.local.ai.toolCallRecordsFromHistory
 import com.nekobot.app.data.local.ai.LocalToolCallRecord
-import com.nekobot.app.data.local.ai.dropIncompleteAgentTail
 import com.nekobot.app.data.local.ai.estimateLocalTextTokens
 import com.nekobot.app.data.local.ai.estimateLocalMessagesTokens
 import com.nekobot.app.data.local.ai.estimateToolCallHistoryTokens
@@ -3006,6 +3015,18 @@ class LocalRepository(
         ServiceContainer.prefs.clearAgentMemoryNotice(id)
         ServiceContainer.prefs.clearCompanionRecallSession(db.dbName, id)
         ServiceContainer.prefs.setSessionChatModelOrder(id, emptyList(), db.dbName)
+        // 会话级联已删除根任务/证据索引；清理私有证据目录中的孤立正文。
+        appContext?.let { context ->
+            runCatching {
+                com.nekobot.app.data.local.ai.AgentEvidenceStore(
+                    rootDir = java.io.File(context.filesDir, "agent-evidence"),
+                    profileId = db.dbName,
+                    index = com.nekobot.app.data.local.ai.RoomAgentEvidenceIndex(db)
+                ).cleanupOrphans()
+            }.onFailure { error ->
+                LocalLogger.w(TAG, "会话删除后清理 Agent 证据失败：${error.message}", error)
+            }
+        }
         if (TemporarySession.isTemporary(id)) {
             // 临时会话不保留旁路记录：路由日志与消息收藏没有会话外键，不会随会话级联删除。
             runCatching { db.routingDecisionLogDao().deleteBySession(id) }
@@ -7378,14 +7399,7 @@ class LocalRepository(
 
         // 中断期间的工具消息是逐条落库的（local_agent_tool_messages），优先用它重建；
         // 旧版本检查点（整轮 JSON）仍作兼容回退。
-        val durableRows = agentToolMessageDao.listBySession(sessionId)
-            .mapNotNull { row -> decodeAgentToolMessageRow(row.payload)?.let { row.id to it } }
-        val durableValidCount = dropIncompleteAgentTail(durableRows.map { it.second }).size
-        if (durableValidCount < durableRows.size) {
-            // 末尾未完成的工具块不能进入上下文（协议非法），直接从轨迹里删除。
-            agentToolMessageDao.deleteFromId(sessionId, durableRows[durableValidCount].first)
-        }
-        val durableHistory = durableRows.take(durableValidCount).map { it.second }
+        val durableHistory = db.recoveredToolHistory(sessionId, run.runId, run.recoveryGeneration)
         val legacyHistory = if (durableHistory.isEmpty()) {
             decodeToolCallHistory(run.checkpointHistory)
         } else {
@@ -7419,9 +7433,10 @@ class LocalRepository(
                     source = com.nekobot.app.data.local.ai.AGENT_RECOVERY_SOURCE
                 )
                 messageDao.upsert(marker)
-                agentRunDao.updateAssistantMessageId(
+                agentRunDao.updateAssistantMessageIdForGeneration(
                     sessionId = sessionId,
                     runId = run.runId,
+                    generation = run.recoveryGeneration,
                     messageId = marker.id,
                     updatedAt = now
                 )
@@ -7452,14 +7467,34 @@ class LocalRepository(
             attachments = attachments,
             persistUserMessage = false,
             existingParentMessageId = originalUser.id,
+            agentRunIdOverride = run.runId,
             reasoningEffort = reasoningEffort,
             pendingUserMessages = pendingUserMessages
         )
     }
 
     suspend fun discardAgentRun(sessionId: String) = withContext(Dispatchers.IO) {
+        val run = agentRunDao.getBySession(sessionId)
+        val runId = run?.runId
+        if (run != null && runId != null && db.agentRunHistoryDao().root(runId) != null) {
+            // 用户放弃恢复属于明确决定：未决写操作记录"放弃"，之后不再按未知操作拦截新任务。
+            val controller = com.nekobot.app.data.local.ai.AgentOperationController(
+                scope = com.nekobot.app.data.local.ai.AgentOperationScope(
+                    sessionId = sessionId,
+                    rootRunId = runId,
+                    taskId = runId,
+                    generation = run.recoveryGeneration
+                ),
+                journal = com.nekobot.app.data.local.ai.RoomAgentOperationJournal(db)
+            )
+            controller.unresolved().forEach { controller.recordUserDecision(it.operationId, "discard") }
+        }
         agentRunDao.deleteBySession(sessionId)
-        agentToolMessageDao.deleteBySession(sessionId)
+        if (runId != null) {
+            agentToolMessageDao.deleteByRun(sessionId, runId)
+        } else {
+            agentToolMessageDao.deleteBySession(sessionId)
+        }
     }
 
     private fun decodeAgentRunAttachments(raw: String?): List<Map<String, Any>> {
@@ -7939,7 +7974,9 @@ class LocalRepository(
                     ?: definition["name"]?.toString()
                     ?: definition.toString()
             }
-        )
+        ).filterNot { definition ->
+            toolNameOf(definition) in setOf(com.nekobot.app.data.local.ai.TOOL_SEARCH, "agent_evidence_read")
+        }
 
         RealtimeAgentToolRuntime(
             tools = tools,
@@ -8258,6 +8295,7 @@ class LocalRepository(
             }
         }
 
+        var agentRunGeneration = 1
         val agentRunId = if (
             allowTools &&
             assistantSource == null &&
@@ -8266,31 +8304,54 @@ class LocalRepository(
         ) {
             val runId = agentRunIdOverride ?: UUID.randomUUID().toString()
             val now = nowIso()
-            // 续跑场景保留中断期间落库的工具轨迹（runId 相同）；新一轮则清掉上一轮的残留。
             val resuming = agentRunIdOverride != null
-            val resumedToolCalls = if (resuming) agentToolMessageDao.countBySession(sessionId) else 0
-            if (!resuming) {
-                agentToolMessageDao.deleteBySession(sessionId)
+            val historyDao = db.agentRunHistoryDao()
+            val previousRun = if (resuming) agentRunDao.getBySession(sessionId)?.takeIf { it.runId == runId } else null
+            val previousRoot = if (resuming) historyDao.root(runId) else null
+            // 旧任务没有根任务记录：继续旧恢复路径，不凭空升级为新存储格式。
+            val legacyResume = resuming && previousRun != null && previousRun.storageFormat == 0 && previousRoot == null
+            agentRunGeneration = if (resuming) {
+                maxOf(previousRun?.recoveryGeneration ?: 0, previousRoot?.generation ?: 0) + 1
+            } else {
+                1
             }
-            agentRunDao.upsert(
-                LocalAgentRunEntity(
-                    sessionId = sessionId,
-                    runId = runId,
-                    userMessageId = parentMessageId,
-                    prompt = effectiveUserMessage,
-                    attachmentsJson = attachments.takeIf { it.isNotEmpty() }
-                        ?.let(gson::toJson),
-                    status = AgentRunStatus.RUNNING,
-                    stage = AgentRunStage.PREPARING,
-                    checkpointHistory = null,
-                    completedToolCalls = resumedToolCalls,
-                    lastToolName = null,
-                    lastError = null,
-                    assistantMessageId = null,
-                    createdAt = now,
-                    updatedAt = now
+            val resumedToolCalls = if (resuming) agentToolMessageDao.countByRun(sessionId, runId) else 0
+            db.withTransaction {
+                agentRunDao.upsert(
+                    LocalAgentRunEntity(
+                        sessionId = sessionId,
+                        runId = runId,
+                        userMessageId = parentMessageId,
+                        prompt = effectiveUserMessage,
+                        attachmentsJson = attachments.takeIf { it.isNotEmpty() }
+                            ?.let(gson::toJson),
+                        status = AgentRunStatus.RUNNING,
+                        stage = AgentRunStage.PREPARING,
+                        checkpointHistory = null,
+                        completedToolCalls = resumedToolCalls,
+                        lastToolName = null,
+                        lastError = null,
+                        assistantMessageId = null,
+                        createdAt = now,
+                        updatedAt = now,
+                        recoveryGeneration = agentRunGeneration,
+                        storageFormat = if (legacyResume) {
+                            AgentHarnessStorageFormat.LEGACY
+                        } else {
+                            AgentHarnessStorageFormat.CURRENT
+                        }
+                    )
                 )
-            )
+                if (!legacyResume) {
+                    RoomAgentRunHistoryWriter(db).startRoot(
+                        rootRunId = runId,
+                        sessionId = sessionId,
+                        generation = agentRunGeneration,
+                        now = System.currentTimeMillis(),
+                        resumed = resuming
+                    )
+                }
+            }
             runId
         } else {
             null
@@ -8430,6 +8491,7 @@ class LocalRepository(
             },
             generationController = generationController,
             agentRunId = agentRunId,
+            agentRunGeneration = agentRunGeneration,
             reasoningEffort = reasoningEffort,
             pendingUserMessageProvider = pendingUserMessageProvider,
             execConfirmationEmitter = { request -> emitExecConfirmation(request) },
@@ -8438,6 +8500,22 @@ class LocalRepository(
             pluginInstallConfirmationManager = pluginInstallConfirmationManager,
             pluginInstallConfirmationEmitter = { request -> emitPluginInstallConfirmation(request) },
             mcpToolDefinitions = if (session.companionMode) emptyList() else prepareMcpAgentTools(),
+            liveToolDefinitionsProvider = {
+                buildSessionAgentToolDefinitions(
+                    sessionId = sessionId,
+                    mcpTools = if (session.companionMode) emptyList() else localMcpRuntime.getOpenAiToolDefinitions(),
+                    recallEnabled = session.longConversationEnabled && session.inheritCharacter
+                )
+            },
+            toolAvailability = { toolName ->
+                if (parseMcpToolName(toolName) != null) {
+                    localMcpRuntime.getOpenAiToolDefinitions().any { definition ->
+                        toolNameOf(definition) == toolName
+                    }
+                } else {
+                    true
+                }
+            },
             sessionToolFilter = { definitions -> filterDefinitionsForSession(sessionId, definitions) },
             // 父运行结束后，后台子代理的进度卡片经唤醒事件流继续送达聊天界面。
             backgroundEventForwarder = { event ->
@@ -8447,6 +8525,68 @@ class LocalRepository(
             isSessionToolEnabled = { toolName -> sessionToolRegistry.isToolEnabled(sessionId, toolName) },
             backgroundTaskScope = subagentScope
         )
+        // Agent 工具会话共享根任务预算账本：子/孙任务、重试与后台任务都从同一账本扣减。
+        // 同进程续跑复用原账本；重启后找不到旧账本时由账本标记"预算未知"，暂停而不发放新额度。
+        if (allowTools && session.sessionMode.equals("agent", ignoreCase = true)) {
+            val runBudget = com.nekobot.app.data.local.ai.resolveAgentRunBudget()
+            val budgetJournal = com.nekobot.app.data.local.ai.RoomAgentBudgetJournal(db)
+            val hasRootRun = agentRunId?.let { db.agentRunHistoryDao().root(it) != null } == true
+            val journalForRun = budgetJournal.takeIf { hasRootRun }
+            callbacks.runBudgetLedger = if (agentRunIdOverride != null) {
+                val restored = kotlinx.coroutines.runBlocking {
+                    db.agentRunHistoryDao().budgetRecords(agentRunIdOverride)
+                        .map { it.toPersistedRecord() }
+                }
+                com.nekobot.app.data.local.ai.AgentRunBudgetRegistry.resume(
+                    runId = agentRunIdOverride,
+                    budget = runBudget,
+                    restored = restored,
+                    journal = journalForRun
+                )
+            } else {
+                com.nekobot.app.data.local.ai.AgentRunBudgetRegistry.start(
+                    runId = agentRunId.orEmpty(),
+                    budget = runBudget,
+                    journal = journalForRun
+                )
+            }
+            // M3：写操作回执。恢复时先把旧代次的 PREPARED 作废、RUNNING 标为未知，
+            // 让分派层拦截相同意图的自动重放。
+            if (hasRootRun && agentRunId != null) {
+                val operationController = com.nekobot.app.data.local.ai.AgentOperationController(
+                    scope = com.nekobot.app.data.local.ai.AgentOperationScope(
+                        sessionId = sessionId,
+                        rootRunId = agentRunId,
+                        taskId = agentRunId,
+                        generation = agentRunGeneration
+                    ),
+                    journal = com.nekobot.app.data.local.ai.RoomAgentOperationJournal(db)
+                )
+                operationController.recoverStale()
+                callbacks.runOperationController = operationController
+
+                // M4：验收契约按根任务持久化；环境只读工作区，验证不触发工具或模型调用。
+                val acceptance = AgentTaskAcceptanceController(
+                    scope = AgentTaskScope(
+                        sessionId = sessionId,
+                        rootRunId = agentRunId,
+                        taskId = agentRunId,
+                        generation = agentRunGeneration
+                    ),
+                    environment = WorkspaceTaskVerificationEnvironment(
+                        workspaceRoot = appContext?.filesDir
+                            ?.let { LocalWorkspaceStorage.resolve(it, sessionId) },
+                        sharedWorkspaceRoot = appContext?.filesDir
+                            ?.let { LocalWorkspaceStorage.resolveShared(it) }
+                    ),
+                    store = RoomAgentTaskContractStore(db),
+                    operationController = operationController
+                )
+                acceptance.ensureContract(effectiveUserMessage)
+                callbacks.runTaskAcceptance = acceptance
+                callbacks.runProgressMonitor = ProgressMonitor()
+            }
+        }
 
         // 5. 构建上下文（含会话级配置：剧情模式、禁用注入项、自动状态间隔等）
         val disabledKeys = session.disabledPromptKeys
@@ -11779,10 +11919,8 @@ ${AiOutputLanguage.directive()}
 
     /** 读取本轮逐条落库的工具轨迹；没有未完成轮次时返回空。 */
     private suspend fun loadDurableToolHistory(sessionId: String): List<Map<String, Any>> {
-        val decoded = agentToolMessageDao.listBySession(sessionId)
-            .mapNotNull { row -> decodeAgentToolMessageRow(row.payload) }
-        // 中断可能停在一批工具执行中间，末尾未完成的块不会进入下一次请求。
-        return dropIncompleteAgentTail(decoded)
+        val run = agentRunDao.getBySession(sessionId) ?: return emptyList()
+        return db.liveToolHistory(sessionId, run.runId, run.recoveryGeneration)
     }
 
     /**

@@ -543,6 +543,32 @@ object BuiltinTools {
             parametersJson = params(
                 mapOf("limit" to mapOf("type" to "integer", "description" to "返回条数"))
             )
+        ),
+        BuiltinToolSpec(
+            id = "agent_evidence_read",
+            category = "task",
+            name = "读取任务证据",
+            description = "按证据编号分段读取当前任务保留的工具结果。",
+            parametersJson = params(
+                mapOf(
+                    "evidence_id" to mapOf("type" to "string", "description" to "证据编号"),
+                    "offset" to mapOf("type" to "integer", "description" to "字节偏移，续读使用 next_offset")
+                ),
+                listOf("evidence_id")
+            )
+        ),
+        BuiltinToolSpec(
+            id = "tool_search",
+            category = "basic",
+            name = "搜索工具",
+            description = "按关键词检索当前会话可用但尚未加载的工具。只返回当前任务有权限使用的工具，下一轮可直接调用。",
+            parametersJson = params(
+                mapOf(
+                    "query" to mapOf("type" to "string", "description" to "检索词，可使用工具名、类别或简短功能描述"),
+                    "limit" to mapOf("type" to "integer", "description" to "最多返回数量，默认 5，最大 10")
+                ),
+                listOf("query")
+            )
         )
     )
 

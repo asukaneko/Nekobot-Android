@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -400,13 +402,21 @@ class CompanionRecallClosingAndroidTest {
                 // 作者原版：独白在正文原位置显示，第一条的独白块落在第一条正文之后、第二条正文之前。
                 assertTrue(firstBounds.bottom<=inlineBounds.top)
                 assertTrue(inlineBounds.bottom<=secondBounds.top)
+                // 展开气泡会改变列表高度。等新内容进入组合，再把目标滚入视口。
+                fun showText(value: String) {
+                    compose.waitUntil(10_000) { compose.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty() }
+                    val node = compose.onNodeWithText(value)
+                    node.performScrollTo()
+                    compose.waitUntil(10_000) { node.isDisplayed() }
+                    node.assertIsDisplayed()
+                }
                 compose.onAllNodesWithText(label)[0].performClick()
-                compose.onNodeWithText(monologue).assertIsDisplayed()
+                showText(monologue)
                 compose.onNodeWithText(secondMonologue).assertDoesNotExist()
-                compose.onAllNodesWithText(label)[1].performClick()
-                compose.onNodeWithText(secondMonologue).assertIsDisplayed()
+                compose.onAllNodesWithText(label)[1].performScrollTo().performClick()
+                showText(secondMonologue)
                 val thinkingLabel=compose.activity.getString(com.nekobot.app.R.string.companion_inner_thought)
-                compose.onNodeWithTag("companion_reasoning").assertIsDisplayed()
+                compose.onNodeWithTag("companion_reasoning").performScrollTo().assertIsDisplayed()
                 compose.onNodeWithText(thinkingLabel).performClick()
                 compose.onNodeWithText(thought,substring=true).assertIsDisplayed()
                 compose.onNodeWithText(native,substring=true).assertDoesNotExist()
@@ -414,7 +424,7 @@ class CompanionRecallClosingAndroidTest {
                 screenshot("thought-and-monologue-expanded.png")
                 compose.onAllNodesWithText(label)[0].performClick()
                 compose.onNodeWithText(monologue).assertDoesNotExist()
-                compose.onNodeWithText(secondMonologue).assertIsDisplayed()
+                showText(secondMonologue)
                 compose.onNodeWithText(thought,substring=true).assertIsDisplayed()
                 record("reply-presentation",mapOf("real_pipeline_prompt" to true,"requests" to server.requests.size,
                     "native_protocol_separate" to true,"tagged_thought_extracted" to true,"two_body_bubbles" to true,

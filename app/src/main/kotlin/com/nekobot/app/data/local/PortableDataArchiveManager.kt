@@ -45,6 +45,11 @@ enum class PortableDataCategory(
             "local_messages",
             "local_message_variants",
             "local_agent_runs",
+            "local_agent_root_runs",
+            "local_agent_events",
+            "local_agent_evidence",
+            "local_agent_budget_records",
+            "local_agent_operation_receipts",
             "local_agent_tool_messages",
             "local_subagent_tasks",
             "local_subagent_messages",
@@ -539,6 +544,19 @@ class PortableDataArchiveManager(private val context: Context) {
                     // 便携归档保留可编辑原文，但导入的单会话不再邀请、挑选或发送示例。
                     values.put("state", "disabled")
                     values.putNull("noticeAfterId")
+                }
+                if (table == "local_agent_evidence") {
+                    // 证据正文不进便携归档；异机引用只能明确返回“证据已过期”。
+                    values.put("available", 0)
+                }
+                if (table == "local_agent_operation_receipts") {
+                    // 合并旧归档不能覆盖本机已经确认的结果，也不能替本机决定未决操作。
+                    val operationId = requireNotNull(values.getAsString("operation_id"))
+                    if (database.agentRunHistoryDao().operationReceipt(operationId) != null) return@forEachPortableRow
+                    if (values.getAsString("state") !in setOf("succeeded", "failed", "cancelled")) {
+                        values.put("state", "needs_review")
+                        values.putNull("user_decision")
+                    }
                 }
                 if (preserveExistingSecrets) {
                     preserveSecretsFromExistingRow(database, table, values)

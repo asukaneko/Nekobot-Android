@@ -386,4 +386,8 @@
     <string name="tool_param_desc_type">種類</string>
     <string name="tool_param_desc_user_id">ユーザー ID</string>
     <string name="tool_param_desc_workflow_id">ワークフロー ID</string>
+    <string name="tool_name_tool_search">ツールを検索</string>
+    <string name="tool_desc_tool_search">このセッションで利用可能だが未読み込みのツールをキーワードで検索します。</string>
+    <string name="tool_name_agent_evidence_read">タスクの証拠を読む</string>
+    <string name="tool_desc_agent_evidence_read">現在のタスクのツール結果を ID で取得します。</string>
 </resources>

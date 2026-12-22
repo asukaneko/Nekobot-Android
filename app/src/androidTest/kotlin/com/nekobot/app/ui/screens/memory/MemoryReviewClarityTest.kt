@@ -9,6 +9,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -26,7 +27,11 @@ import java.util.UUID
 
 /** Production page, Room source lookup, source dialog and core list; synthetic data only. */
 class MemoryReviewClarityTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    // Room 返回时将续体排入测试时钟，避免在后台线程重入正在执行的布局。
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(
+        effectContext = kotlinx.coroutines.test.StandardTestDispatcher()
+    )
 
     @Test fun partialSourcesAndCoreSuggestionUseOneStatusAndPreserveRawData() = page(false, 1f, "light")
     @Test fun largeTextInDarkThemeKeepsSourceAndCoreActionsReachable() = page(true, 1.6f, "dark-large")
@@ -70,36 +75,44 @@ class MemoryReviewClarityTest {
             compose.waitUntil(10_000) {
                 runCatching { compose.onNodeWithTag("fused-memory-list").performScrollToKey("$id-memory") }.isSuccess
             }
+            compose.mainClock.advanceTimeByFrame()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("部分内容待核实").fetchSemanticsNodes().isNotEmpty() }
             val list = compose.onNodeWithTag("fused-memory-list")
-            list.performScrollToNode(hasText("部分内容待核实"))
             compose.onAllNodesWithText("部分内容待核实").assertCountEquals(1)
             compose.onAllNodesWithText("来自迁入资料").assertCountEquals(1)
             compose.onNodeWithText("#原话来源未验证").assertDoesNotExist()
             compose.onNodeWithText("#爱语原有记忆").assertDoesNotExist()
             compose.onNodeWithText("#茶饮").assertExists()
             val sourceButton = hasText("查看原话") and hasAnyAncestor(hasTestTag("companion-memory-$id-memory"))
-            list.performScrollToNode(sourceButton)
+            // 卡片已按 key 定位，大字号时直接滚动到按钮，避免整页查找反复跨过目标。
             compose.waitUntil(5000) { compose.onAllNodes(sourceButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNode(sourceButton).performScrollTo().assertIsDisplayed()
+            reveal(list, compose.onNode(sourceButton))
             capture("$suffix-card")
             compose.onNode(sourceButton).performClick()
             // 大字号下弹窗列表会被合并进父节点，只在未合并树里能定位到可滚动的列表。
             val dialogList = hasScrollToIndexAction() and hasAnyAncestor(isDialog())
-            compose.onNode(dialogList, useUnmergedTree = true).performScrollToNode(hasText("已关联原话 · 部分内容待核实"))
+            // 来源由 Room 异步返回，点击完成时弹窗可能尚未进入组合。
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(dialogList, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(dialogList, useUnmergedTree = true).performScrollToKey("partial-sources")
+            compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithText("已关联原话 · 部分内容待核实").assertIsDisplayed()
             capture("$suffix-sources")
             val locate = localized.getString(R.string.memory_v2_source_locate)
-            compose.onNode(dialogList, useUnmergedTree = true).performScrollToNode(hasText(locate))
+            compose.onNode(dialogList, useUnmergedTree = true).performScrollToKey("$id-source")
+            compose.mainClock.advanceTimeByFrame()
+            reveal(compose.onNode(dialogList, useUnmergedTree = true), compose.onNodeWithText(locate))
             compose.onNodeWithText(locate).performClick()
+            compose.waitForIdle()
             assertEquals("$id-source", located)
             list.performScrollToIndex(0)
+            compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithContentDescription(localized.getString(R.string.single_role_view_core_memories)).performClick()
             val count = localized.getString(R.string.single_role_1_s_core_memories, 3)
             compose.waitUntil(5000) { compose.onAllNodesWithText(count).fetchSemanticsNodes().isNotEmpty() }
             val advisory = localized.getString(R.string.single_role_core_memories_exceed_the_target_size_and_will_still_be_included_i)
-            compose.onNodeWithTag("fused-memory-list").performScrollToNode(hasText(advisory))
-            compose.onNodeWithText(advisory).assertIsDisplayed()
+            reveal(list, compose.onNodeWithText(advisory))
             assertTrue(advisory.contains("可继续保留或新增"))
             capture("$suffix-core")
             runBlocking {
@@ -113,6 +126,17 @@ class MemoryReviewClarityTest {
                 assertEquals(quote, db.companionMemoryDao().sources(saved.id).single().quote)
             }
         } finally { runBlocking { db.sessionDao().deleteById(id); db.characterDao().deleteById("$id-role") } }
+    }
+
+    private fun reveal(list: SemanticsNodeInteraction, target: SemanticsNodeInteraction) {
+        // 标准测试调度器需要推进时钟才能执行 ScrollBy，避免同步滚动反复读取旧布局。
+        val viewport = list.fetchSemanticsNode().boundsInRoot
+        val node = target.fetchSemanticsNode()
+        val center = node.positionInRoot.y + node.size.height / 2f
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, center - viewport.center.y) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        target.assertIsDisplayed()
     }
 
     private fun capture(name: String) {

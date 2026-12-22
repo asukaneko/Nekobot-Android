@@ -3,6 +3,8 @@ package com.nekobot.app.data.local.ai
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.nekobot.app.data.local.db.LocalAgentOperationReceiptEntity
+import com.nekobot.app.data.local.db.LocalAgentRootRunEntity
 import com.nekobot.app.data.local.db.LocalAgentToolMessageEntity
 import com.nekobot.app.data.local.db.LocalAiModelEntity
 import com.nekobot.app.data.local.db.LocalCharacterEntity
@@ -45,9 +47,9 @@ class AgentHistoryMessageTimeAndroidTest {
         id = id, sessionId = "s", role = role, content = content, timestamp = date, createdAt = date)
 
     private suspend fun callbacks(db: NekobotDatabase, session: LocalSessionEntity, parent: String? = null,
-        target: String? = null) = LocalPipelineCallbacks(db, LocalAiClient(), model, session,
+        target: String? = null, run: String? = null, generation: Int = 1) = LocalPipelineCallbacks(db, LocalAiClient(), model, session,
         session.characterId?.let { db.characterDao().getById(it) }, parentMessageId = parent,
-        variantTargetMessageId = target)
+        variantTargetMessageId = target, agentRunId = run, agentRunGeneration = generation)
 
     @Test
     fun boundAndUnboundLoadersAttachStoredTimesAndAppendCurrentRequestOnce() = runBlocking {
@@ -92,6 +94,61 @@ class AgentHistoryMessageTimeAndroidTest {
                 assertEquals(before, db.messageDao().listBySession(session.id))
             } finally { db.close() }
         }
+    }
+
+    @Test
+    fun liveCallsStayPendingWhileRecoveryRepairsTheSameMissingResult() = runBlocking {
+        val db = database()
+        try {
+            val session = seed(db, inherited = false)
+            val history = db.agentRunHistoryDao()
+            history.upsertRoot(LocalAgentRootRunEntity("demo", session.id, createdAt = 1, updatedAt = 1))
+            history.upsertOperationReceipt(LocalAgentOperationReceiptEntity(
+                operationId = "demo-op", rootRunId = "demo", sessionId = session.id, taskId = "demo",
+                toolCallId = "demo-call", generation = 1, target = "demo", riskLevel = "high",
+                state = AgentOperationStates.RUNNING, createdAt = 1, updatedAt = 1
+            ))
+            val call = mapOf("id" to "demo-call", "name" to "file_write")
+            val message = mapOf("role" to "assistant", "content" to "", "tool_calls" to listOf(call))
+            db.agentToolMessageDao().insert(LocalAgentToolMessageEntity(
+                sessionId = session.id, runId = "demo", recoveryGeneration = 1, storageFormat = 1,
+                role = "assistant", payload = encodeAgentToolMessageRow(message), createdAt = "now"
+            ))
+            val live = db.liveToolHistory(session.id, "demo", 1)
+            assertEquals(0, completedAgentToolCallCount(live))
+            val record = toolCallRecordsFromHistory(live).single()
+            assertEquals(LocalToolCallRecord.STATUS_PENDING, record.status)
+            assertEquals(null, record.result)
+            val restored = db.recoveredToolHistory(session.id, "demo", 1)
+            assertEquals(1, completedAgentToolCallCount(restored))
+            assertEquals(true, restored.last()["content"].toString().contains("result_unknown"))
+            assertEquals(live, db.liveToolHistory(session.id, "demo", 1))
+        } finally { db.close() }
+    }
+
+    @Test
+    fun resumeLoadsOnlyTheBoundRunAcrossEarlierGenerations() = runBlocking {
+        val db = database()
+        try {
+            val session = seed(db, inherited = false)
+            val dao = db.agentToolMessageDao()
+            for ((run, epoch) in listOf("demo" to 1, "other" to 1, "demo" to 2, "demo" to 4)) {
+                val call = "$run-$epoch"
+                for (message in listOf(
+                    mapOf("role" to "assistant", "content" to "", "tool_calls" to listOf(
+                        mapOf("id" to call, "function" to mapOf("name" to "file_read", "arguments" to "{}")))),
+                    mapOf("role" to "tool", "tool_call_id" to call, "content" to call)
+                )) dao.insert(LocalAgentToolMessageEntity(
+                    sessionId = session.id, runId = run, recoveryGeneration = epoch, storageFormat = 1,
+                    role = message["role"] as String, payload = encodeAgentToolMessageRow(message), createdAt = "now"
+                ))
+            }
+            val loaded = callbacks(db, session, run = "demo", generation = 3)
+                .loadMessages(PipelineContext(ChatRequest.forLocal(session.id, "继续")))
+            val trace = prepareChatContext(loaded, "继续", maxTotalChars = 200000).toolCallHistory
+            assertEquals(listOf("demo-1", "demo-2"), trace?.mapNotNull { it["tool_call_id"] })
+            assertEquals(8, dao.countBySession(session.id))
+        } finally { db.close() }
     }
 
     @Test

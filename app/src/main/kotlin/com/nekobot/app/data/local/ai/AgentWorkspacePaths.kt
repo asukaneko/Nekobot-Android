@@ -39,14 +39,17 @@ internal class AgentWorkspacePaths(workspaceRoot: File?, sharedWorkspaceRoot: Fi
         return resolve(requested.ifBlank { relative(File(source.parentFile, "${source.nameWithoutExtension}.txt")) })
     }
 
-    fun sharedMutationPath(toolName: String, args: Map<String, Any>): String? {
-        val target = when (toolName) {
+    fun mutationTarget(toolName: String, args: Map<String, Any>): File? =
+        when (toolName) {
             "workspace_create_file", "workspace_edit_file", "workspace_delete_file", "file_write", "file_edit" ->
                 resolve(args.agentWorkspacePath())
             "download_file" -> downloadTarget(args)
             "workspace_extract_epub" -> epubOutput(args)
             else -> null
-        } ?: return null
+        }
+
+    fun sharedMutationPath(toolName: String, args: Map<String, Any>): String? {
+        val target = mutationTarget(toolName, args) ?: return null
         return target.takeIf { shared != null && it.isWithin(shared) }?.let(::relative)
     }
 

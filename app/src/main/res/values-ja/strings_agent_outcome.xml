@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_outcome_iteration_limit">【ツール実行回数の上限に到達】現在の進捗とツール記録は保存されました。「続ける」と返信すると未完了部分を続行できます。</string>
+    <string name="agent_outcome_stalled">【停止：長時間進展なし】最近の有効な結果は保存されました。内容を調整して「続ける」と返信してください。</string>
+    <string name="agent_outcome_empty">【モデルが内容を返しませんでした】今回は完了した結論になっていません。再試行するか「続ける」と返信してください。</string>
+    <string name="agent_outcome_truncated">【返信が途中で切れました】現在の進捗は保存されました。「続ける」と返信して続行してください。</string>
+    <string name="agent_outcome_budget_unknown">【残り予算を確認できません】前回タスクの予算状態が不明なため、新しい予算を自動付与せず一時停止しました。設定を調整して再試行してください。</string>
+</resources>

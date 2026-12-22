@@ -394,8 +394,8 @@ data class ThinkingStep(
  * 远程模式由 thinking_card Message 转换而来；本地模式由 ProgressReporter 直接构造。
  */
 data class ThinkingCard(
-    val id: String,
-    val content: String,                // 头部文本，如"🔄 AI 正在处理... (1/150)"或"✅ 处理完成"
+    val id: String = "",
+    val content: String = "",           // 头部文本，如"🔄 AI 正在处理... (1/150)"或"✅ 处理完成"
     val steps: List<ThinkingStep> = emptyList(),
     /** 0-100 的确定进度；为空时沿用不确定进度动画。 */
     val progress: Int? = null,
@@ -417,7 +417,16 @@ data class ThinkingCard(
       /** 子代理收到的原始任务提示词，供进度卡片折叠查看。 */
       @SerializedName("subagent_prompt") val subagentPrompt: String? = null,
       /** 子代理最终输出，供进度卡片折叠查看。 */
-      @SerializedName("subagent_result") val subagentResult: String? = null
+      @SerializedName("subagent_result") val subagentResult: String? = null,
+      /** M6：短状态由本地化资源渲染，不在卡片头部拼接硬编码中文。 */
+      @SerializedName("subagent_description") val subagentDescription: String? = null,
+      @SerializedName("subagent_waiting_on") val subagentWaitingOn: List<String> = emptyList(),
+      @SerializedName("subagent_verdict") val subagentVerdict: String? = null,
+      @SerializedName("subagent_unmet_conditions") val subagentUnmetConditions: List<String> = emptyList(),
+      @SerializedName("subagent_evidence_refs") val subagentEvidenceRefs: List<String> = emptyList(),
+      @SerializedName("subagent_changed_resources") val subagentChangedResources: List<String> = emptyList(),
+      @SerializedName("subagent_needs_review") val subagentNeedsReview: Boolean = false,
+      @SerializedName("subagent_partial") val subagentPartial: Boolean = false
   )
 
 /**

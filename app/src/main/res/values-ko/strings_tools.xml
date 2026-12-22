@@ -386,4 +386,8 @@
     <string name="tool_param_desc_type">유형</string>
     <string name="tool_param_desc_user_id">사용자 id</string>
     <string name="tool_param_desc_workflow_id">워크플로 id</string>
+    <string name="tool_name_tool_search">도구 검색</string>
+    <string name="tool_desc_tool_search">이 세션에서 사용할 수 있지만 아직 로드되지 않은 도구를 검색합니다.</string>
+    <string name="tool_name_agent_evidence_read">작업 증거 읽기</string>
+    <string name="tool_desc_agent_evidence_read">ID로 현재 작업의 도구 결과를 읽습니다.</string>
 </resources>

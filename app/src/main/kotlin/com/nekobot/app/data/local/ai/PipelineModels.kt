@@ -185,6 +185,33 @@ typealias StreamModelCall = (messages: List<Map<String, Any>>, stopped: Boolean)
  * 对应原仓库 PipelineCallbacks。
  */
 open class PipelineCallbacks {
+    /**
+     * 根任务预算账本。本地 Agent 频道由仓库在启动一轮时安装；
+     * 其余频道/测试为空时由 AIPipeline 在工具循环入口创建本轮独立账本。
+     */
+    internal var runBudgetLedger: AgentRunBudgetLedger? = null
+
+    /**
+     * 写操作回执控制器。本地 Agent 频道在启动一轮时安装；为空时工具循环
+     * 不记操作回执（兼容旧恢复路径与其它频道）。
+     */
+    internal var runOperationController: AgentOperationController? = null
+
+    /**
+     * M4：任务验收控制器。本地 Agent 频道在启动一轮时安装；
+     * 为空时工具循环不增加验收检查，保持普通问答与旧路径行为。
+     */
+    internal var runTaskAcceptance: AgentTaskAcceptanceController? = null
+
+    /** M4：无进展监测；只处理有验收契约的任务。 */
+    internal var runProgressMonitor: ProgressMonitor? = null
+
+    /** M5：本轮模型实际可见工具与按需发现状态；为空时保持完整工具列表。 */
+    internal var runToolExposure: AgentToolExposure? = null
+
+    /** M5：本轮任务权限范围；为空时沿用旧的会话工具集约束。 */
+    internal var runToolPermissions: AgentToolAccessController? = null
+
     open suspend fun prepareCharacterPromptSettings(ctx: PipelineContext) = Unit
 
     open fun getCompanionSpeakingPrompt(ctx: PipelineContext): String? = null
@@ -204,6 +231,18 @@ open class PipelineCallbacks {
      * 信息，费用上限因此不会被触发。本地频道用当前激活模型的价格表覆盖。
      */
     open fun estimateRunCostUsd(inputTokens: Long, outputTokens: Long): Double = 0.0
+
+    /** 按实际模型估算费用；返回 null 表示缺少价格（需明确标记估算不完整）。 */
+    open fun estimateRunCostUsd(modelName: String?, inputTokens: Long, outputTokens: Long): Double? = null
+
+    /** 模型调用前的预算预留：输入估算 + 当前模型最大输出；与上下文容量分开。 */
+    open fun agentBudgetReservation(
+        messages: List<Map<String, Any>>,
+        inputOverheadTokens: Int
+    ): AgentBudgetReservationRequest = AgentBudgetReservationRequest(
+        estimatedInputTokens = estimateLocalMessagesTokens(messages).toLong() + inputOverheadTokens.coerceAtLeast(0),
+        maxOutputTokens = 0L
+    )
 
     open suspend fun finalizeContext(ctx: PipelineContext, messages: List<Map<String, Any>>,
         tools: List<Map<String, Any>>, dynamic: String): List<Map<String, Any>> = messages
@@ -290,6 +329,12 @@ open class PipelineCallbacks {
 
     /** 循环裁剪后同步有效工具轨迹，防止上下文统计和中断恢复重新载入已移出的内容。 */
     open fun synchronizeAgentToolContext(ctx: PipelineContext, messages: List<Map<String, Any>>) {}
+
+    /**
+     * 按工具调用编号查询已保存的证据引用，供上下文裁剪后按编号取证。
+     * 只读索引，不会重跑原工具（尤其是写操作）。
+     */
+    open fun agentToolEvidenceReference(ctx: PipelineContext, message: Map<String, Any>): String? = null
 
     /**
      * 取出（并清空）当前待注入的用户消息，在工具循环每轮模型调用前调用。

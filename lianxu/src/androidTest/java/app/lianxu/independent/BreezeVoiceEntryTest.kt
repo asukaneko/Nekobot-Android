@@ -246,7 +246,10 @@ class BreezeVoiceEntryTest {
             clickText("生成预览");waitText("音色预览")
             clickText("试听预览");waitText("停止播放")
             ui.onNodeWithText("新音色名称").performTextInput("重塑样例")
-            clickText("另存为新音色");waitText("已另存为新音色")
+            // 输入法和试听状态变化都会移动按钮，按已启用的语义节点触发一次保存。
+            ui.onNodeWithText("另存为新音色").performScrollTo().assertIsEnabled()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            waitText("已另存为新音色")
             assertEquals(listOf("b"),remixSources.toList())
             assertEquals(3,ttsLines.size)
             assertEquals(1,paths.count{it.endsWith("/save")});assertEquals(1,paths.count{it=="voice-previews/clone"})

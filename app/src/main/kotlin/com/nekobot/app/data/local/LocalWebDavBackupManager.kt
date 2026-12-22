@@ -1935,6 +1935,15 @@ class LocalWebDavBackupManager(
                 "local_agent_runs" -> if (get("status")?.asString in setOf("running", "active")) {
                     addProperty("status", "interrupted")
                 }
+                "local_agent_evidence" -> addProperty("available", 0)
+                "local_agent_root_runs" -> if (get("exit_reason") == null || get("exit_reason").isJsonNull) {
+                    // 运行中的根任务不能把"尚未结束"同步成成功；异机按未确认处理。
+                    addProperty("verdict_status", "unverified")
+                }
+                "local_agent_operation_receipts" -> if (get("state")?.asString.orEmpty() !in setOf("succeeded", "failed", "cancelled")) {
+                    // 未决写操作恢复后只能先核查。
+                    addProperty("state", "needs_review")
+                }
                 "local_subagent_tasks" -> if (get("status")?.asString in setOf("running", "active")) {
                     addProperty("status", "interrupted")
                     add("source_device_id", com.google.gson.JsonNull.INSTANCE)
@@ -2393,7 +2402,7 @@ class LocalWebDavBackupManager(
         db.openHelper.writableDatabase.delete(table, selection, args)
     }
 
-    private fun upsertGenericIncrementalRecord(
+    internal fun upsertGenericIncrementalRecord(
         db: NekobotDatabase,
         record: WebDavSyncRecord,
         value: JsonObject
@@ -2425,8 +2434,35 @@ class LocalWebDavBackupManager(
             putSqlValue(values, column, raw)
         }
         orderedToolMessageId?.let { values.put("id", it) }
+        // 旧端发来的索引仍可能标为可用，增量包中没有对应正文。
+        if (table == "local_agent_evidence") values.put("available", 0)
+        if (table == "local_agent_root_runs") {
+            // REPLACE 会触发级联删除，增量包不会重发未变的预算、事件、回执和证据。
+            val rootId = requireNotNull(values.getAsString("root_run_id"))
+            // 本地计数可能已落后于事件，也可能因清理旧事件而领先。两者都不能回退。
+            val localSequence = database.query(
+                """SELECT last_sequence, (SELECT COALESCE(MAX(sequence), 0) FROM local_agent_events WHERE root_run_id = ?)
+                   FROM local_agent_root_runs WHERE root_run_id = ?""",
+                arrayOf(rootId, rootId)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) maxOf(cursor.getLong(0), cursor.getLong(1)) else 0L
+            }
+            values.put("last_sequence", maxOf(localSequence, values.getAsLong("last_sequence") ?: 0L))
+            val updated = database.update(table, SQLiteDatabase.CONFLICT_ABORT, values,
+                "root_run_id = ?", arrayOf(rootId))
+            if (updated == 0) check(database.insert(table, SQLiteDatabase.CONFLICT_ABORT, values) != -1L)
+            return
+        }
         check(database.insert(table, SQLiteDatabase.CONFLICT_REPLACE, values) != -1L) {
             "写入增量数据失败：$table"
+        }
+        if (table == "local_agent_events") {
+            // 事件可单独到达，也可在根记录之后乱序到达。
+            val sequence = requireNotNull(values.getAsLong("sequence"))
+            database.execSQL(
+                "UPDATE local_agent_root_runs SET last_sequence = ? WHERE root_run_id = ? AND last_sequence < ?",
+                arrayOf(sequence, values.getAsString("root_run_id"), sequence)
+            )
         }
     }
 
@@ -3335,12 +3371,15 @@ class LocalWebDavBackupManager(
         val dbFile = appContext.getDatabasePath(dbName)
         require(dbFile.isFile && dbFile.length() > 0L) { "当前本地数据库不存在" }
 
-        val output = File.createTempFile("webdav-backup-", ".zip", appContext.cacheDir)
+        val sanitizedDatabase = AgentBackupSanitizer.createSanitizedCopy(dbFile, appContext.cacheDir)
+        var pendingZip: File? = null
         try {
+            val output = File.createTempFile("webdav-backup-", ".zip", appContext.cacheDir)
+            pendingZip = output
             ZipOutputStream(
                 BufferedOutputStream(SizeLimitedOutputStream(output.outputStream(), MAX_ARCHIVE_SIZE))
             ).use { zip ->
-                putZipEntry(zip, ENTRY_DATABASE, dbFile)
+                putZipEntry(zip, ENTRY_DATABASE, sanitizedDatabase)
                 if (WebDavBackupSection.CREDENTIALS in sections) {
                     putZipEntry(
                         zip,
@@ -3478,8 +3517,10 @@ class LocalWebDavBackupManager(
             require(output.length() <= MAX_ARCHIVE_SIZE) { "备份包超过 1 GB 限制" }
             return output
         } catch (error: Throwable) {
-            output.delete()
+            pendingZip?.delete()
             throw error
+        } finally {
+            sanitizedDatabase.parentFile?.deleteRecursively()
         }
     }
 

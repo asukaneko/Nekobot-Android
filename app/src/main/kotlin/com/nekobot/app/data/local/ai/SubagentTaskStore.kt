@@ -66,7 +66,36 @@ data class SubagentTask(
     val toolCallStates: Map<String, String> = emptyMap(),
     val executionGeneration: Int = 1,
     /** 重试任务指向其来源任务；普通委派为空。 */
-    val sourceTaskId: String? = null
+    val sourceTaskId: String? = null,
+    /**
+     * 退出原因（M1 内存字段；M2 再持久化）。
+     *
+     * 重启后为 null，只能按旧状态字段映射为"已中断"等兼容值，不能推断成功。
+     */
+    val exitReason: AgentLoopExitReason? = null,
+    /** 存储格式标记：旧记录为 0，M2 新任务为 1。 */
+    val storageFormat: Int = AgentHarnessStorageFormat.LEGACY,
+    /** M6：必须先成功完成的前置任务。 */
+    val dependsOn: List<String> = emptyList(),
+    /** M6：允许修改的资源目标；为空表示写范围未知，采用全局串行。 */
+    val writeTargets: List<String> = emptyList(),
+    val expectedArtifacts: List<String> = emptyList(),
+    val readOnly: Boolean = false,
+    /** 注册时的工作区文件版本；获得写锁后重新检查，避免覆盖其他任务的新内容。 */
+    val resourceVersions: Map<String, String> = emptyMap(),
+    val contractJson: String? = null,
+    val repairAttempts: Int = 0,
+    val autoRetryCount: Int = 0,
+    /** 当前等待的前置任务或资源锁。 */
+    val waitingOn: List<String> = emptyList(),
+    val verdictStatus: String = TaskVerdictStatuses.NOT_EVALUATED,
+    /** 未满足条件的稳定编码：验证方式|路径|状态。 */
+    val unmetConditions: List<String> = emptyList(),
+    val evidenceRefs: List<String> = emptyList(),
+    val changedResources: List<String> = emptyList(),
+    val remainingIssues: List<String> = emptyList(),
+    val needsReview: Boolean = false,
+    val partial: Boolean = false
 ) {
     /** 前台与后台统一的 JSON 序列化，供工具返回给父模型。 */
     fun toJson(gson: Gson = Gson()): String = gson.toJson(this)
@@ -85,6 +114,10 @@ data class SubagentTask(
     /** 是否仍在进行（running / outputting）。 */
     val isActive: Boolean
         get() = status == SubagentTaskStatus.RUNNING || status == SubagentTaskStatus.OUTPUTTING
+
+    /** 工具返回给父模型的状态：依赖/资源锁未就绪时显示 waiting。 */
+    val effectiveStatus: String
+        get() = if (isActive && waitingOn.isNotEmpty()) "waiting" else status.name.lowercase()
 }
 
 /**
@@ -189,7 +222,9 @@ object SubagentTaskStore {
         requestKey: String? = null,
         parentMessageId: String? = null,
         parentToolCallId: String? = null,
-        sourceTaskId: String? = null
+        sourceTaskId: String? = null,
+        metadata: SubagentDelegationMetadata = SubagentDelegationMetadata(),
+        resourceVersions: Map<String, String> = emptyMap()
     ): SubagentTask {
         val now = System.currentTimeMillis()
         val task = SubagentTask(
@@ -207,7 +242,15 @@ object SubagentTaskStore {
             runInBackground = runInBackground,
             parentMessageId = parentMessageId,
             parentToolCallId = parentToolCallId,
-            sourceTaskId = sourceTaskId
+            sourceTaskId = sourceTaskId,
+            storageFormat = AgentHarnessStorageFormat.CURRENT,
+            dependsOn = metadata.dependsOn,
+            writeTargets = metadata.writeTargets,
+            expectedArtifacts = metadata.expectedArtifacts,
+            readOnly = metadata.readOnly,
+            resourceVersions = resourceVersions,
+            contractJson = metadata.contract?.toJson(),
+            waitingOn = metadata.dependsOn
         )
         try {
             persist(task)
@@ -227,9 +270,12 @@ object SubagentTaskStore {
         error: String? = null,
         modelUsed: String? = null,
         toolCalls: Int? = null,
-        steps: List<ThinkingStep>? = null
+        steps: List<ThinkingStep>? = null,
+        exitReason: AgentLoopExitReason? = null,
+        expectedGeneration: Int? = null
     ) = synchronized(lock) {
         val current = tasks[id] ?: return
+        if (expectedGeneration != null && current.executionGeneration != expectedGeneration) return
         if (current.status == SubagentTaskStatus.INTERRUPTED && status != SubagentTaskStatus.INTERRUPTED) return
         val terminal = current.isTerminal
         val next = current.copy(
@@ -239,6 +285,7 @@ object SubagentTaskStore {
             modelUsed = modelUsed ?: current.modelUsed,
             toolCalls = toolCalls ?: current.toolCalls,
             steps = steps ?: current.steps,
+            exitReason = exitReason ?: current.exitReason,
             finishedAt = if (!terminal && (status == SubagentTaskStatus.SUCCEEDED ||
                     status == SubagentTaskStatus.FAILED ||
                     status == SubagentTaskStatus.KILLED)) {
@@ -251,10 +298,200 @@ object SubagentTaskStore {
         tasks[id] = next
     }
 
+    /** 更新等待中的前置任务或资源锁；旧代次回调不得改写新任务状态。 */
+    fun setWaitingOn(id: String, waitingOn: List<String>, expectedGeneration: Int): Boolean = synchronized(lock) {
+        val current = tasks[id] ?: return@synchronized false
+        if (current.executionGeneration != expectedGeneration) return@synchronized false
+        if (!current.isActive) return@synchronized false
+        if (current.waitingOn == waitingOn) return@synchronized true
+        val next = current.copy(waitingOn = waitingOn)
+        persist(next)
+        tasks[id] = next
+        true
+    }
+
+    /** 委派开始时记录同步等待链上的代次，迟到的写回不能覆盖已恢复的祖先。 */
+    internal fun synchronousOwnerGenerations(task: SubagentTask): Map<String, Int> = synchronized(lock) {
+        AgentTaskCoordination.synchronousAncestors(task, tasks::get)
+            .mapNotNull { id -> tasks[id]?.takeIf { it.isActive }?.let { id to it.executionGeneration } }
+            .toMap()
+    }
+
+    /** 一次提交同步委派链中实际写过的文件版本，其他文件仍按原快照检查。 */
+    internal fun checkpointWrites(
+        id: String,
+        generation: Int,
+        versions: Map<String, String>,
+        ancestorGenerations: Map<String, Int> = emptyMap()
+    ) = synchronized(lock) {
+        val current = tasks[id] ?: return@synchronized
+        if (current.executionGeneration != generation || !current.isActive) return@synchronized
+        val owners = mutableListOf(current)
+        for (ancestorId in AgentTaskCoordination.synchronousAncestors(current, tasks::get)) {
+            val ancestor = tasks[ancestorId] ?: break
+            if (!ancestor.isActive || ancestor.executionGeneration != ancestorGenerations[ancestorId]) break
+            owners += ancestor
+        }
+        val updated = owners.mapNotNull { task ->
+            val confirmed = versions.filterKeys { it in task.resourceVersions }
+            if (confirmed.isEmpty()) null else task.copy(resourceVersions = task.resourceVersions + confirmed)
+        }
+        if (updated.isEmpty()) return@synchronized
+        dao?.let { currentDao -> io { currentDao.upsertTasks(updated.map { it.toEntity() }) } }
+        updated.forEach { tasks[it.id] = it }
+    }
+
+    /** 记录已确认成功的写资源；仅保存资源键，不保存写入正文。 */
+    fun setChangedResources(id: String, resources: List<String>) = synchronized(lock) {
+        val current = tasks[id] ?: return@synchronized
+        if (!current.isActive || current.changedResources == resources) return@synchronized
+        val next = current.copy(changedResources = resources.distinct())
+        persist(next)
+        tasks[id] = next
+    }
+
+    /**
+     * 写入一次执行的结构化结果。
+     *
+     * 只接受当前执行代次；未通过验收、未决写操作或部分完成都会保留为显式状态，
+     * 不能让 UI 或父任务仅凭工具成功误判为完成。
+     */
+    fun recordRunResult(
+        id: String,
+        expectedGeneration: Int,
+        result: SubagentRunResult,
+        toolCallsTotal: Int
+    ): SubagentTask? = synchronized(lock) {
+        val current = tasks[id] ?: return@synchronized null
+        if (current.executionGeneration != expectedGeneration) return@synchronized null
+        if (current.status == SubagentTaskStatus.INTERRUPTED && result.status != SubagentTaskStatus.INTERRUPTED) {
+            return@synchronized current
+        }
+        val verdict = result.verdict
+        val unmet = verdict?.let(::unmetConditionIssues).orEmpty()
+        val passed = verdict?.passedConditionIds?.size ?: 0
+        val unresolved = result.remainingIssues.filter { it.startsWith("operation_unresolved:") }
+        val partial = result.status != SubagentTaskStatus.SUCCEEDED &&
+            (result.changedResources.isNotEmpty() || passed > 0)
+        val needsReview = unresolved.isNotEmpty() ||
+            (result.status == SubagentTaskStatus.INTERRUPTED &&
+                current.toolCallStates.values.any { it == "unknown" }) ||
+            (verdict != null && (verdict.status == TaskVerdictStatuses.BLOCKED ||
+                verdict.status == TaskVerdictStatuses.UNKNOWN))
+        val next = current.copy(
+            status = result.status,
+            result = result.content,
+            error = result.error,
+            modelUsed = result.modelName,
+            toolCalls = toolCallsTotal,
+            exitReason = result.exitReason,
+            finishedAt = if (result.status in setOf(
+                    SubagentTaskStatus.SUCCEEDED,
+                    SubagentTaskStatus.FAILED,
+                    SubagentTaskStatus.KILLED,
+                    SubagentTaskStatus.INTERRUPTED
+                )
+            ) System.currentTimeMillis() else current.finishedAt,
+            waitingOn = emptyList(),
+            verdictStatus = verdict?.status ?: current.verdictStatus,
+            unmetConditions = unmet,
+            evidenceRefs = result.evidenceRefs.ifEmpty { current.evidenceRefs },
+            changedResources = result.changedResources.ifEmpty { current.changedResources },
+            remainingIssues = result.remainingIssues,
+            needsReview = needsReview,
+            partial = partial
+        )
+        persist(next)
+        tasks[id] = next
+        next
+    }
+
+    /**
+     * 依赖失败、资源版本变化等编排层拒绝：不启动模型，只保存明确原因供父任务判断。
+     */
+    fun recordCoordinationFailure(
+        id: String,
+        expectedGeneration: Int,
+        status: SubagentTaskStatus,
+        error: String,
+        issues: List<String>,
+        needsReview: Boolean,
+        exitReason: AgentLoopExitReason = AgentLoopExitReason.WAITING_USER
+    ): SubagentTask? = synchronized(lock) {
+        val current = tasks[id] ?: return@synchronized null
+        if (current.executionGeneration != expectedGeneration) return@synchronized null
+        if (!current.isActive) return@synchronized current
+        val next = current.copy(
+            status = status,
+            error = error,
+            exitReason = exitReason,
+            finishedAt = System.currentTimeMillis(),
+            waitingOn = emptyList(),
+            unmetConditions = issues,
+            remainingIssues = issues,
+            needsReview = needsReview,
+            partial = current.changedResources.isNotEmpty()
+        )
+        persist(next)
+        tasks[id] = next
+        next
+    }
+
+    /**
+     * 只读任务的一次自动重派：保留预算、权限、验收契约与纠错计数，
+     * 递增执行代次并清空上一代上下文，防止迟到结果覆盖新执行。
+     */
+    fun beginAutoRetry(id: String, expectedGeneration: Int): SubagentTask? = synchronized(lock) {
+        val current = tasks[id] ?: return@synchronized null
+        if (current.executionGeneration != expectedGeneration) return@synchronized null
+        if (!current.readOnly || current.autoRetryCount >= 1) {
+            return@synchronized null
+        }
+        if (current.status != SubagentTaskStatus.FAILED) return@synchronized null
+        val now = System.currentTimeMillis()
+        val next = current.copy(
+            status = SubagentTaskStatus.RUNNING,
+            result = "",
+            error = null,
+            modelUsed = "",
+            toolCalls = 0,
+            steps = emptyList(),
+            todos = emptyList(),
+            startedAt = now,
+            finishedAt = null,
+            exitReason = null,
+            conversation = emptyList(),
+            toolCallStates = emptyMap(),
+            executionGeneration = current.executionGeneration + 1,
+            autoRetryCount = current.autoRetryCount + 1,
+            waitingOn = emptyList(),
+            verdictStatus = TaskVerdictStatuses.NOT_EVALUATED,
+            unmetConditions = emptyList(),
+            evidenceRefs = emptyList(),
+            changedResources = emptyList(),
+            remainingIssues = emptyList(),
+            needsReview = false,
+            partial = false
+        )
+        val currentDao = dao
+        if (currentDao != null) {
+            io {
+                currentDao.deleteMessages(id)
+                currentDao.deleteToolCalls(id)
+                currentDao.upsert(next.toEntity())
+            }
+        } else {
+            persist(next)
+        }
+        tasks[id] = next
+        next
+    }
+
     /** 在停止后台协程前先持久化中断状态，阻止迟到回调覆盖暂停结果。 */
-    fun interruptIfActive(id: String, reason: String): SubagentTask? = synchronized(lock) {
+    fun interruptIfActive(id: String, reason: String, expectedGeneration: Int? = null): SubagentTask? = synchronized(lock) {
         val current = tasks[id] ?: return@synchronized null
         if (!current.isActive) return@synchronized null
+        if (expectedGeneration != null && current.executionGeneration != expectedGeneration) return@synchronized null
         val pausedSteps = current.steps.map { step ->
             if (step.status == "active" || step.status == "running") {
                 step.copy(status = "error", detail = listOfNotNull(step.detail, reason).joinToString("；"))
@@ -565,8 +802,9 @@ object SubagentTaskStore {
         val payload = buildSubagentCompletionNotice(task, addressedToParentTask = parentTaskId != null)
         val currentDao = dao
         if (currentDao == null) {
-            if (parentTaskId != null) SubagentTaskNoticeBus.publish(parentTaskId, payload)
-            else AgentNoticeBus.publish(task.sessionId, payload)
+            // 无数据库的测试/降级路径也带稳定事件 id，重复恢复不会产生第二条通知。
+            if (parentTaskId != null) SubagentTaskNoticeBus.publishPersisted(parentTaskId, noticeId, payload)
+            else AgentNoticeBus.publishPersisted(task.sessionId, noticeId, payload)
             return
         }
         val inserted = io {
@@ -629,6 +867,36 @@ object SubagentTaskStore {
         val next = current.copy(todos = todos)
         persist(next)
         tasks[taskId] = next
+    }
+
+    internal fun loadStoredContract(taskId: String): StoredTaskContract? = synchronized(lock) {
+        val current = tasks[taskId] ?: return@synchronized null
+        val contract = TaskContract.fromJson(current.contractJson) ?: return@synchronized null
+        StoredTaskContract(contract, current.repairAttempts)
+    }
+
+    internal fun saveContract(taskId: String, expectedGeneration: Int, contract: TaskContract): Boolean =
+        synchronized(lock) {
+            val current = tasks[taskId] ?: return@synchronized false
+            if (current.executionGeneration != expectedGeneration) return@synchronized false
+            val next = current.copy(contractJson = contract.toJson(), repairAttempts = current.repairAttempts)
+            persist(next)
+            tasks[taskId] = next
+            true
+        }
+
+    internal fun tryConsumeRepair(
+        taskId: String,
+        expectedGeneration: Int,
+        maxRepairs: Int
+    ): Boolean = synchronized(lock) {
+        val current = tasks[taskId] ?: return@synchronized false
+        if (current.executionGeneration != expectedGeneration) return@synchronized false
+        if (current.repairAttempts >= maxRepairs) return@synchronized false
+        val next = current.copy(repairAttempts = current.repairAttempts + 1)
+        persist(next)
+        tasks[taskId] = next
+        true
     }
 
     private fun persist(task: SubagentTask) {
@@ -698,13 +966,33 @@ object SubagentTaskStore {
         finishedAt = finishedAt,
         updatedAt = System.currentTimeMillis(),
         sourceDeviceId = null,
-        sourceTaskId = sourceTaskId
+        sourceTaskId = sourceTaskId,
+        exitReason = exitReason?.name,
+        storageFormat = storageFormat,
+        dependsOnJson = gson.toJson(dependsOn),
+        writeTargetsJson = gson.toJson(writeTargets),
+        expectedArtifactsJson = gson.toJson(expectedArtifacts),
+        readOnly = readOnly,
+        resourceVersionsJson = gson.toJson(resourceVersions),
+        contractJson = contractJson,
+        repairAttempts = repairAttempts,
+        autoRetryCount = autoRetryCount,
+        waitingOnJson = gson.toJson(waitingOn),
+        verdictStatus = verdictStatus,
+        unmetConditionsJson = gson.toJson(unmetConditions),
+        evidenceRefsJson = gson.toJson(evidenceRefs),
+        changedResourcesJson = gson.toJson(changedResources),
+        remainingIssuesJson = gson.toJson(remainingIssues),
+        needsReview = needsReview,
+        partial = partial
     )
 
     private fun LocalSubagentTaskEntity.toTask(): SubagentTask {
         val todoType = object : TypeToken<List<AgentTodo>>() {}.type
         val stepType = object : TypeToken<List<ThinkingStep>>() {}.type
         val callStatesType = object : TypeToken<Map<String, String>>() {}.type
+        val listType = object : TypeToken<List<String>>() {}.type
+        val versionsType = object : TypeToken<Map<String, String>>() {}.type
         return SubagentTask(
             id = taskId,
             sessionId = sessionId,
@@ -731,9 +1019,69 @@ object SubagentTaskStore {
             executionGeneration = executionGeneration,
             toolCallStates = runCatching { gson.fromJson<Map<String, String>>(toolCallStatesJson, callStatesType) }
                 .getOrDefault(emptyMap()),
-            sourceTaskId = sourceTaskId
+            sourceTaskId = sourceTaskId,
+            exitReason = agentLoopExitReasonFromStored(exitReason),
+            storageFormat = storageFormat,
+            dependsOn = runCatching { gson.fromJson<List<String>>(dependsOnJson, listType) }
+                .getOrDefault(emptyList()),
+            writeTargets = runCatching { gson.fromJson<List<String>>(writeTargetsJson, listType) }
+                .getOrDefault(emptyList()),
+            expectedArtifacts = runCatching { gson.fromJson<List<String>>(expectedArtifactsJson, listType) }
+                .getOrDefault(emptyList()),
+            readOnly = readOnly,
+            resourceVersions = runCatching { gson.fromJson<Map<String, String>>(resourceVersionsJson, versionsType) }
+                .getOrDefault(emptyMap()),
+            contractJson = contractJson,
+            repairAttempts = repairAttempts,
+            autoRetryCount = autoRetryCount,
+            waitingOn = runCatching { gson.fromJson<List<String>>(waitingOnJson, listType) }
+                .getOrDefault(emptyList()),
+            verdictStatus = verdictStatus.ifBlank { TaskVerdictStatuses.NOT_EVALUATED },
+            unmetConditions = runCatching { gson.fromJson<List<String>>(unmetConditionsJson, listType) }
+                .getOrDefault(emptyList()),
+            evidenceRefs = runCatching { gson.fromJson<List<String>>(evidenceRefsJson, listType) }
+                .getOrDefault(emptyList()),
+            changedResources = runCatching { gson.fromJson<List<String>>(changedResourcesJson, listType) }
+                .getOrDefault(emptyList()),
+            remainingIssues = runCatching { gson.fromJson<List<String>>(remainingIssuesJson, listType) }
+                .getOrDefault(emptyList()),
+            needsReview = needsReview,
+            partial = partial
         )
     }
+
+    private fun unmetConditionIssues(verdict: TaskVerdict): List<String> =
+        verdict.contract.conditions
+            .filter {
+                it.status == TaskConditionStatuses.FAIL ||
+                    it.status == TaskConditionStatuses.UNKNOWN
+            }
+            .map { condition ->
+                encodeSubagentIssue(
+                    kind = condition.verification,
+                    detail = condition.parameters["path"] ?: condition.summary,
+                    status = condition.status
+                )
+            }
+            .take(10)
+}
+
+/** 子任务验收契约按自身任务行保存，共享根预算但互不覆盖验收条件。 */
+internal class SubagentTaskAcceptanceStore(
+    private val taskId: String
+) : AgentTaskContractStore {
+    override fun load(rootRunId: String): StoredTaskContract? =
+        SubagentTaskStore.loadStoredContract(taskId)
+
+    override fun save(rootRunId: String, generation: Int, contract: TaskContract): Boolean =
+        SubagentTaskStore.saveContract(taskId, generation, contract)
+
+    override fun tryConsumeRepair(
+        rootRunId: String,
+        generation: Int,
+        maxRepairs: Int,
+        now: Long
+    ): Boolean = SubagentTaskStore.tryConsumeRepair(taskId, generation, maxRepairs)
 }
 
 /**
