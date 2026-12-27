@@ -2,6 +2,62 @@
 
 本文件记录 Nekobot Android 应用的版本变更。
 
+## v0.9.6 - 2026-12-27
+
+### 新增
+
+- 日常陪伴同步至恋叙 2.0.14：新增小剧场、纪念册、轻日记与天气水彩背景、角色卡与默认头像。
+- 新增自主查资料：支持博查、Tavily、只读 MCP 与哔哩哔哩等来源，展示查资料阶段与来源回执。
+- 模型配置支持 Anthropic Messages 与 OpenAI Responses 协议，并新增模型目录缓存与模型复制。
+- 新增 3D 离线记忆星图与独立「记忆与向量」页，支持向量索引状态、分页扫描与手动补建。
+- 表情系统升级：通用自定义表情包（静图 / GIF）、表情联想与 Emoji / 表情包双标签输入面板。
+- 新增每日自动规划、主动联系新日程、0–30 秒回复延迟、消息朗读，以及语音导演与连播兜底。
+- 聊天支持单边删除消息、静默写入与 8 条气泡分组私密通知。
+- Agent 新增任务验收与有限纠错、共享预算、持久化任务事件与证据索引、写操作回执。
+- Agent 支持工具按需发现与按任务收窄权限，以及子任务依赖编排、资源互斥与结构化结果。
+- 子任务进度卡展示未满足条件、最近证据与变更资源。
+
+### 修复
+
+- 修复 Agent 任务续跑、预算、验收、共享写锁与 WebDAV 增量同步问题。
+- 修复 WebDAV 同步可能回退事件序号、取消指令否定范围判断错误的问题。
+- 修复角色删除或恢复后，查资料任务与通知未清理的问题。
+- 修复查资料网页渲染与宿主共享 Cookie 的问题，改由独立进程隔离。
+- 修复记忆写入校验、回忆时间线排序与同轮搜索思考合并的问题。
+- 修复模型改服务地址后密钥丢失的问题，同服务商保留密钥。
+
+### 优化
+
+- 大备份改为流式读写，密码锁升级到 v2，并兼容旧加密包。
+- 记忆向量改为分批索引与游标分页，降低长聊天的内存占用。
+- 模型编辑页改版，推荐默认上下文上限调整为 256K。
+- 全端同步暖纸控件与页面动效，聊天输入栏改用圆角发送胶囊。
+- 聊天输入框支持整字素退格，表情面板支持 Emoji 与表情包左右滑动切换。
+
+### English
+
+- Daily companion syncs to Lianxu 2.0.14: added Theater, Keepsake Book, Light Diary with weather watercolor backgrounds, role cards, and default avatars.
+- Added autonomous research with Bocha, Tavily, read-only MCP, and Bilibili sources, showing research stages and source receipts.
+- Model configuration now supports Anthropic Messages and OpenAI Responses protocols, with a cached model catalog and model duplication.
+- Added an offline 3D memory star map and a standalone Memory & Vectors page with vector index status, paged scanning, and manual backfill.
+- Upgraded stickers: a shared custom sticker library (images / GIFs), sticker suggestions, and a dual Emoji / sticker input tray.
+- Added daily auto-planning, new proactive contact schedules, 0–30 s reply delay, message read-aloud, plus voice director and continuous-play fallback.
+- Chats now support one-sided message deletion, silent writes, and grouped private notifications with up to 8 bubbles.
+- Agent now supports task acceptance with limited self-repair, shared budgets, persisted task events and evidence indexing, and write-operation receipts.
+- Agent now supports on-demand tool discovery and per-task permission narrowing, plus subtask dependency orchestration, resource locking, and structured results.
+- Subtask progress cards show unmet conditions, recent evidence, and changed resources.
+- Fixed Agent task resumption, budget, acceptance, shared write lock, and WebDAV incremental sync issues.
+- Fixed WebDAV sync possibly rolling back event sequence numbers and mis-scoping negative cancel instructions.
+- Fixed research tasks and notifications not being cleaned up after role deletion or restore.
+- Fixed research page rendering sharing cookies with the host app; it is now isolated in a separate process.
+- Fixed memory write validation, memory timeline ordering, and merging search and reasoning within the same turn.
+- Fixed saved model keys being lost after changing the service URL; keys are now kept for the same provider.
+- Large backups now stream to and from disk, password lock upgraded to v2 while remaining compatible with old archives.
+- Memory vectors now use batched indexing and cursor paging to reduce memory usage in long chats.
+- Redesigned the model editor and capped the recommended default context at 256K.
+- Synced warm-paper controls and page motion app-wide, and replaced the chat send button with a rounded capsule.
+- The chat input now deletes whole grapheme clusters, and the Emoji / sticker panel switches by horizontal swiping.
+
 ## v0.9.5 - 2026-12-20
 
 ### 新增
