@@ -660,6 +660,16 @@ internal class LocalPipelineCallbacks(
             variantIndex = nextIndex,
             variantCount = total
         )
+        // 候选切换后先占住当前场景，等自动场景评估完成后由 scenes.record 覆盖为
+        // 新回复对应的结果；否则评估完成前顶部场景栏会短暂显示空白。
+        val inheritedFrames = com.nekobot.app.data.local.SceneCodec.inheritFrame(
+            entity.sceneFrames,
+            entity.variantIndex,
+            nextIndex
+        )
+        if (inheritedFrames != null && inheritedFrames != entity.sceneFrames) {
+            sessionDao.setSceneFrames(messageId, inheritedFrames)
+        }
         return total
     }
     private var activeAgentProgressReporter: LocalAgentProgressReporter? = null

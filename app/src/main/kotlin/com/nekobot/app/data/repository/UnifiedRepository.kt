@@ -628,6 +628,45 @@ class UnifiedRepository(
     ): Resource<ApiResult> =
         if (isLocal) Resource.Success(local.apiResultOk()) else remote.regenerate(id, messageId, reasoningEffort)
 
+    /** 定向重抽（仅本地模式）：按用户指定要求重写目标回复，旧版保留为 swipes 候选。 */
+    suspend fun directedRerollStream(
+        id: String,
+        messageId: String,
+        instruction: String,
+        reasoningEffort: com.nekobot.app.data.model.ReasoningEffort = com.nekobot.app.data.model.ReasoningEffort.NONE
+    ): Flow<RealtimeEvent>? {
+        if (!isLocal) return null
+        val model = local.getRoutedModel(id, instruction) ?: return null
+        return local.directedReroll(id, messageId, instruction, model, reasoningEffort)
+    }
+
+    /** 续写（仅本地模式）：紧接目标回复末尾生成，并合并写回同一消息气泡。 */
+    suspend fun continueWritingStream(
+        id: String,
+        messageId: String,
+        reasoningEffort: com.nekobot.app.data.model.ReasoningEffort = com.nekobot.app.data.model.ReasoningEffort.NONE
+    ): Flow<RealtimeEvent>? {
+        if (!isLocal) return null
+        val model = local.getRoutedModel(id, "续写角色回复") ?: return null
+        return local.continueWriting(id, messageId, model, reasoningEffort)
+    }
+
+    /** 角色卡试聊（仅本地模式）：纯内存提示词与历史流式生成，不写入任何会话或消息表。 */
+    fun streamCharacterTrial(
+        draft: com.nekobot.app.data.model.CharacterPreset,
+        historyTurns: List<Pair<String, String>>,
+        userInput: String,
+        reasoningEffort: com.nekobot.app.data.model.ReasoningEffort = com.nekobot.app.data.model.ReasoningEffort.NONE,
+        requestTag: String? = null
+    ): Flow<RealtimeEvent>? {
+        if (!isLocal) return null
+        return local.streamCharacterTrial(draft, historyTurns, userInput, reasoningEffort, requestTag)
+    }
+
+    fun cancelStatelessRequests(requestTag: String) {
+        if (isLocal) local.cancelStatelessRequests(requestTag)
+    }
+
     /**
      * 重新生成开场白。本地模式返回 Flow，服务器模式返回 null（走 HTTP regenerate）。
      */
@@ -927,7 +966,18 @@ class UnifiedRepository(
 
     suspend fun updateCharacter(id: String, req: JsonElement): Resource<CharacterPreset> =
         if (isLocal) {
-            val preset = gson.fromJson(req, CharacterPreset::class.java).copy(id = id)
+            val existing = local.getCharacter(id)
+            val obj = req.takeIf { it.isJsonObject }?.asJsonObject
+            var preset = gson.fromJson(req, CharacterPreset::class.java).copy(id = id)
+            if (existing != null) {
+                // 编辑页未提交的字段（备选开场白/旧问候等）保留原值；systemPrompt 在本地模式允许显式修改
+                preset = preset.copy(
+                    createdAt = existing.createdAt ?: preset.createdAt,
+                    greeting = existing.greeting,
+                    alternateGreetings = existing.alternateGreetings,
+                    systemPrompt = if (obj?.has("systemPrompt") == true) preset.systemPrompt else existing.systemPrompt
+                )
+            }
             val result = local.upsertCharacter(preset)
             // 广播角色卡变化：会话列表/聊天页订阅后重新加载，同步立绘
             ServiceContainer.notifyCharacterChanged(id)

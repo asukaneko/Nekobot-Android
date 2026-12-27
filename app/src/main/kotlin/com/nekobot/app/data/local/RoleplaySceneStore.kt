@@ -42,8 +42,21 @@ internal object SceneCodec {
         "locked" to scene.locked, "hidden" to scene.hidden, "custom" to scene.custom, "enabled" to scene.enabled
     ))
 
+    /** 请求的候选缺少帧时，取它之前最近的一份场景快照（兼容旧版本重抽留下的缺帧数据）。 */
+    private fun JsonObject.latestValuesBefore(variant: Int): Map<String, String>? = entrySet()
+        .mapNotNull { (key, value) ->
+            val index = key.toIntOrNull() ?: return@mapNotNull null
+            if (index >= variant || !value.isJsonObject) return@mapNotNull null
+            values(key)?.let { index to it }
+        }
+        .maxByOrNull { it.first }
+        ?.second
+
     fun frame(raw: String?, variant: Int, settings: RoleplayScene): RoleplayScene {
-        val fields = parse(raw).values(variant.toString()) ?: return settings
+        val stored = parse(raw)
+        val fields = stored.values(variant.toString())
+            ?: stored.latestValuesBefore(variant)
+            ?: return settings
         return settings.copy(values = fields.filterKeys { it !in settings.locked } +
             settings.values.filterKeys { it in settings.locked }).normalized()
     }
@@ -51,6 +64,24 @@ internal object SceneCodec {
     fun put(raw: String?, variant: Int, scene: RoleplayScene): String = parse(raw).apply {
         add(variant.toString(), gson.toJsonTree(scene.values))
     }.toString()
+
+    /**
+     * 新候选继承当前候选的场景快照。
+     *
+     * 定向重抽、重抽开场白等路径会直接追加候选而不运行场景评估，
+     * 若新下标没有帧，顶部场景栏会因取不到值而显示空白。仅在目标下标
+     * 尚无帧时复制，已有评估结果永远不被覆盖。
+     */
+    fun inheritFrame(raw: String?, fromVariant: Int, toVariant: Int): String? {
+        if (raw == null || fromVariant == toVariant) return raw
+        val root = parse(raw)
+        if (root.has(toVariant.toString())) return raw
+        val source = root.values(fromVariant.toString())
+            ?: root.latestValuesBefore(toVariant)
+            ?: return raw
+        root.add(toVariant.toString(), gson.toJsonTree(source))
+        return root.toString()
+    }
 
     fun view(row: SceneRow): SceneView {
         val variant = row.variant ?: 0

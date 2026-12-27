@@ -408,6 +408,13 @@ class ChatViewModel : BaseViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     private val _sending: MutableStateFlow<Boolean> get() = runtime.sending
 
+    /** 当前会话正在目标气泡内执行的定向重抽或续写（含目标消息 id）。 */
+    val inPlaceRoleplay: StateFlow<RoleplayInPlaceProgress?> = _runtime
+        .map { it.inPlaceRoleplay }
+        .distinctUntilChanged()
+        .flatMapLatest { it }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     /**
      * 会话级"AI 正在运行"：前台发送状态（[sending]）∨ 全局生成登记。
      *
@@ -3390,6 +3397,164 @@ class ChatViewModel : BaseViewModel() {
         val messageId = message.id?.takeIf { it.isNotBlank() } ?: return
         if (message.isUser) return
         regenerateMessageById(messageId)
+    }
+
+    fun notifyLocalOnlyFeature() {
+        showToast(string(R.string.rp_feature_local_only))
+    }
+
+    /** 定向重抽：按用户指定要求重写这条 AI 回复（本地模式；旧版保留为 swipes 候选）。 */
+    fun directedRerollMessage(message: Message, instruction: String) {
+        val requirement = instruction.trim()
+        if (requirement.isEmpty() || message.isUser) return
+        val messageId = message.id?.takeIf { it.isNotBlank() } ?: return
+        runInPlaceRoleplayStream(
+            messageId = messageId,
+            continueBaseContent = null,
+            kind = RoleplayInPlaceKind.REROLL,
+            failureMessage = string(R.string.chat_regenerate_failed)
+        ) {
+            unified.directedRerollStream(currentSessionId, messageId, requirement, currentReasoningEffort())
+        }
+    }
+
+    /** 续写：紧接这条 AI 回复末尾继续生成，新增部分拼在同一气泡并用分割线与前文分隔。 */
+    fun continueWriting(message: Message) {
+        val messageId = message.id?.takeIf { it.isNotBlank() } ?: return
+        if (message.isUser) return
+        runInPlaceRoleplayStream(
+            messageId = messageId,
+            continueBaseContent = message.displayContent,
+            kind = RoleplayInPlaceKind.CONTINUATION,
+            failureMessage = string(R.string.rp_continue_failed)
+        ) {
+            unified.continueWritingStream(currentSessionId, messageId, currentReasoningEffort())
+        }
+    }
+
+    /**
+     * 就地流式更新目标气泡：不插入 `_streaming_` 占位、不抹掉原消息 id，
+     * 因此多次 StreamStart 重试或目标不在最近一页时都不会移位或消失。
+     */
+    private fun runInPlaceRoleplayStream(
+        messageId: String,
+        continueBaseContent: String?,
+        kind: RoleplayInPlaceKind,
+        failureMessage: String,
+        flowFactory: suspend () -> kotlinx.coroutines.flow.Flow<com.nekobot.app.data.remote.RealtimeEvent>?
+    ) {
+        if (_editingMessage.value || blockHistoryMutationWhileDelayPending()) return
+        if (!isLocalMode) {
+            notifyLocalOnlyFeature()
+            return
+        }
+        if (_sending.value || runtime.hasBlockingLocalChatJob() || currentSessionId.isBlank()) return
+        val snapshot = _messages.value.firstOrNull { it.id == messageId && !it.isUser } ?: return
+
+        _sending.value = true
+        generationStopRequested = false
+        val progress = RoleplayInPlaceProgress(messageId, kind)
+        val progressRuntime = runtime
+        progressRuntime.inPlaceRoleplay.value = progress
+        val started = startLocalChatCollection { chatJob ->
+            val rawBuffer = StringBuilder()
+            var lastPushMs = 0L
+            var receivedEnd = false
+            var completedNormally = false
+
+            fun renderBuffer(force: Boolean) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastPushMs < 70L) return
+                lastPushMs = now
+                val raw = rawBuffer.toString()
+                if (continueBaseContent != null) {
+                    val addition = raw.replace("<||>", "\n\n")
+                    val merged = if (addition.isBlank()) continueBaseContent
+                    else com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+                        .joinContinuation(continueBaseContent, addition)
+                    _messages.value = _messages.value.map { current ->
+                        if (current.id == messageId) current.copy(content = merged) else current
+                    }
+                } else if (raw.isNotBlank()) {
+                    _messages.value = _messages.value.map { current ->
+                        if (current.id == messageId) current.copy(content = raw) else current
+                    }
+                }
+            }
+
+            try {
+                try {
+                    val flow = try {
+                        flowFactory()
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        showError(e.message ?: failureMessage)
+                        return@startLocalChatCollection
+                    }
+                    if (flow == null) {
+                        showError(string(R.string.chat_no_ai_model))
+                        return@startLocalChatCollection
+                    }
+                    flow.collect { event ->
+                        if (!runtime.ownsLocalChatJob(chatJob)) return@collect
+                        when (event) {
+                            is com.nekobot.app.data.remote.RealtimeEvent.StreamStart -> {
+                                val hadPartial = rawBuffer.isNotEmpty()
+                                rawBuffer.setLength(0)
+                                if (hadPartial) renderBuffer(force = true)
+                            }
+                            is com.nekobot.app.data.remote.RealtimeEvent.StreamChunk -> {
+                                rawBuffer.append(event.chunk)
+                                renderBuffer(force = false)
+                            }
+                            is com.nekobot.app.data.remote.RealtimeEvent.StreamEnd -> {
+                                receivedEnd = true
+                                renderBuffer(force = true)
+                            }
+                            is com.nekobot.app.data.remote.RealtimeEvent.Error -> {
+                                showError(event.message)
+                            }
+                            else -> Unit
+                        }
+                    }
+                    completedNormally = true
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    // 用户主动停止或新一轮抢占：不保留未落库的内存预览
+                } catch (e: Exception) {
+                    showError(e.message ?: failureMessage)
+                } finally {
+                    val generatedText = rawBuffer.toString().let {
+                        if (continueBaseContent != null) it.replace("<||>", "\n\n") else it
+                    }
+                    val keepPreview = completedNormally && receivedEnd && generatedText.isNotBlank()
+                    if (!keepPreview) {
+                        // 未落库（出错/空回复/取消）：立即恢复原气泡文本，随后以数据库为准回读
+                        _messages.value = _messages.value.map { current ->
+                            if (current.id == messageId) current.copy(content = snapshot.displayContent) else current
+                        }
+                    } else {
+                        _messages.value = _messages.value.map { current ->
+                            if (current.id == messageId) current.copy(audioUrl = null) else current
+                        }
+                        if (!snapshot.audioUrl.isNullOrBlank()) {
+                            updateTtsState(runtime, messageId, MessageTtsUiState(MessageTtsStatus.Stale))
+                        }
+                    }
+                    loadMessages()
+                }
+            } finally {
+                if (progressRuntime.inPlaceRoleplay.value == progress) {
+                    progressRuntime.inPlaceRoleplay.value = null
+                }
+            }
+        }
+        if (!started) {
+            if (progressRuntime.inPlaceRoleplay.value == progress) {
+                progressRuntime.inPlaceRoleplay.value = null
+            }
+            _sending.value = false
+        }
     }
 
     private fun regenerateMessageById(messageId: String) {

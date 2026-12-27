@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 角色扮演酒馆补全：定向重抽、续写、角色卡试聊与酒馆格式导出 -->
+<resources>
+    <string name="rp_directed_reroll">条件指定リロール</string>
+    <string name="rp_directed_reroll_hint">例：もっと冷淡に、動作描写を減らす</string>
+    <string name="rp_rerolling">再生成中…</string>
+    <string name="rp_continue_writing">続きを書く</string>
+    <string name="rp_continuing">続きを生成中…</string>
+    <string name="rp_continue_failed">続きの生成に失敗</string>
+    <string name="rp_feature_local_only">ローカルモードのみ対応</string>
+    <string name="rp_no_chat_model">利用できるチャットモデルがありません</string>
+    <string name="rp_stop">停止</string>
+    <string name="rp_send">送信</string>
+    <string name="character_export_title">キャラカードを書き出す</string>
+    <string name="character_export_source_tavern">SillyTavern 形式</string>
+    <string name="character_export_source_nekobot">Nekobot 形式</string>
+    <string name="character_export_tavern_png">キャラ PNG (.png)</string>
+    <string name="character_export_tavern_v2">V2 JSON (.json)</string>
+    <string name="character_export_tavern_v3">V3 JSON (.json)</string>
+    <string name="character_export_nekobot_json">Nekobot JSON (.json)</string>
+    <string name="character_trial_chat">試し話し</string>
+    <string name="character_trial_reset">最初から試す</string>
+    <string name="character_trial_hint">編集中の内容で試し、正式な会話には保存しません</string>
+    <string name="character_trial_input_hint">メッセージを入力…</string>
+    <string name="character_trial_failed">試し話しに失敗しました</string>
+</resources>

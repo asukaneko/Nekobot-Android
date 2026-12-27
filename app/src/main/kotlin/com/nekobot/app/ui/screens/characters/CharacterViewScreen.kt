@@ -5,12 +5,8 @@ import androidx.compose.ui.platform.LocalResources
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-import android.content.ContentValues
-import android.content.Context
-import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -50,6 +46,7 @@ import coil.compose.AsyncImage
 import com.nekobot.app.R
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.local.AppMode
+import com.nekobot.app.data.local.card.CharacterExportFormat
 import com.nekobot.app.data.model.CharacterPreset
 import com.nekobot.app.data.model.CreateSessionRequest
 import com.nekobot.app.data.model.RELATIONSHIP_STATE_SOURCE_INHERIT
@@ -60,15 +57,10 @@ import com.nekobot.app.ui.components.LoadingOverlay
 import com.nekobot.app.ui.components.MarkdownText
 import com.nekobot.app.ui.components.NekoDialog
 import com.nekobot.app.ui.components.RelationshipStateSourceSelector
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
-import java.io.OutputStream
 
 /**
  * 角色详情只读视图 ViewModel：仅加载展示，不维护编辑字段。
@@ -148,51 +140,6 @@ class CharacterViewModelView(characterId: String) : com.nekobot.app.ui.BaseViewM
         )
     }
 
-    /**
-     * 导出当前角色卡为 JSON 文件到下载目录。
-     * - Android 10+ 走 MediaStore.Downloads（作用域存储）
-     * - Android 9 及以下走 Environment.DIRECTORY_DOWNLOADS 公共目录
-     *
-     * 返回写入的文件名，失败返回 null。
-     */
-    suspend fun exportToJson(context: Context): String? = withContext(Dispatchers.IO) {
-        val c = _character.value ?: return@withContext null
-        // 使用 setPrettyPrinting 让 JSON 更易读
-        val pretty = com.google.gson.GsonBuilder()
-            .setPrettyPrinting()
-            .disableHtmlEscaping()
-            .create()
-        val json = pretty.toJson(c)
-        val safeName = (c.name ?: "character").replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
-        val fileName = "${safeName}_${System.currentTimeMillis()}.json"
-
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Android 10+：通过 MediaStore.Downloads 写入
-                val resolver = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                }
-                val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-                val uri: Uri = resolver.insert(collection, values)
-                    ?: return@withContext null
-                resolver.openOutputStream(uri)?.use { os: OutputStream ->
-                    os.write(json.toByteArray(Charsets.UTF_8))
-                } ?: return@withContext null
-            } else {
-                // Android 9 及以下：直接写公共 Downloads 目录
-                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (!downloadsDir.exists()) downloadsDir.mkdirs()
-                val target = File(downloadsDir, fileName)
-                FileOutputStream(target).use { it.write(json.toByteArray(Charsets.UTF_8)) }
-            }
-            fileName
-        } catch (e: Exception) {
-            null
-        }
-    }
 }
 
 /**
@@ -218,7 +165,8 @@ fun CharacterViewScreen(
     val loadError by vm.error.collectAsStateWithLifecycle()
     var showDeleteDialog by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
-    var exportResult by remember { mutableStateOf<String?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var pendingExportFormat by remember { mutableStateOf<CharacterExportFormat?>(null) }
     var creatingSession by remember { mutableStateOf(false) }
     var showRelationshipSourceDialog by remember { mutableStateOf(false) }
     var relationshipStateSource by remember { mutableStateOf(RELATIONSHIP_STATE_SOURCE_INHERIT) }
@@ -236,6 +184,36 @@ fun CharacterViewScreen(
     val context = LocalContext.current
     LaunchedEffect(loadError) { loadError?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show(); vm.clearError() } }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val exportSuccessText = stringResource(R.string.character_export_success)
+    val exportFailedText = stringResource(R.string.character_export_failed)
+
+    fun writeExport(uri: android.net.Uri?, format: CharacterExportFormat?) {
+        pendingExportFormat = null
+        val preset = character
+        if (uri == null || format == null || preset == null) return
+        scope.launch {
+            exporting = true
+            try {
+                val bytes = buildCharacterExportBytes(context, preset, format)
+                val ok = writeCharacterExportToUri(context, uri, bytes)
+                android.widget.Toast.makeText(
+                    context, if (ok) exportSuccessText else exportFailedText, android.widget.Toast.LENGTH_SHORT
+                ).show()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(context, exportFailedText, android.widget.Toast.LENGTH_SHORT).show()
+            } finally {
+                exporting = false
+            }
+        }
+    }
+    val jsonExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> writeExport(uri, pendingExportFormat) }
+    val pngExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/png")
+    ) { uri -> writeExport(uri, pendingExportFormat) }
 
     fun createCharacterSession(source: String) {
         if (creatingSession) return
@@ -277,18 +255,9 @@ fun CharacterViewScreen(
                     }
                 },
                 actions = {
-                    // 导出 JSON：将当前角色卡保存到下载目录
+                    // 导出角色卡：选择 Nekobot JSON 或酒馆 PNG / V2 / V3 JSON
                     IconButton(
-                        onClick = {
-                            if (!exporting) {
-                                exporting = true
-                                scope.launch {
-                                    val name = vm.exportToJson(context)
-                                    exporting = false
-                                    exportResult = name
-                                }
-                            }
-                        },
+                        onClick = { showExportDialog = true },
                         enabled = !exporting && character != null
                     ) {
                         if (exporting) {
@@ -298,7 +267,7 @@ fun CharacterViewScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         } else {
-                            Icon(Icons.Filled.IosShare, contentDescription = stringResource(R.string.character_export_json), tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Filled.IosShare, contentDescription = stringResource(R.string.character_export_title), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                     IconButton(onClick = { character?.id?.let(onEdit) }) {
@@ -418,19 +387,17 @@ fun CharacterViewScreen(
         }
     }
 
-    // 导出结果提示
-    exportResult?.let { name ->
-        NekoDialog(
-            onDismiss = { exportResult = null },
-            title = if (name.isNotEmpty()) stringResource(R.string.character_export_success) else stringResource(R.string.character_export_failed),
-            message = if (name.isNotEmpty())
-                stringResource(R.string.character_export_success_msg, name)
-            else
-                stringResource(R.string.character_export_failed_msg),
-            confirmText = stringResource(R.string.character_got_it),
-            cancelText = null,
-            onConfirm = { exportResult = null },
-            onCancel = null
+    if (showExportDialog) {
+        CharacterExportDialog(
+            exporting = exporting,
+            onDismiss = { if (!exporting) showExportDialog = false },
+            onConfirm = { format ->
+                showExportDialog = false
+                pendingExportFormat = format
+                val fileName = format.suggestedFileName(character?.name)
+                if (format.mimeType == "image/png") pngExportLauncher.launch(fileName)
+                else jsonExportLauncher.launch(fileName)
+            }
         )
     }
 }

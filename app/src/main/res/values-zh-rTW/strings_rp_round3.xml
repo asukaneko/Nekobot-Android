@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 角色扮演酒馆补全：定向重抽、续写、角色卡试聊与酒馆格式导出 -->
+<resources>
+    <string name="rp_directed_reroll">定向重抽</string>
+    <string name="rp_directed_reroll_hint">例如：更冷淡一些、減少動作描寫</string>
+    <string name="rp_rerolling">正在重抽…</string>
+    <string name="rp_continue_writing">續寫</string>
+    <string name="rp_continuing">正在續寫…</string>
+    <string name="rp_continue_failed">續寫失敗</string>
+    <string name="rp_feature_local_only">此功能僅本地模式支援</string>
+    <string name="rp_no_chat_model">未設定可用的聊天模型</string>
+    <string name="rp_stop">停止</string>
+    <string name="rp_send">傳送</string>
+    <string name="character_export_title">匯出角色卡</string>
+    <string name="character_export_source_tavern">酒館格式</string>
+    <string name="character_export_source_nekobot">Nekobot 格式</string>
+    <string name="character_export_tavern_png">PNG 角色卡 (.png)</string>
+    <string name="character_export_tavern_v2">V2 JSON (.json)</string>
+    <string name="character_export_tavern_v3">V3 JSON (.json)</string>
+    <string name="character_export_nekobot_json">Nekobot JSON (.json)</string>
+    <string name="character_trial_chat">試聊</string>
+    <string name="character_trial_reset">重開試聊</string>
+    <string name="character_trial_hint">使用目前編輯內容，不寫入正式對話</string>
+    <string name="character_trial_input_hint">輸入訊息…</string>
+    <string name="character_trial_failed">試聊失敗</string>
+</resources>

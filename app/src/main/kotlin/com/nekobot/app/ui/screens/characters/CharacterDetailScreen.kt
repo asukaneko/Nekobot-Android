@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material3.*
 import com.nekobot.app.ui.components.BorderlessOutlinedTextField as OutlinedTextField
@@ -64,6 +65,7 @@ import coil.compose.AsyncImage
 import com.nekobot.app.R
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.local.AppMode
+import com.nekobot.app.data.local.card.CharacterExportFormat
 import com.nekobot.app.data.model.CharacterPreset
 import com.nekobot.app.data.repository.Resource
 import com.nekobot.app.ui.components.LoadingOverlay
@@ -217,6 +219,7 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
             responseFormat.value.trim().takeIf { it.isNotBlank() }?.let { put("responseFormat", it) }
             if (rulesList.isNotEmpty()) put("rules", rulesList)
             if (tagsList.isNotEmpty()) put("tags", tagsList)
+            if (isLocalMode) put("systemPrompt", systemPrompt.value.trim())
             // 六维初始关系状态 + 心情 → state JSON 对象
             val stateObj = com.google.gson.JsonObject().apply {
                 addProperty("affection", affection.value)
@@ -258,6 +261,42 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
                 }
             )
         }
+    }
+
+    /** 编辑页当前未保存字段组成的草稿角色卡（供试聊与导出直接使用）。 */
+    fun currentDraftPreset(): CharacterPreset = (_character.value ?: CharacterPreset()).copy(
+        name = name.value.trim(),
+        description = description.value,
+        avatar = avatar.value.trim(),
+        portrait = (generatedPortrait.value ?: portrait.value).trim(),
+        basicInfo = basicInfo.value,
+        personality = personality.value,
+        firstMessage = firstMessage.value,
+        scenario = scenario.value,
+        exampleDialogues = dialogExamples.value,
+        responseFormat = responseFormat.value,
+        rules = rulesText.value.lines().map { it.trim() }.filter { it.isNotEmpty() },
+        tags = tagsText.value.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+        state = if (companionRole.value == true) originalInitialState else com.google.gson.JsonObject().apply {
+            addProperty("affection", affection.value)
+            addProperty("trust", trust.value)
+            addProperty("familiarity", familiarity.value)
+            addProperty("dependency", dependency.value)
+            addProperty("security", security.value)
+            addProperty("jealousy", jealousy.value)
+            addProperty("mood", mood.value.trim())
+        },
+        systemPrompt = systemPrompt.value
+    )
+
+    private var _trialChatController: CharacterTrialChatController? = null
+    val trialChatController: CharacterTrialChatController
+        get() = _trialChatController ?: CharacterTrialChatController(viewModelScope, ::currentDraftPreset, unified)
+            .also { _trialChatController = it }
+
+    override fun onCleared() {
+        _trialChatController?.stop()
+        super.onCleared()
     }
 
     /** 用户手动修改立绘时，以用户选择的结果为准。 */
@@ -472,6 +511,36 @@ fun CharacterDetailScreen(
     val appMode by ServiceContainer.appModeFlow.collectAsStateWithLifecycle()
     val isLocalMode = appMode == AppMode.LOCAL
     var modelQueueOpen by androidx.compose.runtime.saveable.rememberSaveable(characterId) { mutableStateOf(false) }
+    var trialChatOpen by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    var pendingExportFormat by remember { mutableStateOf<CharacterExportFormat?>(null) }
+    fun writeExportResult(uri: Uri?, format: CharacterExportFormat?) {
+        pendingExportFormat = null
+        if (uri == null || format == null) return
+        scope.launch {
+            exporting = true
+            try {
+                val bytes = buildCharacterExportBytes(context, vm.currentDraftPreset(), format)
+                val ok = writeCharacterExportToUri(context, uri, bytes)
+                vm.showToast(
+                    context.getString(if (ok) R.string.character_export_success else R.string.character_export_failed)
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                vm.showToast(context.getString(R.string.character_export_failed))
+            } finally {
+                exporting = false
+            }
+        }
+    }
+    val jsonExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> writeExportResult(uri, pendingExportFormat) }
+    val pngExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/png")
+    ) { uri -> writeExportResult(uri, pendingExportFormat) }
     if (!isNew && isLocalMode && modelQueueOpen) {
         CharacterModelQueueScreen(characterId) { modelQueueOpen = false }
         return
@@ -594,6 +663,28 @@ fun CharacterDetailScreen(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 }
                 LabeledField(label = stringResource(R.string.character_name_label), value = name, onValueChange = { vm.name.value = it }, singleLine = true)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (!isLocalMode) vm.showToast(context.getString(R.string.rp_feature_local_only))
+                            else trialChatOpen = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.character_trial_chat))
+                    }
+                    OutlinedButton(
+                        onClick = { showExportDialog = true },
+                        enabled = !exporting,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.IosShare, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.common_export))
+                    }
+                }
                 // 描述
                 LabeledField(
                     label = stringResource(R.string.character_description_field), value = description, onValueChange = { vm.description.value = it },
@@ -748,6 +839,28 @@ fun CharacterDetailScreen(
     val fsUrl = fullscreenPortrait
     if (fsUrl != null) {
         FullscreenPortraitDialog(url = fsUrl, onDismiss = { fullscreenPortrait = null })
+    }
+
+    if (trialChatOpen) {
+        CharacterTrialChatDialog(
+            controller = vm.trialChatController,
+            characterName = name,
+            onDismiss = { trialChatOpen = false }
+        )
+    }
+
+    if (showExportDialog) {
+        CharacterExportDialog(
+            exporting = exporting,
+            onDismiss = { if (!exporting) showExportDialog = false },
+            onConfirm = { format ->
+                showExportDialog = false
+                pendingExportFormat = format
+                val fileName = format.suggestedFileName(name)
+                if (format.mimeType == "image/png") pngExportLauncher.launch(fileName)
+                else jsonExportLauncher.launch(fileName)
+            }
+        )
     }
 }
 

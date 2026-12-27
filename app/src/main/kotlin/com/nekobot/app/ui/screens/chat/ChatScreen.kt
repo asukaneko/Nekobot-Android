@@ -114,6 +114,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveCircleOutline
@@ -369,6 +370,7 @@ fun ChatScreen(
     val temporarySession = com.nekobot.app.data.local.TemporarySession.isTemporary(sessionId)
     val groupCharacters by viewModel.groupCharacters.collectAsStateWithLifecycle()
     val sending by viewModel.sending.collectAsStateWithLifecycle()
+    val inPlaceRoleplay by viewModel.inPlaceRoleplay.collectAsStateWithLifecycle()
     val sceneView = rememberChatScene(viewModel, sessionId, session)
     val loading by viewModel.loading.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
@@ -532,6 +534,7 @@ fun ChatScreen(
     var menuExpanded by rememberSaveable(sessionId) { mutableStateOf(false) }
     var deletingMessage by remember { mutableStateOf<Message?>(null) }
     var editingMessage by remember(sessionId) { mutableStateOf<Message?>(null) }
+    var directedRerollTarget by remember(sessionId) { mutableStateOf<Message?>(null) }
     val focusManager = LocalFocusManager.current
     val messageMenu = remember(sessionId, focusManager) { MessageMenuState(focusManager) }
     var messageDetailsTarget by remember(sessionId) { mutableStateOf<Message?>(null) }
@@ -1655,6 +1658,7 @@ fun ChatScreen(
                                         senderName = groupIdentity.name,
                                         showAiAvatar = if (companionChat) companionShowsAvatar(target, previousMessage, startsTimeSection) else showAiAvatar,
                                         fillAiWidth = fillAiWidth,
+                                        inPlaceRoleplay = inPlaceRoleplay?.takeIf { it.messageId == target.id },
                                         menuState = messageMenu,
                                         onRegenerate = {
                                             // 首条 AI 消息（开场白）使用专用开场白重新生成
@@ -1911,8 +1915,36 @@ fun ChatScreen(
                 deletingMessage = target
             })
         }
-        val moreActions = messageMenuMoreActionTypes(true).map { actionType ->
+        val showTavernBubbleActions = shouldShowTavernBubbleActions(
+            sessionMode = session?.sessionMode,
+            companionMode = session?.companionMode,
+            sessionCharacterId = session?.characterId,
+            isUser = target.isUser,
+            isLocalCommand = target.isLocalCommandMessage(),
+            isThinkingCard = target.isThinkingCard,
+            hasStableId = targetId != null
+        )
+        val moreActions = messageMenuMoreActionTypes(
+            hasDetails = true,
+            canDirectedReroll = showTavernBubbleActions,
+            canContinueWriting = showTavernBubbleActions
+        ).map { actionType ->
             when (actionType) {
+                MessageMenuMoreAction.DIRECTED_REROLL -> MessageMenuAction(
+                    stringResource(R.string.rp_directed_reroll), Icons.Filled.Tune,
+                    enabled = targetId != null && !sending, testTag = "message-action-directed-reroll"
+                ) {
+                    dismissMenu()
+                    if (!ServiceContainer.prefs.isLocalMode) viewModel.notifyLocalOnlyFeature()
+                    else directedRerollTarget = target
+                }
+                MessageMenuMoreAction.CONTINUE_WRITING -> MessageMenuAction(
+                    stringResource(R.string.rp_continue_writing), Icons.Filled.PlayArrow,
+                    enabled = targetId != null && !sending, testTag = "message-action-continue-writing"
+                ) {
+                    dismissMenu()
+                    viewModel.continueWriting(target)
+                }
                 MessageMenuMoreAction.MULTI_SELECT -> MessageMenuAction(
                     stringResource(R.string.chat_multi_select), Icons.Filled.CheckCircle,
                     enabled = targetId != null, testTag = "message-action-multiselect"
@@ -1941,6 +1973,34 @@ fun ChatScreen(
             textSelection = menu.hasSelection,
             onDismiss = dismissMenu
         )
+    }
+
+    directedRerollTarget?.let { target ->
+        var rerollInstruction by remember(target.id) { mutableStateOf("") }
+        NekoDialog(
+            onDismiss = { directedRerollTarget = null },
+            title = stringResource(R.string.rp_directed_reroll),
+            confirmText = stringResource(R.string.chat_regenerate),
+            confirmEnabled = rerollInstruction.isNotBlank() && !sending,
+            onConfirm = {
+                val instruction = rerollInstruction.trim()
+                if (instruction.isNotEmpty()) {
+                    directedRerollTarget = null
+                    viewModel.directedRerollMessage(target, instruction)
+                }
+            },
+            cancelText = stringResource(R.string.common_cancel),
+            onCancel = { directedRerollTarget = null }
+        ) {
+            OutlinedTextField(
+                value = rerollInstruction,
+                onValueChange = { rerollInstruction = it },
+                placeholder = { Text(stringResource(R.string.rp_directed_reroll_hint)) },
+                minLines = 2,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 
     problemDiagnosticReply?.let { replyId ->
@@ -2990,6 +3050,7 @@ private fun MessageBubble(
     senderName: String? = null,
     showAiAvatar: Boolean = true,
     fillAiWidth: Boolean = false,
+    inPlaceRoleplay: RoleplayInPlaceProgress? = null,
     menuState: MessageMenuState? = null,
     onRegenerate: () -> Unit = {},
     onRegenerateTts: () -> Unit = {},
@@ -3579,6 +3640,14 @@ private fun MessageBubble(
                     )
                     if (index < generatedImages.lastIndex) Spacer(Modifier.height(8.dp))
                 }
+            }
+
+            inPlaceRoleplay?.let { progress ->
+                Spacer(Modifier.height(6.dp))
+                RoleplayInPlaceLoadingIndicator(
+                    kind = progress.kind,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
             }
 
             if (isStreamingPlaceholder && !showDynamicThinking) {
@@ -6195,6 +6264,32 @@ private fun TypingDots(
                     .background(dotColor.copy(alpha = alpha))
             )
         }
+    }
+}
+
+/** 定向重抽 / 续写进行中：圆点动画 + 对应状态文案，提示目标气泡仍在生成。 */
+@Composable
+private fun RoleplayInPlaceLoadingIndicator(
+    kind: RoleplayInPlaceKind,
+    modifier: Modifier = Modifier
+) {
+    val label = stringResource(
+        when (kind) {
+            RoleplayInPlaceKind.REROLL -> R.string.rp_rerolling
+            RoleplayInPlaceKind.CONTINUATION -> R.string.rp_continuing
+        }
+    )
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TypingDots()
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

@@ -6725,7 +6725,15 @@ class LocalRepository(
                         listOf(requireNotNull(messageDao.getById(messageId))), keepMemories, editedId = messageId, expectation = expectation) {
                         messageDao.updateContent(messageId, content)
                     }
-                } else messageDao.updateContent(messageId, content)
+                } else {
+                    messageDao.updateContent(messageId, content)
+                    val entity = messageDao.getById(messageId)
+                    if (entity?.role == "assistant" && messageVariantDao.countByMessage(messageId) > 0) {
+                        messageVariantDao.getByIndex(messageId, entity.variantIndex ?: 0)?.let { variant ->
+                            messageVariantDao.upsert(variant.copy(content = content))
+                        }
+                    }
+                }
                 invalidateCompactedSummaryAfterSourceChange(sessionId, messageId, sourceDeleted = false)
             }
             sessionDao.touch(
@@ -6876,6 +6884,12 @@ class LocalRepository(
                 variantIndex = nextIndex,
                 variantCount = count
             )
+            // 无场景评估的候选（如定向重抽、开场白重抽）继承当前候选的可见场景，
+            // 避免选中新候选后顶部「当前场景」因缺少该下标的帧而显示空白。
+            val inheritedFrames = SceneCodec.inheritFrame(entity.sceneFrames, entity.variantIndex, nextIndex)
+            if (inheritedFrames != null && inheritedFrames != entity.sceneFrames) {
+                sessionDao.setSceneFrames(messageId, inheritedFrames)
+            }
             invalidateCompactedSummaryAfterSourceChange(entity.sessionId, messageId, sourceDeleted = false)
         }
         sessionDao.getById(entity.sessionId)?.let { session ->
@@ -7374,6 +7388,678 @@ class LocalRepository(
             }
         }
     }.flowOn(Dispatchers.IO)
+
+    // ==================== 酒馆：定向重抽 / 续写 / 角色卡试聊（不落新会话消息） ====================
+
+    /** 取消指定 requestTag 的无落库流式请求（角色卡试聊停止按钮使用）。 */
+    fun cancelStatelessRequests(requestTag: String) {
+        aiClient.cancelRequests(requestTag)
+    }
+
+    /**
+     * 定向重抽：按用户给出的额外要求重写指定 AI 回复。
+     * 上下文截到目标消息之前，旧回复作为新候选（swipes）保留，结果写为最新候选并选中。
+     */
+    fun directedReroll(
+        sessionId: String,
+        messageId: String,
+        instruction: String,
+        preferredModel: LocalAiModelEntity,
+        reasoningEffort: com.nekobot.app.data.model.ReasoningEffort =
+            com.nekobot.app.data.model.ReasoningEffort.NONE
+    ): Flow<RealtimeEvent> = flow {
+        val requirement = instruction.trim()
+        if (requirement.isEmpty()) {
+            emit(RealtimeEvent.Error("重抽要求不能为空"))
+            emit(RealtimeEvent.StreamEnd(sessionId))
+            return@flow
+        }
+        val session = sessionDao.getById(sessionId)
+        if (session == null) {
+            emit(RealtimeEvent.Error("会话不存在"))
+            emit(RealtimeEvent.StreamEnd(sessionId))
+            return@flow
+        }
+        val dialogue = messageDao.listRecentRows(sessionId, 2000)
+            .asReversed()
+            .map { it.message }
+            .filter { (it.role == "user" || it.role == "assistant") && !it.isLocalCommandMessage() }
+        val target = dialogue.firstOrNull { it.id == messageId && it.role == "assistant" }
+        if (target == null) {
+            emit(RealtimeEvent.Error("找不到要重抽的回复"))
+            emit(RealtimeEvent.StreamEnd(sessionId))
+            return@flow
+        }
+        val targetIndex = dialogue.indexOfFirst { it.id == target.id }
+        val beforeTarget = dialogue.take(targetIndex)
+        val lastUserBefore = beforeTarget.lastOrNull { it.role == "user" }
+        val userName = statelessUserName()
+        val charName = characterDisplayName(session, session.characterId?.let { characterDao.getById(it) })
+        val historyPairs = beforeTarget.map {
+            it.role to com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+                .applyMacros(it.content.orEmpty(), userName, charName)
+        }
+        val tail = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts.buildDirectedRerollTail(
+            historyBefore = historyPairs,
+            previousReply = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+                .applyMacros(target.content.orEmpty(), userName, charName),
+            instruction = requirement
+        )
+        val queryText = lastUserBefore?.content ?: requirement
+        val (systemText, depthInjections) = buildStatelessCharacterSystemPrompt(
+            session = session,
+            queryText = queryText,
+            recentHistory = beforeTarget.takeLast(20).map {
+                mapOf("role" to it.role, "content" to it.content.orEmpty())
+            },
+            beforeMessageId = messageId,
+            userName = userName,
+            charName = charName
+        )
+        val promptMessages = buildStatelessPromptMessages(systemText, tail, depthInjections)
+        val configuredQueue = characterChatQueue(session.characterId)
+        val activeModel = configuredQueue?.firstOrNull() ?: preferredModel
+        val routed = configuredQueue ?: routedChatPlan(sessionId, queryText).models
+        val queue = (listOf(activeModel) + routed.filter { it.id != activeModel.id }).distinctBy { it.id }
+        val extra = buildStatelessExtra(activeModel, session, reasoningEffort)
+
+        runStatelessRoleplayStream(
+            eventSessionId = sessionId,
+            models = queue,
+            promptMessages = promptMessages,
+            extra = extra,
+            requestTag = sessionId,
+            roleQueueCoordinator = failoverCoordinator.takeIf { configuredQueue != null },
+            reasoningEffort = reasoningEffort,
+            usageSessionId = sessionId,
+            usageMessageId = messageId,
+            onPersist = { content, reasoning, inputTokens, outputTokens, modelDisplay, durationMs ->
+                appendMessageVariant(
+                    messageId = messageId,
+                    content = content.trim(),
+                    reasoningContent = reasoning.takeIf { it.isNotBlank() },
+                    model = modelDisplay,
+                    inputTokens = inputTokens,
+                    outputTokens = outputTokens,
+                    durationMs = durationMs
+                )
+            }
+        ).collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * 续写：紧接目标 AI 回复末尾继续生成，只让模型输出新增部分；
+     * 落库时拼到消息本体末尾，用 Markdown 分割线分隔，与原文保存在同一气泡中。
+     */
+    fun continueWriting(
+        sessionId: String,
+        messageId: String,
+        preferredModel: LocalAiModelEntity,
+        reasoningEffort: com.nekobot.app.data.model.ReasoningEffort =
+            com.nekobot.app.data.model.ReasoningEffort.NONE
+    ): Flow<RealtimeEvent> = flow {
+        val session = sessionDao.getById(sessionId)
+        if (session == null) {
+            emit(RealtimeEvent.Error("会话不存在"))
+            emit(RealtimeEvent.StreamEnd(sessionId))
+            return@flow
+        }
+        val dialogue = messageDao.listRecentRows(sessionId, 2000)
+            .asReversed()
+            .map { it.message }
+            .filter { (it.role == "user" || it.role == "assistant") && !it.isLocalCommandMessage() }
+        val target = dialogue.firstOrNull { it.id == messageId && it.role == "assistant" }
+        if (target == null) {
+            emit(RealtimeEvent.Error("找不到要续写的回复"))
+            emit(RealtimeEvent.StreamEnd(sessionId))
+            return@flow
+        }
+        val targetIndex = dialogue.indexOfFirst { it.id == target.id }
+        val beforeTarget = dialogue.take(targetIndex)
+        val lastUserBefore = beforeTarget.lastOrNull { it.role == "user" }
+        val userName = statelessUserName()
+        val charName = characterDisplayName(session, session.characterId?.let { characterDao.getById(it) })
+        val historyPairs = beforeTarget.map {
+            it.role to com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+                .applyMacros(it.content.orEmpty(), userName, charName)
+        }
+        val tail = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts.buildContinueTail(
+            historyBefore = historyPairs,
+            currentReply = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+                .applyMacros(target.content.orEmpty(), userName, charName)
+        )
+        val queryText = lastUserBefore?.content ?: target.content.orEmpty()
+        val (systemText, depthInjections) = buildStatelessCharacterSystemPrompt(
+            session = session,
+            queryText = queryText,
+            recentHistory = (beforeTarget.takeLast(19) + target).map {
+                mapOf("role" to it.role, "content" to it.content.orEmpty())
+            },
+            beforeMessageId = messageId,
+            userName = userName,
+            charName = charName
+        )
+        val promptMessages = buildStatelessPromptMessages(systemText, tail, depthInjections)
+        val configuredQueue = characterChatQueue(session.characterId)
+        val activeModel = configuredQueue?.firstOrNull() ?: preferredModel
+        val routed = configuredQueue ?: routedChatPlan(sessionId, queryText).models
+        val queue = (listOf(activeModel) + routed.filter { it.id != activeModel.id }).distinctBy { it.id }
+        val extra = buildStatelessExtra(activeModel, session, reasoningEffort)
+
+        runStatelessRoleplayStream(
+            eventSessionId = sessionId,
+            models = queue,
+            promptMessages = promptMessages,
+            extra = extra,
+            requestTag = sessionId,
+            roleQueueCoordinator = failoverCoordinator.takeIf { configuredQueue != null },
+            reasoningEffort = reasoningEffort,
+            usageSessionId = sessionId,
+            usageMessageId = messageId,
+            onPersist = { content, reasoning, inputTokens, outputTokens, modelDisplay, durationMs ->
+                appendContinuationToMessage(
+                    sessionId = sessionId,
+                    messageId = messageId,
+                    continuation = content,
+                    reasoning = reasoning,
+                    modelDisplay = modelDisplay,
+                    inputTokens = inputTokens,
+                    outputTokens = outputTokens,
+                    durationMs = durationMs
+                )
+            }
+        ).collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * 角色卡试聊：直接拿编辑页当前草稿构造提示词并用内存历史请求模型，
+     * 不创建会话、不写 local_sessions / local_messages，也不改角色运行时状态与记忆。
+     */
+    fun streamCharacterTrial(
+        draft: CharacterPreset,
+        historyTurns: List<Pair<String, String>>,
+        userInput: String,
+        reasoningEffort: com.nekobot.app.data.model.ReasoningEffort =
+            com.nekobot.app.data.model.ReasoningEffort.NONE,
+        requestTag: String? = null
+    ): Flow<RealtimeEvent> = flow {
+        val input = userInput.trim()
+        if (input.isEmpty()) {
+            emit(RealtimeEvent.StreamEnd(null))
+            return@flow
+        }
+        val queueKey = draft.id?.takeIf { it.isNotBlank() }
+        val configuredQueue = characterChatQueue(queueKey)
+        val activeModel = configuredQueue?.firstOrNull()
+            ?: getActiveModel("chat")
+            ?: queueFor("chat").firstOrNull()
+        if (activeModel == null) {
+            emit(RealtimeEvent.Error(ServiceContainer.getString(R.string.rp_no_chat_model)))
+            emit(RealtimeEvent.StreamEnd(null))
+            return@flow
+        }
+        val routed = configuredQueue ?: queueFor("chat")
+        val queue = (listOf(activeModel) + routed.filter { it.id != activeModel.id }).distinctBy { it.id }
+
+        val charId = queueKey ?: "trial_preview"
+        val stateObj = draft.state
+        val initialStateMap: Map<String, Any> = if (stateObj != null) {
+            runCatching {
+                val type = object : com.google.gson.reflect.TypeToken<Map<String, Any>>() {}.type
+                gson.fromJson<Map<String, Any>>(stateObj, type).orEmpty()
+            }.getOrDefault(emptyMap())
+        } else emptyMap()
+        val profile = com.nekobot.app.data.local.ai.CharacterProfile(
+            id = charId,
+            name = draft.name.orEmpty(),
+            description = draft.description.orEmpty(),
+            avatar = draft.avatar.orEmpty(),
+            portrait = draft.portrait.orEmpty(),
+            tags = draft.tags.orEmpty(),
+            basicInfo = draft.basicInfo.orEmpty(),
+            personality = draft.personality.orEmpty(),
+            scenario = draft.scenario.orEmpty(),
+            firstMessage = draft.firstMessage.orEmpty(),
+            exampleDialogues = draft.exampleDialogues.orEmpty(),
+            responseFormat = draft.responseFormat.orEmpty(),
+            rules = draft.rules.orEmpty(),
+            initialState = initialStateMap,
+            metadata = mapOf("greeting" to draft.greeting.orEmpty()),
+            systemPrompt = draft.systemPrompt.orEmpty()
+        )
+        val profileRepo = object : com.nekobot.app.data.local.ai.ProfileRepository {
+            override suspend fun getById(id: String): com.nekobot.app.data.local.ai.CharacterProfile = profile
+        }
+        // stateRepo / relationshipRepo / memoryService / autoState / memoryFS 全部置空：
+        // beforeTurn 只基于角色卡初值与全局/绑定世界书在内存组装提示词，绝不落库。
+        val trialRuntime = com.nekobot.app.data.local.ai.CharacterRuntime(
+            profileRepo = profileRepo,
+            stateRepo = null,
+            relationshipRepo = null,
+            memoryService = null,
+            worldBookStore = com.nekobot.app.data.local.ai.LocalWorldBookStore(characterDao, worldBookDao),
+            autoState = null,
+            memoryFS = null,
+            snapshotRepo = null
+        )
+        val scopeId = "trial_" + UUID.randomUUID().toString().take(12)
+        val chatRequest = com.nekobot.app.data.local.ai.ChatRequest.forLocal(
+            sessionId = scopeId,
+            content = input,
+            userId = "local-user",
+            metadata = mapOf("session_mode" to "character")
+        )
+        val identity = com.nekobot.app.data.local.ai.CharacterIdentity(
+            characterId = charId,
+            targetId = "local-user",
+            scopeId = scopeId,
+            relationshipTargetId = "trial_rel_" + scopeId,
+            channel = "local"
+        )
+        val userName = statelessUserName()
+        val charName = profile.name.ifBlank { "角色" }
+        val baseHistory = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts.normalizeTurns(
+            historyTurns.map { (r, c) ->
+                val mapped = if (r.equals("human", true)) "user" else if (r.equals("ai", true)) "assistant" else r
+                mapped to c
+            }
+        )
+        val recentForMatch = baseHistory.takeLast(20).map { (r, c) -> mapOf("role" to r, "content" to c) }
+        val turn = runCatching {
+            trialRuntime.beforeTurn(
+                chatRequest = chatRequest,
+                identity = identity,
+                recentMessages = recentForMatch,
+                allowSharedMemory = false,
+                fusedCompanion = false
+            )
+        }.getOrNull()
+        val baseSystem = turn?.promptText?.takeIf { it.isNotBlank() }
+            ?: com.nekobot.app.data.local.ai.LocalPromptBuilder.build(
+                session = LocalSessionEntity(
+                    id = scopeId, name = charName, characterId = charId,
+                    systemPrompt = draft.systemPrompt, firstMessage = draft.firstMessage,
+                    scenario = draft.scenario, senderName = charName, sessionMode = "character",
+                    createdAt = nowIso(), updatedAt = nowIso()
+                ),
+                character = null,
+                history = emptyList(),
+                userInput = input,
+                worldBookEntries = emptyList()
+            ).firstOrNull { it["role"] == "system" }?.get("content") as? String
+            ?: ""
+        val systemWithName = listOf("【角色名称】\n$charName", baseSystem)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+        val systemText = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+            .applyMacros(systemWithName, userName, charName)
+        val tail = (baseHistory + listOf("user" to input)).map { (r, c) ->
+            mapOf(
+                "role" to r,
+                "content" to com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+                    .applyMacros(c, userName, charName)
+            )
+        }
+        val depthPairs = turn?.worldBookDepthInjections.orEmpty()
+            .map { it.content to it.depth }
+        val promptMessages = buildStatelessPromptMessages(systemText, tail, depthPairs)
+        val sessionStub = LocalSessionEntity(
+            id = scopeId, name = charName, sessionMode = "character",
+            createdAt = nowIso(), updatedAt = nowIso()
+        )
+        val extra = buildStatelessExtra(activeModel, sessionStub, reasoningEffort)
+        val effectiveRequestTag = requestTag ?: ("trial_" + UUID.randomUUID().toString().replace("-", ""))
+        runStatelessRoleplayStream(
+            eventSessionId = effectiveRequestTag,
+            models = queue,
+            promptMessages = promptMessages,
+            extra = extra,
+            requestTag = effectiveRequestTag,
+            roleQueueCoordinator = failoverCoordinator.takeIf { configuredQueue != null },
+            reasoningEffort = reasoningEffort,
+            usageSessionId = null,
+            usageMessageId = null,
+            onPersist = { _, _, _, _, _, _ -> }
+        ).collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
+
+    private fun statelessUserName(): String =
+        ServiceContainer.prefs.username.trim().takeIf { it.isNotBlank() } ?: "用户"
+
+    private fun characterDisplayName(
+        session: LocalSessionEntity,
+        character: LocalCharacterEntity?
+    ): String =
+        character?.name?.takeIf { it.isNotBlank() }
+            ?: session.senderName?.takeIf { it.isNotBlank() }
+            ?: session.characterName?.takeIf { it.isNotBlank() }
+            ?: "角色"
+
+    private suspend fun buildStatelessExtra(
+        activeModel: LocalAiModelEntity,
+        session: LocalSessionEntity,
+        reasoningEffort: com.nekobot.app.data.model.ReasoningEffort
+    ): Map<String, Any?> = buildMap {
+        activeModel.temperature?.let { put("temperature", it) }
+        activeModel.maxTokens?.let { put("max_tokens", it) }
+        activeModel.topP?.let { put("top_p", it) }
+        com.nekobot.app.data.local.ai.putReasoningParams(this, reasoningEffort) {
+            ServiceContainer.prefs.customReasoningFor(
+                db.dbName, session.id, session.companionMode, session.sessionMode
+            )
+        }
+    }
+
+    private fun buildStatelessPromptMessages(
+        systemText: String,
+        tail: List<Map<String, String>>,
+        depthInjections: List<Pair<String, Int>>
+    ): List<Map<String, Any>> {
+        val turns: List<Map<String, Any>> = tail.map { mapOf("role" to it["role"].orEmpty(), "content" to it["content"].orEmpty()) }
+        val withDepth = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+            .applyDepthInjections(turns, depthInjections)
+        return if (systemText.isBlank()) withDepth
+        else listOf(mapOf("role" to "system", "content" to systemText)) + withDepth
+    }
+
+    private suspend fun buildStatelessCharacterSystemPrompt(
+        session: LocalSessionEntity,
+        queryText: String,
+        recentHistory: List<Map<String, String>>,
+        beforeMessageId: String?,
+        userName: String,
+        charName: String
+    ): Pair<String, List<Pair<String, Int>>> {
+        val character = session.characterId?.let { characterDao.getById(it) }
+        val disabledKeys = session.disabledPromptKeys
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
+        val metadata = buildMap<String, Any> {
+            put("session_mode", session.sessionMode)
+            if (session.plotMode) put("plot_mode", true)
+            if (session.inheritCharacter) put(META_INHERIT_CHARACTER, true)
+            put("auto_state_interval", session.autoStateInterval)
+            if (disabledKeys.isNotEmpty()) put("disabled_prompt_keys", disabledKeys)
+            session.senderName?.takeIf { it.isNotBlank() }?.let { put("sender_name", it) }
+            if (!session.companionMode) session.userPersona?.takeIf { it.isNotBlank() }?.let { put("user_persona", it) }
+        }
+        val chatRequest = com.nekobot.app.data.local.ai.ChatRequest.forLocal(
+            sessionId = session.id,
+            content = queryText,
+            userId = "local-user",
+            metadata = metadata
+        )
+        var depthPairs: List<Pair<String, Int>> = emptyList()
+        val runtimePrompt: String? = if (character != null) {
+            val identity = com.nekobot.app.data.local.ai.CharacterIdentity(
+                characterId = character.id,
+                targetId = "local-user",
+                scopeId = session.id,
+                relationshipTargetId = sessionRelationshipTargetId(session.id),
+                channel = "local"
+            )
+            val sceneTurn = if (session.sessionMode == "character" && !session.companionMode &&
+                !TemporarySession.isTemporary(session.id)
+            ) {
+                runCatching { scenes.beforeTurn(session.id, beforeMessageId) }.getOrNull()
+                    ?.let { com.nekobot.app.data.local.ai.SceneTurn(it) }
+            } else null
+            val turn = runCatching {
+                characterRuntime.beforeTurn(
+                    chatRequest = chatRequest,
+                    identity = identity,
+                    recentMessages = recentHistory,
+                    allowSharedMemory = !session.usesCompanionMemory(),
+                    fusedCompanion = session.companionMode,
+                    sceneTurn = sceneTurn
+                )
+            }.getOrNull()
+            if (turn != null) {
+                depthPairs = turn.worldBookDepthInjections.map { it.content to it.depth }
+            }
+            turn?.promptText
+        } else null
+
+        val worldBooks = if (shouldInjectWorldBooks(session.sessionMode, session.inheritCharacter)) {
+            runCatching { loadWorldBookEntries(session.characterId) }.getOrDefault(emptyList())
+        } else emptyList()
+        val fallbackPrompt = if (runtimePrompt.isNullOrBlank()) {
+            LocalPromptBuilder.build(
+                session = session,
+                character = character,
+                history = emptyList(),
+                userInput = queryText,
+                worldBookEntries = worldBooks
+            ).filter { it["role"] == "system" }
+                .joinToString("\n\n") { it["content"].toString() }
+                .takeIf { it.isNotBlank() }
+        } else null
+
+        val sessionOverride = session.systemPrompt?.takeIf {
+            it.isNotBlank() && it != character?.systemPrompt
+        }
+        val customPromptsText = LocalPromptBuilder.parseCustomPrompts(session.customPrompts)
+            .map { (title, content) -> if (title.isNotBlank()) "[$title]\n$content" else content }
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+            .takeIf { it.isNotBlank() }
+        val personaText = if (!session.companionMode && !session.userPersona.isNullOrBlank()) {
+            "玩家人设／背景（据此理解玩家的身份、姓名、偏好与处境；称呼或提及玩家时，使用这份描述中给出的名字，不要使用“用户”等泛称）：\n${session.userPersona}"
+        } else null
+        val combined = listOfNotNull(sessionOverride, runtimePrompt ?: fallbackPrompt, customPromptsText, personaText)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n\n")
+        return com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+            .applyMacros(combined, userName, charName) to depthPairs
+    }
+
+    /**
+     * 通用无落库流式执行器：透传流式分片，在 `StreamEnd` 前先执行 [onPersist] 再向下游发 `StreamEnd`，
+     * 保证 UI 收到结束事件刷新数据库时新内容已提交。
+     */
+    private fun runStatelessRoleplayStream(
+        eventSessionId: String,
+        models: List<LocalAiModelEntity>,
+        promptMessages: List<Map<String, Any>>,
+        extra: Map<String, Any?>,
+        requestTag: String,
+        roleQueueCoordinator: FailoverCoordinator?,
+        reasoningEffort: com.nekobot.app.data.model.ReasoningEffort,
+        usageSessionId: String?,
+        usageMessageId: String?,
+        onPersist: suspend (
+            content: String,
+            reasoning: String,
+            inputTokens: Int?,
+            outputTokens: Int?,
+            modelDisplay: String,
+            durationMs: Double
+        ) -> Unit
+    ): Flow<RealtimeEvent> = flow {
+        if (models.isEmpty()) {
+            emit(RealtimeEvent.Error(ServiceContainer.getString(R.string.rp_no_chat_model)))
+            emit(RealtimeEvent.StreamEnd(eventSessionId))
+            return@flow
+        }
+        val fullContent = StringBuilder()
+        val fullReasoning = StringBuilder()
+        var inputTokens: Int? = null
+        var outputTokens: Int? = null
+        var cachedInputTokens: Int? = null
+        var cacheWriteTokens: Int? = null
+        var usedModelId: String? = null
+        var modelDisplayName: String? = null
+        val streamStartNano = System.nanoTime()
+        var firstChunkNano: Long? = null
+        var finished = false
+
+        suspend fun finishOnce() {
+            if (finished) return
+            finished = true
+            val content = fullContent.toString().trim()
+            if (content.isNotEmpty()) {
+                val usedModel = models.firstOrNull { it.id == usedModelId } ?: models.first()
+                val usage = resolveLocalTokenUsage(
+                    usage = buildMap {
+                        inputTokens?.let { put("prompt", it) }
+                        outputTokens?.let { put("completion", it) }
+                        cachedInputTokens?.let { put("cached_prompt", it) }
+                        cacheWriteTokens?.let { put("cache_write", it) }
+                    },
+                    messages = promptMessages,
+                    outputText = content
+                )
+                val durationMs = (System.nanoTime() - streamStartNano) / 1_000_000.0
+                onPersist(
+                    content,
+                    fullReasoning.toString(),
+                    usage.inputTokens,
+                    usage.outputTokens,
+                    modelDisplayName ?: usedModel.name,
+                    durationMs
+                )
+                if (usageSessionId != null &&
+                    ((usage.inputTokens ?: 0) > 0 || (usage.outputTokens ?: 0) > 0)
+                ) {
+                    appendTokenUsageRecord(
+                        sessionId = usageSessionId,
+                        model = modelDisplayName ?: usedModel.name,
+                        actualModel = usedModel.model,
+                        inputTokens = usage.inputTokens ?: 0,
+                        outputTokens = usage.outputTokens ?: 0,
+                        timestamp = nowIso(),
+                        estimated = usage.estimated,
+                        messageId = usageMessageId,
+                        durationMs = durationMs,
+                        ttftMs = firstChunkNano?.let { (it - streamStartNano) / 1_000_000.0 } ?: durationMs,
+                        provider = usedModel.provider,
+                        inputPricePerMillion = usedModel.inputPrice,
+                        outputPricePerMillion = usedModel.outputPrice,
+                        cachedInputTokens = usage.cachedInputTokens,
+                        cacheWriteTokens = usage.cacheWriteTokens,
+                        cacheReadPricePerMillion = usedModel.cacheReadPrice,
+                        cacheWritePricePerMillion = usedModel.cacheWritePrice
+                    )
+                }
+            }
+        }
+
+        aiClient.chatStreamWithFailover(
+            models = models,
+            messages = promptMessages,
+            extra = extra,
+            requiredContextTokens = estimateLocalMessagesTokens(promptMessages),
+            requestTag = requestTag,
+            roleQueueCoordinator = roleQueueCoordinator
+        ).collect { event ->
+            when (event) {
+                is RealtimeEvent.StreamStart -> {
+                    if (roleQueueCoordinator != null) {
+                        fullContent.setLength(0)
+                        fullReasoning.setLength(0)
+                        firstChunkNano = null
+                    }
+                    emit(event)
+                }
+                is RealtimeEvent.StreamChunk -> {
+                    if (fullContent.isEmpty()) firstChunkNano = System.nanoTime()
+                    fullContent.append(event.chunk)
+                    emit(event)
+                }
+                is RealtimeEvent.ReasoningChunk -> {
+                    if (reasoningEffort != com.nekobot.app.data.model.ReasoningEffort.NONE) {
+                        fullReasoning.append(event.chunk)
+                    }
+                    emit(event)
+                }
+                is RealtimeEvent.Usage -> {
+                    inputTokens = event.inputTokens
+                    outputTokens = event.outputTokens
+                    cachedInputTokens = event.cachedInputTokens
+                    cacheWriteTokens = event.cacheWriteTokens
+                    usedModelId = event.modelId
+                    modelDisplayName = event.modelDisplayName
+                    emit(event)
+                }
+                is RealtimeEvent.StreamEnd -> {
+                    if (!finished) {
+                        finishOnce()
+                        emit(RealtimeEvent.StreamEnd(eventSessionId))
+                    }
+                }
+                else -> emit(event)
+            }
+        }
+        if (!finished) {
+            finishOnce()
+            emit(RealtimeEvent.StreamEnd(eventSessionId))
+        }
+    }.flowOn(Dispatchers.IO)
+
+    /** 把续写正文合并进消息当前正文及当前候选行，避免切换 swipes 后丢失续写部分。 */
+    private suspend fun appendContinuationToMessage(
+        sessionId: String,
+        messageId: String,
+        continuation: String,
+        reasoning: String,
+        modelDisplay: String,
+        inputTokens: Int?,
+        outputTokens: Int?,
+        durationMs: Double
+    ) = withContext(Dispatchers.IO) {
+        val entity = messageDao.getById(messageId) ?: return@withContext
+        if (entity.sessionId != sessionId || entity.role != "assistant") return@withContext
+        val cleanContinuation = continuation.replace("<||>", "\n\n").trim()
+        if (cleanContinuation.isEmpty()) return@withContext
+        val combined = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
+            .joinContinuation(entity.content.orEmpty(), cleanContinuation)
+        val combinedReasoning = listOfNotNull(
+            entity.reasoningContent?.takeIf { it.isNotBlank() },
+            reasoning.takeIf { it.isNotBlank() }
+        ).joinToString("\n\n").takeIf { it.isNotBlank() }
+        val now = nowIso()
+        historyCopyMutationLock.withLock {
+            invalidateHistoryCopy(sessionId)
+            messageDao.updateAfterContinuation(
+                id = messageId,
+                content = combined,
+                reasoningContent = combinedReasoning,
+                model = modelDisplay.ifBlank { entity.model },
+                inputTokens = inputTokens ?: entity.inputTokens,
+                outputTokens = outputTokens ?: entity.outputTokens,
+                durationMs = durationMs.takeIf { it > 0 } ?: entity.durationMs
+            )
+            val currentIndex = entity.variantIndex
+            if (messageVariantDao.countByMessage(messageId) > 0) {
+                messageVariantDao.getByIndex(messageId, currentIndex)?.let { variant ->
+                    messageVariantDao.upsert(
+                        variant.copy(
+                            content = combined,
+                            reasoningContent = combinedReasoning,
+                            model = modelDisplay.ifBlank { variant.model },
+                            inputTokens = inputTokens ?: variant.inputTokens,
+                            outputTokens = outputTokens ?: variant.outputTokens,
+                            durationMs = durationMs.takeIf { it > 0 } ?: variant.durationMs
+                        )
+                    )
+                }
+            }
+            invalidateCompactedSummaryAfterSourceChange(sessionId, messageId, sourceDeleted = false)
+        }
+        sessionDao.getById(sessionId)?.let { session ->
+            sessionDao.touch(
+                session.id,
+                lastMessage = messageDao.listRecentRows(session.id, 4)
+                    .map { it.message }.firstOrNull { !it.isAgentContextSummary() }
+                    ?.content?.take(200).orEmpty(),
+                count = messageDao.countBySession(session.id),
+                updatedAt = now
+            )
+        }
+    }
 
     /**
      * 从最后一个 Agent 安全检查点继续；若尚无已完成工具批次，则复用原用户消息重新执行。
@@ -12230,14 +12916,17 @@ ${AiOutputLanguage.directive()}
                 throw IllegalArgumentException("角色卡缺少 name 字段")
             }
 
+            // 若卡片由本 App 导出，补齐 extensions.nekobot 中的特有字段，保证酒馆格式往返不丢设定
+            val mergedPreset = com.nekobot.app.data.local.card.TavernCardMapper
+                .mergeNekobotExtensions(preset, normalizedJson)
             // 立绘优先级：ZIP 内立绘 > PNG 自身（SillyTavern 嵌入式角色卡的 PNG 即角色图像）> 原有 portrait 字段
             val finalPreset = when {
-                portraitPath != null -> preset.copy(portrait = portraitPath)
+                portraitPath != null -> mergedPreset.copy(portrait = portraitPath)
                 pngBytesForPortrait != null -> {
                     val pngPortraitPath = savePortraitLocal(pngBytesForPortrait, "png")
-                    preset.copy(portrait = pngPortraitPath)
+                    mergedPreset.copy(portrait = pngPortraitPath)
                 }
-                else -> preset
+                else -> mergedPreset
             }
             // 保存到数据库（新建 id）
             upsertCharacter(finalPreset.copy(id = null))
@@ -12250,74 +12939,7 @@ ${AiOutputLanguage.directive()}
      * @return 解码后的 JSON 字符串；非 PNG 或未找到 chunk 时返回 null
      */
     internal fun extractCharacterJsonFromPng(bytes: ByteArray): String? {
-        // PNG 签名: 89 50 4E 47 0D 0A 1A 0A
-        val pngSig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
-        if (bytes.size < pngSig.size || !bytes.copyOfRange(0, pngSig.size).contentEquals(pngSig)) {
-            return null  // 不是 PNG
-        }
-        var offset = pngSig.size
-        var foundV3: String? = null
-        var foundV2: String? = null
-        while (offset + 8 <= bytes.size) {
-            // 4 字节长度（大端）
-            val length = ((bytes[offset].toInt() and 0xFF) shl 24) or
-                         ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
-                         ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
-                         (bytes[offset + 3].toInt() and 0xFF)
-            offset += 4
-            // 4 字节 chunk 类型
-            if (offset + 4 > bytes.size) break
-            val type = String(bytes, offset, 4, Charsets.US_ASCII)
-            offset += 4
-            if (length < 0 || offset + length + 4 > bytes.size) break  // 截断或非法
-            val data = bytes.copyOfRange(offset, offset + length)
-            offset += length + 4  // 跳过数据 + 4 字节 CRC
-
-            if (type == "tEXt") {
-                // tEXt chunk: keyword\0text（均为 Latin-1/ASCII）
-                val nullIdx = data.indexOf(0.toByte())
-                if (nullIdx > 0) {
-                    val keyword = String(data, 0, nullIdx, Charsets.US_ASCII)
-                    val text = String(data, nullIdx + 1, data.size - nullIdx - 1, Charsets.US_ASCII)
-                    when (keyword) {
-                        "ccv3" -> foundV3 = text
-                        "chara" -> foundV2 = text
-                    }
-                }
-            } else if (type == "iTXt") {
-                // iTXt chunk（国际化文本）：keyword\0 compressionFlag compressionMethod langTag\0 translatedKeyword\0 text
-                // SillyTavern 角色卡一般用 tEXt，此处兼容处理未压缩的 iTXt chara/ccv3
-                val nullIdx = data.indexOf(0.toByte())
-                if (nullIdx > 0) {
-                    val keyword = String(data, 0, nullIdx, Charsets.US_ASCII)
-                    if (keyword == "ccv3" || keyword == "chara") {
-                        // compressionFlag 在 nullIdx+1，compressionMethod 在 nullIdx+2
-                        if (nullIdx + 2 < data.size && data[nullIdx + 1].toInt() == 0) {
-                            // 跳过 langTag 和 translatedKeyword（各以 \0 结尾）
-                            var p = nullIdx + 3
-                            // langTag
-                            while (p < data.size && data[p].toInt() != 0) p++
-                            p++ // 跳过 \0
-                            // translatedKeyword
-                            while (p < data.size && data[p].toInt() != 0) p++
-                            p++ // 跳过 \0
-                            if (p < data.size) {
-                                val text = String(data, p, data.size - p, Charsets.UTF_8)
-                                if (keyword == "ccv3") foundV3 = text else foundV2 = text
-                            }
-                        }
-                    }
-                }
-            }
-            if (foundV3 != null) break  // v3 优先，找到即停
-        }
-        val base64 = foundV3 ?: foundV2 ?: return null
-        return try {
-            val decoded = java.util.Base64.getDecoder().decode(base64)
-            String(decoded, Charsets.UTF_8)
-        } catch (e: Exception) {
-            null
-        }
+        return com.nekobot.app.data.local.card.TavernPngCodec.extractCharacterJson(bytes)
     }
 
     /**

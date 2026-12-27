@@ -31,6 +31,18 @@ data class MessageTtsUiState(
     val error: String? = null
 )
 
+/** 气泡内就地生成的两种操作：定向重抽与续写。 */
+enum class RoleplayInPlaceKind {
+    REROLL,
+    CONTINUATION
+}
+
+/** 正在目标气泡内生成的轻量状态，用于在等待首个分片时显示对应的加载提示。 */
+data class RoleplayInPlaceProgress(
+    val messageId: String,
+    val kind: RoleplayInPlaceKind
+)
+
 /**
  * 本地后台手动压缩的结果事件。
  *
@@ -235,6 +247,8 @@ class ChatSessionState(
     // ============ 跨 VM 共享的 UI 状态 ============
     val messages = MutableStateFlow<List<Message>>(emptyList())
     val sending = MutableStateFlow(false)
+    /** 目标气泡内的定向重抽/续写进行状态；结束时清空，界面据此在气泡内显示加载动画。 */
+    val inPlaceRoleplay = MutableStateFlow<RoleplayInPlaceProgress?>(null)
 
     // ============ 聊天历史分页 ============
     /**

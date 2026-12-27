@@ -344,6 +344,23 @@ interface MessageDao {
     @Query("UPDATE local_messages SET content = :content WHERE id = :id")
     suspend fun updateContent(id: String, content: String)
 
+    /** 续写落库：正文追加后旧语音作废，同步本条消息展示的 token / 耗时统计。 */
+    @Query(
+        "UPDATE local_messages SET content = :content, reasoning_content = :reasoningContent, " +
+            "model = :model, input_tokens = :inputTokens, output_tokens = :outputTokens, " +
+            "duration_ms = :durationMs, audio_url = NULL, audio_updated_at = NULL " +
+            "WHERE id = :id"
+    )
+    suspend fun updateAfterContinuation(
+        id: String,
+        content: String,
+        reasoningContent: String?,
+        model: String?,
+        inputTokens: Int?,
+        outputTokens: Int?,
+        durationMs: Double?
+    )
+
     /** 软删除 / 恢复单条消息。 */
     @Query("UPDATE local_messages SET deleted = :deleted WHERE id = :id")
     suspend fun updateDeleted(id: String, deleted: Boolean)

@@ -1603,6 +1603,7 @@ class LocalAiClient(
                     messages = messages,
                     stream = true,
                     extra = extra,
+                    requestTag = requestTag,
                     onCompatibilityRetry = { retried ->
                         emit(
                             RealtimeEvent.ModelRecovery(

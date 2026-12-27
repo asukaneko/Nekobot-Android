@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 角色扮演酒馆补全：定向重抽、续写、角色卡试聊与酒馆格式导出 -->
+<resources>
+    <string name="rp_directed_reroll">Directed reroll</string>
+    <string name="rp_directed_reroll_hint">e.g. Colder tone, fewer action descriptions</string>
+    <string name="rp_rerolling">Rerolling…</string>
+    <string name="rp_continue_writing">Continue writing</string>
+    <string name="rp_continuing">Continuing…</string>
+    <string name="rp_continue_failed">Continuation failed</string>
+    <string name="rp_feature_local_only">Available in local mode only</string>
+    <string name="rp_no_chat_model">No chat model configured</string>
+    <string name="rp_stop">Stop</string>
+    <string name="rp_send">Send</string>
+    <string name="character_export_title">Export character card</string>
+    <string name="character_export_source_tavern">SillyTavern format</string>
+    <string name="character_export_source_nekobot">Nekobot format</string>
+    <string name="character_export_tavern_png">Character PNG (.png)</string>
+    <string name="character_export_tavern_v2">V2 JSON (.json)</string>
+    <string name="character_export_tavern_v3">V3 JSON (.json)</string>
+    <string name="character_export_nekobot_json">Nekobot JSON (.json)</string>
+    <string name="character_trial_chat">Test chat</string>
+    <string name="character_trial_reset">Restart test chat</string>
+    <string name="character_trial_hint">Uses current edits; never saved to sessions</string>
+    <string name="character_trial_input_hint">Type a message…</string>
+    <string name="character_trial_failed">Test chat failed</string>
+</resources>
