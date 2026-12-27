@@ -1,5 +1,7 @@
 package com.nekobot.app.data.repository
 
+import com.nekobot.app.data.model.RoleplayScene
+import com.nekobot.app.data.model.SceneView
 import app.lianxu.independent.RoleLink
 import com.google.gson.Gson
 import com.google.gson.JsonArray
@@ -142,6 +144,15 @@ class UnifiedRepository(
     private val gson = Gson()
     private val isLocal: Boolean get() = prefs.isLocalMode
     private val skillPackageDownloader = SkillPackageDownloader()
+    fun observeScene(id: String): Flow<SceneView?> =
+        if (isLocal) local.scenes.observe(id) else kotlinx.coroutines.flow.flowOf(null)
+
+    suspend fun editScene(view: SceneView, scene: RoleplayScene): Boolean =
+        isLocal && local.scenes.edit(view, scene)
+
+    suspend fun sceneHistory(id: String): List<RoleplayScene> =
+        if (isLocal) local.scenes.history(id) else emptyList()
+
     private val localWebDav by lazy {
         LocalWebDavBackupManager(
             requireNotNull(appContext) { "本地 WebDAV 备份需要应用上下文" },

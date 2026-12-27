@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scene_title">현재 장면</string>
+    <string name="scene_enable">장면 표시줄 켜기</string>
+    <string name="scene_disable">장면 표시줄 끄기</string>
+    <string name="scene_location">장소</string>
+    <string name="scene_time">이야기 시간</string>
+    <string name="scene_weather">날씨</string>
+    <string name="scene_mood">기분</string>
+    <string name="scene_activity">행동</string>
+    <string name="scene_outfit">옷차림</string>
+    <string name="scene_people">등장인물</string>
+    <string name="scene_distance">거리</string>
+    <string name="scene_interval">%1$d턴마다 장면 확인</string>
+    <string name="scene_each">매 턴 장면 확인</string>
+    <string name="scene_manual">자동 평가 꺼짐</string>
+    <string name="scene_lock">%1$s 잠금</string>
+    <string name="scene_unlock">%1$s 잠금 해제</string>
+    <string name="scene_hide">%1$s 숨기기</string>
+    <string name="scene_show">%1$s 표시</string>
+    <string name="scene_hint">잠근 값은 유지되고 숨긴 항목도 답변에 반영됩니다.</string>
+    <string name="scene_custom">사용자 지정 항목</string>
+    <string name="scene_history">최근 장면</string>
+    <string name="scene_empty">장면 기록 없음</string>
+    <string name="scene_restore">장면 불러오기</string>
+    <string name="scene_changed">장면이 변경되었습니다. 편집기를 다시 여세요.</string>
+    <string name="scene_save_failed">장면 저장 실패</string>
+    <string name="scene_expand">장면 펼치기</string>
+    <string name="scene_collapse">장면 접기</string>
+    <string name="scene_history_failed">장면 기록을 불러오지 못했습니다</string>
+</resources>

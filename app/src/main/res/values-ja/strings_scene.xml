@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scene_title">現在のシーン</string>
+    <string name="scene_enable">シーンバーをオン</string>
+    <string name="scene_disable">シーンバーをオフ</string>
+    <string name="scene_location">場所</string>
+    <string name="scene_time">作中時刻</string>
+    <string name="scene_weather">天気</string>
+    <string name="scene_mood">気分</string>
+    <string name="scene_activity">行動</string>
+    <string name="scene_outfit">服装</string>
+    <string name="scene_people">登場人物</string>
+    <string name="scene_distance">距離</string>
+    <string name="scene_interval">%1$d ターンごとに判定</string>
+    <string name="scene_each">毎ターン判定</string>
+    <string name="scene_manual">自動判定オフ</string>
+    <string name="scene_lock">%1$sを固定</string>
+    <string name="scene_unlock">%1$sの固定を解除</string>
+    <string name="scene_hide">%1$sを隠す</string>
+    <string name="scene_show">%1$sを表示</string>
+    <string name="scene_hint">固定した値は変わりません。非表示でも返信に反映されます。</string>
+    <string name="scene_custom">カスタム項目</string>
+    <string name="scene_history">最近のシーン</string>
+    <string name="scene_empty">履歴はありません</string>
+    <string name="scene_restore">シーンを読み込む</string>
+    <string name="scene_changed">シーンが変わりました。編集画面を開き直してください。</string>
+    <string name="scene_save_failed">シーンを保存できませんでした</string>
+    <string name="scene_expand">シーンを展開</string>
+    <string name="scene_collapse">シーンを折りたたむ</string>
+    <string name="scene_history_failed">シーン履歴を読み込めませんでした</string>
+</resources>

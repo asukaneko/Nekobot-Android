@@ -63,6 +63,7 @@ class PipelineContext(
     // === 角色运行时 ===
     /** 角色运行时本轮上下文 */
     var characterTurn: CharacterTurnContext? = null
+    var sceneTurn: SceneTurn? = null
 
     // === PromptStack ===
     /** 本轮提示词栈 */

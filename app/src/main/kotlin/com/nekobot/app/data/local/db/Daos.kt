@@ -12,8 +12,49 @@ import com.nekobot.app.data.local.security.LocalDatabaseSecrets
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
+data class SceneFrameRow(
+    val id: String,
+    @androidx.room.ColumnInfo(name = "variant_index") val variant: Int,
+    @androidx.room.ColumnInfo(name = "scene_frames") val frames: String
+)
+
+data class SceneRow(
+    val sessionId: String, val settings: String?, val interval: Int,
+    val messageId: String?, val variant: Int?, val frames: String?
+)
+
+// 重抽从目标消息之前读取。用 rowid 区分同一时间写入的消息，与历史分页顺序一致。
+private const val SCENE_QUERY = """
+    SELECT s.id AS sessionId, s.scene_settings AS settings, s.auto_state_interval AS interval,
+           m.id AS messageId, m.variant_index AS variant, m.scene_frames AS frames
+    FROM local_sessions s LEFT JOIN local_messages m ON m.id = (
+        SELECT r.id FROM local_messages r WHERE r.session_id = s.id AND r.deleted = 0
+        AND r.role = 'assistant' AND r.scene_frames IS NOT NULL
+        AND (:beforeId IS NULL OR (r.created_at, r.rowid) <
+            (SELECT created_at, rowid FROM local_messages WHERE id = :beforeId AND session_id = s.id))
+        ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1
+    ) WHERE s.id = :sessionId AND s.session_mode = 'character' AND s.companion_mode = 0
+    AND s.character_id IS NOT NULL AND s.character_id != ''
+"""
+
 @Dao
 interface SessionDao {
+    @Query(SCENE_QUERY)
+    fun observeScene(sessionId: String, beforeId: String? = null): Flow<SceneRow?>
+
+    @Query(SCENE_QUERY)
+    suspend fun scene(sessionId: String, beforeId: String? = null): SceneRow?
+
+    @Query("UPDATE local_sessions SET scene_settings = :settings WHERE id = :sessionId")
+    suspend fun setSceneSettings(sessionId: String, settings: String)
+
+    @Query("UPDATE local_messages SET scene_frames = :frames WHERE id = :id AND deleted = 0")
+    suspend fun setSceneFrames(id: String, frames: String)
+
+    @Query("SELECT id, variant_index, scene_frames FROM local_messages WHERE session_id = :sessionId AND deleted = 0 AND role = 'assistant' AND scene_frames IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 60")
+    suspend fun sceneHistory(sessionId: String): List<SceneFrameRow>
+
+
     @androidx.room.RawQuery
     suspend fun listSummaries(query: androidx.sqlite.db.SupportSQLiteQuery): List<SessionSummaryRow>
 

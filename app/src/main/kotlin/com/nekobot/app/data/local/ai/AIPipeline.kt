@@ -574,6 +574,7 @@ class AIPipeline {
             }
 
             val turn = runtime.beforeTurn(ctx.chatRequest, identity, recentMessages,
+                sceneTurn = ctx.sceneTurn,
                 allowSharedMemory = ctx.metadata[META_COMPANION_MEMORY] != true,
                 fusedCompanion = ctx.metadata[META_FUSED_COMPANION] == true)
             ctx.characterTurn = turn
@@ -1499,6 +1500,7 @@ class AIPipeline {
 
         try {
             runtime.afterTurn(ctx.chatRequest, result.finalContent, turn,
+                sceneTurn = ctx.sceneTurn,
                 allowSharedMemory = ctx.metadata[META_COMPANION_MEMORY] != true)
         } catch (e: Exception) {
             com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_pipe_after_turn_error, e.message, throwable = e)

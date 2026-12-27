@@ -1163,7 +1163,11 @@ internal class LocalPipelineCallbacks(
                     // 生成耗时（毫秒）：气泡下方 tok/s 与 token 用量记录共用同一来源。
                     durationMs = durationMs,
                     // 本轮用过的模型与 Token 用量：消息详情据此展示用过哪些模型。
-                    modelUsage = modelUsageJson
+                    modelUsage = modelUsageJson,
+                    // 后台评估完成前先继承上一轮场景，手动编辑会落在本轮，避免修改上一条回复。
+                    sceneFrames = ctx.sceneTurn?.takeIf { ctx.error == null && !ctx.stoppedPrematurely }?.let {
+                        com.nekobot.app.data.local.SceneCodec.put(null, 0, it.initial)
+                    }
                 ))
                 if (session.usesCompanionMemory() && !session.usesFusedCompanionMemory() && ctx.error == null && !ctx.stoppedPrematurely) {
                     CompanionMemoryStore(db).recordLegacyClarificationQuestion(session, messageId)
@@ -1171,6 +1175,13 @@ internal class LocalPipelineCallbacks(
                 }
             }
 
+            ctx.sceneTurn?.let { turn ->
+                messageDao.getById(messageId)?.let { saved ->
+                    turn.messageId = messageId
+                    turn.variant = saved.variantIndex
+                    turn.originalFrames = saved.sceneFrames
+                }
+            }
             persistPendingGeneratedImages(messageId)
 
             val diagnosticReply = runCatching { messageDao.getById(variantTargetMessageId ?: messageId) }.getOrNull()

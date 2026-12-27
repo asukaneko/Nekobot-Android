@@ -369,6 +369,7 @@ fun ChatScreen(
     val temporarySession = com.nekobot.app.data.local.TemporarySession.isTemporary(sessionId)
     val groupCharacters by viewModel.groupCharacters.collectAsStateWithLifecycle()
     val sending by viewModel.sending.collectAsStateWithLifecycle()
+    val sceneView = rememberChatScene(viewModel, sessionId, session)
     val loading by viewModel.loading.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val toast by viewModel.toast.collectAsStateWithLifecycle()
@@ -1192,6 +1193,17 @@ fun ChatScreen(
                                     expanded = menuExpanded,
                                     onDismissRequest = { menuExpanded = false }
                                 ) {
+                                    if (sceneView != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(if (sceneView.scene.enabled)
+                                                R.string.scene_disable else R.string.scene_enable)) },
+                                            enabled = !sending,
+                                            onClick = {
+                                                menuExpanded = false
+                                                viewModel.editScene(sceneView, sceneView.scene.copy(enabled = !sceneView.scene.enabled))
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.chat_session_detail)) },
                                         onClick = {
@@ -1274,6 +1286,11 @@ fun ChatScreen(
                             containerColor = if (companionChat) companionChatPalette().background else MaterialTheme.colorScheme.background
                         )
                     )
+                }
+                if (!selectionMode && sceneView?.scene?.enabled == true) {
+                    androidx.compose.runtime.key(memoryDataRevision) {
+                        ChatSceneBar(sceneView, sending, viewModel::loadSceneHistory, viewModel::editScene)
+                    }
                 }
                 HorizontalDivider(
                     thickness = 0.5.dp,

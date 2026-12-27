@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scene_title">當前場景</string>
+    <string name="scene_enable">開啟場景列</string>
+    <string name="scene_disable">關閉場景列</string>
+    <string name="scene_location">地點</string>
+    <string name="scene_time">劇情時間</string>
+    <string name="scene_weather">天氣</string>
+    <string name="scene_mood">心情</string>
+    <string name="scene_activity">動作</string>
+    <string name="scene_outfit">穿著</string>
+    <string name="scene_people">在場人物</string>
+    <string name="scene_distance">距離</string>
+    <string name="scene_interval">每 %1$d 輪評估場景</string>
+    <string name="scene_each">每輪評估場景</string>
+    <string name="scene_manual">自動評估已關閉</string>
+    <string name="scene_lock">鎖定%1$s</string>
+    <string name="scene_unlock">解鎖%1$s</string>
+    <string name="scene_hide">隱藏%1$s</string>
+    <string name="scene_show">顯示%1$s</string>
+    <string name="scene_hint">鎖定後保持不變，隱藏僅影響顯示。</string>
+    <string name="scene_custom">自訂欄位</string>
+    <string name="scene_history">最近場景</string>
+    <string name="scene_empty">暫無場景紀錄</string>
+    <string name="scene_restore">載入場景</string>
+    <string name="scene_changed">場景已變更，請重新編輯</string>
+    <string name="scene_save_failed">場景儲存失敗</string>
+    <string name="scene_expand">展開場景</string>
+    <string name="scene_collapse">收合場景</string>
+    <string name="scene_history_failed">無法讀取場景紀錄</string>
+</resources>

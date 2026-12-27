@@ -443,6 +443,7 @@ class LocalRepository(
     /** 每个仓库实例唯一；同名 profile 覆盖重建后，旧协程也无法通过 active 检查。 */
     private val plotStoryOwner = Any()
     private val sessionDao = db.sessionDao()
+    internal val scenes = RoleplaySceneStore(db)
     internal val companionPrompts by lazy {
         CompanionPromptStore(db) { ServiceContainer.prefs.getCharacterThinkingSettings() }
     }
@@ -8618,6 +8619,12 @@ class LocalRepository(
         ctx.metadata["session_mode"] = session.sessionMode
         if (session.inheritCharacter) ctx.metadata[META_INHERIT_CHARACTER] = true
         ctx.metadata.putAll(internalMetadata)
+        if (character != null && session.sessionMode == "character" && !session.companionMode &&
+            !TemporarySession.isTemporary(sessionId) && internalMetadata["is_heartbeat"] != true) {
+            ctx.sceneTurn = scenes.beforeTurn(sessionId, variantTargetMessageId)?.let {
+                com.nekobot.app.data.local.ai.SceneTurn(it)
+            }
+        }
         if (!session.companionMode && session.sessionMode.equals("agent", ignoreCase = true)) {
             val promptLanguage = appContext?.let {
                 LocaleHelper.getEffectiveLocale(it, ServiceContainer.prefs.language).language
@@ -8782,6 +8789,19 @@ class LocalRepository(
                 pipelineJob.join()
             }
 
+            ctx.sceneTurn?.let { turn ->
+                if (!generationController.isStopped && ctx.error == null && !ctx.stoppedPrematurely &&
+                    ctx.finalContent.isNotBlank() && ctx.characterTurn != null) {
+                    try {
+                        scenes.record(sessionId, turn)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        LocalLogger.w(TAG, R.string.scene_save_failed)
+                    }
+                }
+            }
+
             // 会话自动命名：单会话角色保持姓名，不额外请求模型。
             if (
                 !session.companionMode && !generationController.isStopped &&
@@ -8880,7 +8900,7 @@ class LocalRepository(
                             },
                         summary = ctx.finalContent.take(500),
                         level = selectedChoice?.level ?: "normal",
-                        scene = turn?.state?.scene ?: emptyMap(),
+                        scene = turn?.state?.scene.orEmpty() + ctx.sceneTurn?.result?.values.orEmpty(),
                         stateSnapshot = turn?.state?.toDict() ?: emptyMap(),
                         relationshipSnapshot = turn?.relationship?.toDict() ?: emptyMap(),
                         parentNodeId = parent?.id,
@@ -8891,7 +8911,7 @@ class LocalRepository(
                         } else {
                             "proactive_chat"
                         },
-                        location = turn?.state?.scene?.get("location") as? String ?: "",
+                        location = ctx.sceneTurn?.result?.values?.get("location") ?: turn?.state?.scene?.get("location") as? String ?: "",
                         mood = turn?.state?.mood ?: ""
                     )
                     if (selectedChoice != null) manager.branchFrom(selectedChoice.id, node)

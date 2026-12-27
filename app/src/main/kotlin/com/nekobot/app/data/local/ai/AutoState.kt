@@ -62,7 +62,8 @@ class AutoState(
         assistantMessage: String,
         metadata: Map<String, Any> = emptyMap(),
         conversationId: String = "",
-        resultError: String? = null
+        resultError: String? = null,
+        sceneTurn: SceneTurn? = null
     ): Triple<CharacterState, RelationshipState, Boolean> {
         if (resultError != null) {
             com.nekobot.app.data.local.LocalLogger.d(TAG, R.string.log_astate_skip_result_error, resultError)
@@ -113,12 +114,29 @@ class AutoState(
         }
         com.nekobot.app.data.local.LocalLogger.i(TAG, R.string.log_astate_triggered, count, sessionInterval, key)
 
-        // 取出缓冲区
-        val turns = buffer.toList()
+        // 切换候选或重抽后，缓冲区可能含未选中的旧回复。以本次真正可见的对话为准。
+        val turns = if (sceneTurn == null) buffer.toList() else {
+            val recent = sceneTurn.history.mapNotNull { message ->
+                val role = message["role"] ?: return@mapNotNull null
+                if (role != "user" && role != "assistant") return@mapNotNull null
+                role to message["content"].orEmpty()
+            }.dropLastWhile { it.first == "user" && it.second == userMessage }
+            buildList {
+                var user = ""
+                for ((role, content) in recent) {
+                    if (role == "user") user = content
+                    else {
+                        add(mapOf("user" to user, "assistant" to content))
+                        user = ""
+                    }
+                }
+                add(buffer.last())
+            }.takeLast(STATE_TURN_WINDOW)
+        }
 
         // 调用 LLM 评估
         val adjustment = try {
-            callStateModel(turns, profile, state, relationship)
+            callStateModel(turns, profile, state, relationship, sceneTurn)
         } catch (e: Exception) {
             com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_astate_eval_error, e.message, throwable = e)
             turnCounters[key] = 0
@@ -138,6 +156,9 @@ class AutoState(
 
         // 应用调整
         val (newState, newRel) = applyAiAdjustment(state, relationship, adjustment)
+        if (sceneTurn != null) {
+            sceneTurn.result = sceneTurn.initial.advance(adjustment["scene"] as? Map<*, *>, newState.mood)
+        }
         return Triple(newState, newRel, true)
     }
 
@@ -158,7 +179,8 @@ class AutoState(
         turns: List<Map<String, String>>,
         profile: CharacterProfile,
         state: CharacterState,
-        relationship: RelationshipState
+        relationship: RelationshipState,
+        sceneTurn: SceneTurn?
     ): Map<String, Any> {
         val fallbackModel = if (failoverExecutor == null) aiModelProvider?.invoke() else null
         if (failoverExecutor == null && fallbackModel == null) {
@@ -166,14 +188,15 @@ class AutoState(
             return emptyMap()
         }
 
-        val currentSnapshot = mapOf(
+        val currentSnapshot = mutableMapOf<String, Any>(
             "mood" to state.mood,
             "mood_intensity" to state.moodIntensity,
             "energy" to state.energy,
             "relationship" to relationship.toDict()
         )
 
-        val systemPrompt = buildStateSystemPrompt()
+        if (sceneTurn != null) currentSnapshot["scene"] = sceneTurn.initial.values
+        val systemPrompt = buildStateSystemPrompt() + (sceneTurn?.let { "\n" + it.assessmentPrompt() } ?: "")
         val userPrompt = buildStateUserPrompt(profile.name, currentSnapshot, turns)
 
         val messages = listOf(

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scene_title">当前场景</string>
+    <string name="scene_enable">开启场景栏</string>
+    <string name="scene_disable">关闭场景栏</string>
+    <string name="scene_location">地点</string>
+    <string name="scene_time">剧情时间</string>
+    <string name="scene_weather">天气</string>
+    <string name="scene_mood">心情</string>
+    <string name="scene_activity">动作</string>
+    <string name="scene_outfit">穿着</string>
+    <string name="scene_people">在场人物</string>
+    <string name="scene_distance">距离</string>
+    <string name="scene_interval">每 %1$d 轮评估场景</string>
+    <string name="scene_each">每轮评估场景</string>
+    <string name="scene_manual">自动评估已关闭</string>
+    <string name="scene_lock">锁定%1$s</string>
+    <string name="scene_unlock">解锁%1$s</string>
+    <string name="scene_hide">隐藏%1$s</string>
+    <string name="scene_show">显示%1$s</string>
+    <string name="scene_hint">锁定后保持不变，隐藏仅影响显示。</string>
+    <string name="scene_custom">自定义字段</string>
+    <string name="scene_history">最近场景</string>
+    <string name="scene_empty">暂无场景记录</string>
+    <string name="scene_restore">载入场景</string>
+    <string name="scene_changed">场景已变化，请重新编辑</string>
+    <string name="scene_save_failed">场景保存失败</string>
+    <string name="scene_expand">展开场景</string>
+    <string name="scene_collapse">收起场景</string>
+    <string name="scene_history_failed">无法读取场景记录</string>
+</resources>

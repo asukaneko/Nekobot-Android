@@ -1,5 +1,7 @@
 package com.nekobot.app.ui.screens.chat
 
+import com.nekobot.app.data.model.RoleplayScene
+import com.nekobot.app.data.model.SceneView
 import com.nekobot.app.data.local.LocalSlashCommands
 
 import androidx.compose.animation.AnimatedVisibility
@@ -367,6 +369,32 @@ class ChatViewModel : BaseViewModel() {
 
     private val _session = MutableStateFlow<Session?>(null)
     val session: StateFlow<Session?> = _session.asStateFlow()
+
+    fun observeScene(id: String) = unified.observeScene(id)
+
+    suspend fun loadSceneHistory(id: String): List<RoleplayScene> = try {
+        unified.sceneHistory(id)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        showError(string(R.string.scene_history_failed))
+        emptyList()
+    }
+
+    fun editScene(original: SceneView, updated: RoleplayScene, saved: () -> Unit = {}) {
+        if (currentSessionId != original.sessionId || !isLocalMode) return
+        val repository = unified
+        viewModelScope.launch {
+            try {
+                if (repository.editScene(original, updated)) saved()
+                else showError(string(R.string.scene_changed))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showError(string(R.string.scene_save_failed))
+            }
+        }
+    }
     private val _savingChatSettings = MutableStateFlow(false)
     val savingChatSettings = _savingChatSettings.asStateFlow()
 

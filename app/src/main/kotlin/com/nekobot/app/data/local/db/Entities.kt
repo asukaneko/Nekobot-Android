@@ -104,7 +104,9 @@ data class LocalSessionEntity(
     /** 用户明确重命名后的本会话展示标题；不改变绑定角色的身份。 */
     @ColumnInfo(name = "list_title_override", defaultValue = "NULL") val listTitleOverride: String? = null,
     /** 所属工作集 ID；为空表示没有工作集（使用自己的独立工作区）。 */
-    @ColumnInfo(name = "workspace_set_id") val workspaceSetId: String? = null
+    @ColumnInfo(name = "workspace_set_id") val workspaceSetId: String? = null,
+    /** 开局场景与本会话的锁定、隐藏、自定义字段。 */
+    @ColumnInfo(name = "scene_settings") val sceneSettings: String? = null
 )
 
 /**
@@ -179,7 +181,9 @@ data class LocalMessageEntity(
      */
     @ColumnInfo(name = "variant_index", defaultValue = "0") val variantIndex: Int = 0,
     /** swipes 候选总数；0 或 1 表示该消息只有一份内容，界面不展示切换器。 */
-    @ColumnInfo(name = "variant_count", defaultValue = "0") val variantCount: Int = 0
+    @ColumnInfo(name = "variant_count", defaultValue = "0") val variantCount: Int = 0,
+    /** 按候选下标保存的场景快照，随消息分叉、删除和恢复。 */
+    @ColumnInfo(name = "scene_frames") val sceneFrames: String? = null
 )
 
 /**

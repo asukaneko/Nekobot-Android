@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scene_title">Current scene</string>
+    <string name="scene_enable">Enable scene bar</string>
+    <string name="scene_disable">Disable scene bar</string>
+    <string name="scene_location">Location</string>
+    <string name="scene_time">Story time</string>
+    <string name="scene_weather">Weather</string>
+    <string name="scene_mood">Mood</string>
+    <string name="scene_activity">Action</string>
+    <string name="scene_outfit">Outfit</string>
+    <string name="scene_people">Present</string>
+    <string name="scene_distance">Distance</string>
+    <string name="scene_interval">Scene check every %1$d turns</string>
+    <string name="scene_each">Scene check every turn</string>
+    <string name="scene_manual">Auto assessment off</string>
+    <string name="scene_lock">Lock %1$s</string>
+    <string name="scene_unlock">Unlock %1$s</string>
+    <string name="scene_hide">Hide %1$s</string>
+    <string name="scene_show">Show %1$s</string>
+    <string name="scene_hint">Locked values stay fixed. Hidden fields still guide replies.</string>
+    <string name="scene_custom">Custom field</string>
+    <string name="scene_history">Recent scenes</string>
+    <string name="scene_empty">No scenes yet</string>
+    <string name="scene_restore">Load scene</string>
+    <string name="scene_changed">Scene changed. Reopen the editor.</string>
+    <string name="scene_save_failed">Could not save scene</string>
+    <string name="scene_expand">Expand scene</string>
+    <string name="scene_collapse">Collapse scene</string>
+    <string name="scene_history_failed">Could not load recent scenes</string>
+</resources>

@@ -129,7 +129,8 @@ class CharacterRuntime(
         identity: CharacterIdentity,
         recentMessages: List<Map<String, String>> = emptyList(),
         allowSharedMemory: Boolean = true,
-        fusedCompanion: Boolean = false
+        fusedCompanion: Boolean = false,
+        sceneTurn: SceneTurn? = null
     ): CharacterTurnContext {
         // 1. 读取角色卡
         val profile = getProfile(identity)
@@ -137,6 +138,8 @@ class CharacterRuntime(
         // 2. 读取或创建状态
         val state = getOrCreateState(identity, profile)
         ensureCurrentActivity(state)
+        sceneTurn?.history = recentMessages.takeLast(8)
+        val projected = sceneTurn?.project(state) ?: state
 
         // 3. 读取或创建关系
         val relationship = getOrCreateRelationship(identity, profile)
@@ -145,10 +148,10 @@ class CharacterRuntime(
         val memories = if (allowSharedMemory) searchMemories(identity, chatRequest.content) else emptyList()
 
         // 5. 分析信号
-        val signals = SignalAnalyzer.analyze(chatRequest.content, state, relationship)
+        val signals = SignalAnalyzer.analyze(chatRequest.content, projected, relationship)
 
         // 6. 生成反应计划
-        val plan = ReactionPlanner.plan(profile, state, relationship, memories, signals, chatRequest.content)
+        val plan = ReactionPlanner.plan(profile, projected, relationship, memories, signals, chatRequest.content)
 
         // 7. 世界书匹配。Agent 是通用工具会话，即使意外绑定了角色也不注入世界书；
         //    开启「继承完整角色能力」的 Agent 会话例外（按角色会话处理）。
@@ -161,7 +164,7 @@ class CharacterRuntime(
             matchWorldBooks(
                 identity,
                 chatRequest.content,
-                state,
+                projected,
                 relationship,
                 recentMessages
             )
@@ -174,13 +177,18 @@ class CharacterRuntime(
         buildCharacterInjections(
             stack = promptStack,
             profile = profile,
-            state = if (fusedCompanion) null else state,
+            state = if (fusedCompanion) null else projected,
             relationship = if (fusedCompanion) null else relationship,
             memories = memories,
             plan = if (fusedCompanion) null else plan,
             // META_FUSED_COMPANION 来自 session.companionMode，与单会话独白显示使用同一模式字段。
             companionMode = fusedCompanion
         )
+        if (sceneTurn != null && sceneTurn.initial.locked.isNotEmpty()) {
+            promptStack.add("character.scene_locks",
+                "以下场景字段由玩家锁定，保持当前值，不自行改变：" + com.google.gson.Gson().toJson(sceneTurn.initial.locked),
+                priority = PromptStack.Priority.CHARACTER_STATE)
+        }
         // 世界书注入。按 score 排序后的条目总量可能远超上下文预算：
         // 单条截断 + 总量封顶，避免几本设定集把对话历史挤出去。
         // P1-2：position 生效——before_char / after_char 进基础提示词，
@@ -274,7 +282,8 @@ class CharacterRuntime(
         chatRequest: ChatRequest,
         finalContent: String,
         turnContext: CharacterTurnContext,
-        allowSharedMemory: Boolean = true
+        allowSharedMemory: Boolean = true,
+        sceneTurn: SceneTurn? = null
     ) {
         val oldState = turnContext.state
         val oldRelationship = turnContext.relationship
@@ -296,6 +305,7 @@ class CharacterRuntime(
 
         // 更新 turnContext 中的状态（供后续流程使用）
         turnContext.state = newState
+        if (sceneTurn != null) sceneTurn.result = sceneTurn.initial.advance(null, newState.mood)
         turnContext.relationship = newRelationship
 
         // AutoState：LLM 驱动的状态评估（每 2 轮一次）
@@ -304,6 +314,7 @@ class CharacterRuntime(
         if (autoState != null) {
             try {
                 val (aiState, aiRel, updated) = autoState.updateStateFromRecentTurns(
+                    sceneTurn = sceneTurn,
                     profile = turnContext.profile,
                     state = newState,
                     relationship = newRelationship,
