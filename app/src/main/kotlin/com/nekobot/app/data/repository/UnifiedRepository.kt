@@ -223,6 +223,33 @@ class UnifiedRepository(
             local.getSession(id)?.let { Resource.Success(it) } ?: Resource.Error("会话不存在")
         } else remote.getSession(id)
 
+    /** 仅详情和角色状态面板需要快照，普通会话刷新不额外查表。 */
+    suspend fun getSessionWithRuntimeState(id: String): Resource<Session> {
+        val result = getSession(id)
+        if (!isLocal || result !is Resource.Success || result.data.characterRuntimeSnapshot != null) return result
+        val snapshot = local.getLatestStateSnapshot(id) ?: return result
+        return Resource.Success(result.data.copy(characterRuntimeSnapshot = snapshot))
+    }
+
+    data class SessionTtsModel(val id: String, val name: String, val provider: String)
+
+    suspend fun sessionTtsModels(): Resource<List<SessionTtsModel>> =
+        if (isLocal) {
+            Resource.Success(local.listModelsByPurpose("tts").map { model ->
+                SessionTtsModel(model.id, model.name, model.ttsProvider.ifBlank {
+                    model.provider?.takeIf { it.isNotBlank() } ?: model.protocol
+                })
+            })
+        } else {
+            remote.listAiModels().mapData { models ->
+                models.orEmpty().filter { it.purpose == "tts" && it.enabled != false }.mapNotNull { model ->
+                    val id = model.id ?: return@mapNotNull null
+                    SessionTtsModel(id, model.name ?: model.model ?: id,
+                        model.ttsProvider?.takeIf { it.isNotBlank() } ?: model.provider ?: model.protocol ?: "openai")
+                }
+            }
+        }
+
     suspend fun updateSession(id: String, req: UpdateSessionRequest): Resource<Session> =
         updateSessionInternal(id, req).also { if (it is Resource.Success) ServiceContainer.notifySessionChanged(id) }
 

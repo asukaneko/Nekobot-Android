@@ -529,6 +529,12 @@
     <string name="chat_browse_files">대화 파일 탐색</string>
     <string name="chat_search_subtitle">과거 내용 찾기</string>
     <string name="chat_favorites_subtitle">즐겨찾기 메시지 보기</string>
+    <string name="chat_character_settings">캐릭터 대화</string>
+    <string name="chat_character_tts">TTS 읽어 주기</string>
+    <string name="chat_character_proactive">먼저 말 걸기</string>
+    <string name="chat_character_voice_options">TTS 모델 및 음성</string>
+    <string name="chat_character_interval">대화 시작 간격</string>
+    <string name="chat_character_wait">답장 대기 시간</string>
     <string name="chat_session_tools">대화 도구</string>
     <string name="toolset_entry_title">Agent 도구</string>
     <string name="toolset_summary_all">이 대화에서 모든 도구 사용</string>

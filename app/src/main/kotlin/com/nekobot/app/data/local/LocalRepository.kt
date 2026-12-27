@@ -13367,8 +13367,7 @@ ${AiOutputLanguage.directive()}
      * 没有快照时返回 null。
      */
     suspend fun getLatestStateSnapshot(sessionId: String): com.google.gson.JsonObject? = withContext(Dispatchers.IO) {
-        val snapshots = db.stateSnapshotDao().listBySession(sessionId)
-        val latest = snapshots.lastOrNull() ?: return@withContext null
+        val latest = db.stateSnapshotDao().getLatestForSession(sessionId) ?: return@withContext null
         com.google.gson.JsonObject().apply {
             addProperty("mood", latest.mood)
             addProperty("mood_intensity", latest.moodIntensity)

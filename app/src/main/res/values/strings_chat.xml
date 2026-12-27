@@ -536,6 +536,12 @@
     <string name="chat_browse_files">浏览会话文件</string>
     <string name="chat_search_subtitle">查找历史内容</string>
     <string name="chat_favorites_subtitle">查看收藏消息</string>
+    <string name="chat_character_settings">角色会话</string>
+    <string name="chat_character_tts">TTS 朗读</string>
+    <string name="chat_character_proactive">主动聊天</string>
+    <string name="chat_character_voice_options">TTS 模型与音色</string>
+    <string name="chat_character_interval">主动聊天间隔</string>
+    <string name="chat_character_wait">回复延迟</string>
     <string name="chat_session_tools">会话工具</string>
     <string name="toolset_entry_title">Agent 工具</string>
     <string name="toolset_summary_all">本会话使用全部工具</string>

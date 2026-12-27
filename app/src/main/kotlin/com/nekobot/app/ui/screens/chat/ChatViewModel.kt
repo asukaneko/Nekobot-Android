@@ -367,6 +367,8 @@ class ChatViewModel : BaseViewModel() {
 
     private val _session = MutableStateFlow<Session?>(null)
     val session: StateFlow<Session?> = _session.asStateFlow()
+    private val _savingChatSettings = MutableStateFlow(false)
+    val savingChatSettings = _savingChatSettings.asStateFlow()
 
     private val _groupCharacters = MutableStateFlow<List<CharacterPreset>>(emptyList())
     val groupCharacters: StateFlow<List<CharacterPreset>> = _groupCharacters.asStateFlow()
@@ -1818,6 +1820,7 @@ class ChatViewModel : BaseViewModel() {
         launchResult(
             block = { unified.getSession(sid) },
             onSuccess = { latest ->
+                if (sid != currentSessionId) return@launchResult
                 _session.value = latest
                 if (latest?.sessionMode.equals("group", ignoreCase = true)) {
                     loadGroupCharacters(latest?.characterIds.orEmpty())
@@ -3916,85 +3919,45 @@ class ChatViewModel : BaseViewModel() {
         job.start()
     }
 
-    /**
-     * 切换剧情模式开关。
-     * 使用 unified.updateSession 持久化（与 SessionDetailScreen 一致），
-     * 避免 plotToggle API 要求会话已加载到 server.sessions 内存字典的限制。
-     */
-    fun togglePlotMode() {
-        if (_session.value?.companionMode == true) return
-        val sid = currentSessionId.ifBlank { return }
-        val current = (_session.value?.companionMode != true && _session.value?.plotMode == true)
-        // 乐观更新：先翻转 UI 状态，再调用 API；API 失败时回滚并 Toast 提示
-        _session.value = _session.value?.copy(plotMode = !current)
-        if (current) {
-            // 关闭剧情模式时同步关闭实时同步，避免脏状态
-            _session.value = _session.value?.copy(plotRealTimeSync = false)
+    /** 输入栏菜单仅提交当前改动。保存期间禁用开关，避免连续写回旧配置。 */
+    internal fun saveChatSettings(sessionId: String, request: UpdateSessionRequest) {
+        val current = _session.value ?: return
+        if (currentSessionId != sessionId || current.id != sessionId ||
+            current.companionMode == true || current.readOnly == true || _savingChatSettings.value
+        ) return
+        if (request.delayReplyEnabled != null || request.delayReplyDelaySeconds != null) {
+            if (!current.canConfigureDelay(isLocalMode) || runtime.delayReply.hasPending()) return
         }
-        launchResult(
-            block = {
-                unified.updateSession(
-                    sid,
-                    UpdateSessionRequest(
-                        plotMode = !current,
-                        plotRealTimeSync = if (current) false else _session.value?.plotRealTimeSync
-                    )
-                )
-            },
-            onSuccess = {
-                // 开启剧情模式后，持久化成功，立即生成/拉取一次剧情选项
-                if (!current) {
-                    if (isLocalMode) {
-                        regeneratePlotChoices()
-                    } else {
-                        loadPlotChoices()
+        _savingChatSettings.value = true
+        viewModelScope.launch {
+            try {
+                val result = unified.updateSession(sessionId, request)
+                if (sessionId != currentSessionId) return@launch
+                when (result) {
+                    is Resource.Success -> {
+                        // 部分远程接口只返回成功标记，完整资料由 sessionChanged 刷新。
+                        if (result.data.id == sessionId) _session.value = result.data
+                        when (request.plotMode) {
+                            true -> if (isLocalMode) regeneratePlotChoices() else loadPlotChoices()
+                            false -> {
+                                _plotChoices.value = emptyList()
+                                _plotChoicesLoading.value = false
+                            }
+                            null -> Unit
+                        }
                     }
+                    is Resource.Error -> showToast(result.message)
+                    is Resource.Loading -> Unit
                 }
-            },
-            onError = {
-                // 回滚
-                _session.value = _session.value?.copy(
-                    plotMode = current,
-                    plotRealTimeSync = if (current) _session.value?.plotRealTimeSync else false
-                )
-                showToast(it)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (sessionId == currentSessionId) showToast(e.message ?: string(R.string.common_unknown_error))
+            } finally {
+                _savingChatSettings.value = false
             }
-        )
-        showToast(
-            string(if (!current) R.string.sessions_detail_plot_mode_on else R.string.sessions_detail_plot_mode_off)
-        )
+        }
     }
-
-    /**
-     * 切换同步现实时间开关：仅在剧情模式开启时可用。
-     * 使用 unified.updateSession 持久化（与 SessionDetailScreen 一致），
-     * 避免 plotRealTimeSyncToggle API 要求会话已加载到 server.sessions 内存字典的限制。
-     */
-    fun togglePlotRealTimeSync() {
-        val sid = currentSessionId.ifBlank { return }
-        if (_session.value?.companionMode == true || _session.value?.plotMode != true) return
-        val current = _session.value?.plotRealTimeSync == true
-        // 乐观更新：先翻转 UI，再调用 API；API 失败回滚
-        _session.value = _session.value?.copy(plotRealTimeSync = !current)
-        launchWith(
-            onError = {
-                // 回滚
-                _session.value = _session.value?.copy(plotRealTimeSync = current)
-                showToast(it)
-            },
-            block = {
-                unified.updateSession(
-                    sid,
-                    UpdateSessionRequest(plotRealTimeSync = !current)
-                )
-            }
-        )
-        showToast(
-            string(if (!current) R.string.sessions_detail_realtime_sync_on else R.string.sessions_detail_realtime_sync_off)
-        )
-    }
-
-
 
     /** 从归档会话提取 N 轮对话回到当前会话。 */
     fun restoreFromArchive(turns: Int) {

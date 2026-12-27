@@ -1098,6 +1098,9 @@ interface StateSnapshotDao {
     @Query("SELECT * FROM local_state_snapshots WHERE session_id = :sessionId ORDER BY timestamp ASC")
     suspend fun listBySession(sessionId: String): List<LocalStateSnapshotEntity>
 
+    @Query("SELECT * FROM local_state_snapshots WHERE session_id = :sessionId ORDER BY timestamp DESC LIMIT 1")
+    suspend fun getLatestForSession(sessionId: String): LocalStateSnapshotEntity?
+
     @Query("SELECT * FROM local_state_snapshots WHERE character_id = :characterId ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLatestForCharacter(characterId: String): LocalStateSnapshotEntity?
 

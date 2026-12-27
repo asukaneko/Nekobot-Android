@@ -179,6 +179,7 @@ import com.nekobot.app.data.model.Message
 import com.nekobot.app.data.model.MessageFavoriteRequest
 import com.nekobot.app.data.model.ReasoningEffort
 import com.nekobot.app.data.model.Session
+import com.nekobot.app.data.model.UpdateSessionRequest
 import com.nekobot.app.data.model.SessionCacheStats
 import com.nekobot.app.data.model.Skill
 import com.nekobot.app.data.repository.Resource
@@ -239,6 +240,7 @@ fun ModernChatScreen(
     val plotChoices by viewModel.plotChoices.collectAsStateWithLifecycle()
     val plotChoicesLoading by viewModel.plotChoicesLoading.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val savingChatSettings by viewModel.savingChatSettings.collectAsStateWithLifecycle()
     if (session?.companionMode == true && ServiceContainer.prefs.isLocalMode) {
         val stateService = remember { ServiceContainer.localRepository.companionRelationship }
         val relationship by remember(sessionId) { stateService.observe(sessionId) }.collectAsStateWithLifecycle(null)
@@ -359,8 +361,7 @@ fun ModernChatScreen(
             compressing = compressing,
             plotChoices = plotChoices,
             plotChoicesLoading = plotChoicesLoading,
-            plotMode = session?.plotMode == true,
-            plotRealTimeSync = session?.plotRealTimeSync == true,
+            savingChatSettings = savingChatSettings,
             isAgentSession = isAgentSession,
             queuedMessages = queuedMessages,
             onSendQueuedNow = viewModel::sendQueuedNow,
@@ -396,8 +397,7 @@ fun ModernChatScreen(
             onRegeneratePlotChoices = viewModel::regeneratePlotChoices,
             onOpenWorkspace = { onOpenWorkspace(sessionId) },
             onJumpToLatest = jumpToLatest,
-            onTogglePlotMode = viewModel::togglePlotMode,
-            onTogglePlotRealTimeSync = viewModel::togglePlotRealTimeSync,
+            onSaveChatSettings = { viewModel.saveChatSettings(sessionId, it) },
             onJumpToMessage = { msg ->
                 val idx = messages.indexOfFirst { it.id == msg.id }
                 if (idx >= 0) composerScope.launch { listState.animateScrollToItem(idx + 1) }
@@ -1012,8 +1012,7 @@ internal fun ModernChatComposer(
     compressing: Boolean = false,
     plotChoices: List<PlotChoice> = emptyList(),
     plotChoicesLoading: Boolean = false,
-    plotMode: Boolean = false,
-    plotRealTimeSync: Boolean = false,
+    savingChatSettings: Boolean = false,
     isAgentSession: Boolean,
     queuedMessages: List<QueuedChatMessage> = emptyList(),
     onSendQueuedNow: (String?) -> Unit = {},
@@ -1035,8 +1034,7 @@ internal fun ModernChatComposer(
     onRegeneratePlotChoices: () -> Unit = {},
     onOpenWorkspace: () -> Unit = {},
     onJumpToLatest: () -> Unit = {},
-    onTogglePlotMode: () -> Unit = {},
-    onTogglePlotRealTimeSync: () -> Unit = {},
+    onSaveChatSettings: (UpdateSessionRequest) -> Unit = {},
     onJumpToMessage: (Message) -> Unit = {}
 ) {
     require((sessionId == null) == (draft != null))
@@ -1103,7 +1101,7 @@ internal fun ModernChatComposer(
     var chatInputLayout by remember {
         mutableStateOf(ServiceContainer.prefs.chatInputLayoutMode)
     }
-    var pendingPlotChoiceId by remember { mutableStateOf<String?>(null) }
+    var pendingPlotChoiceId by remember(sessionId, session?.plotMode) { mutableStateOf<String?>(null) }
     var filePickMode by remember { mutableStateOf<String?>(null) }
     var fileBusy by remember(draft) { draft?.fileBusy ?: mutableStateOf(false) }
     // 待发送附件：图片显示缩略图，其他文件显示文件卡片（不再把引用写进输入框）
@@ -1580,7 +1578,7 @@ internal fun ModernChatComposer(
             delay(liveContextRefreshIntervalMs)
         }
     }
-    val hasPlotSurface = plotChoicesLoading || plotChoices.isNotEmpty()
+    val hasPlotSurface = session?.plotMode == true && (plotChoicesLoading || plotChoices.isNotEmpty())
     val inputVisible = companionChat || shouldShowChatInput(
         layoutMode = chatInputLayout,
         inputExpanded = inputExpanded,
@@ -1634,7 +1632,7 @@ internal fun ModernChatComposer(
                 .fillMaxWidth()
                 .windowInsetsPadding(composerBottomInsets)
         ) {
-            if (!companionChat && (plotChoicesLoading || plotChoices.isNotEmpty())) {
+            if (!companionChat && hasPlotSurface) {
                 ModernPlotChoices(
                     loading = plotChoicesLoading,
                     choices = plotChoices,
@@ -1687,8 +1685,8 @@ internal fun ModernChatComposer(
                     delayPending = delayReplyPending,
                     compressing = compressing,
                     fileBusy = fileBusy,
-                    plotMode = plotMode,
-                    plotRealTimeSync = plotRealTimeSync,
+                    session = session?.takeIf { it.id == sessionId },
+                    savingChatSettings = savingChatSettings,
                     reasoningEffort = reasoningEffort,
                     yoloEnabled = yoloEnabled,
                     yoloAvailable = yoloAvailable,
@@ -1738,8 +1736,7 @@ internal fun ModernChatComposer(
                         filePickMode = "upload"
                         pickFile.launch("*/*")
                     },
-                    onTogglePlotMode = onTogglePlotMode,
-                    onTogglePlotRealTimeSync = onTogglePlotRealTimeSync,
+                    onSaveChatSettings = onSaveChatSettings,
                     onClear = { closePanel(); showClearConfirm = true }
                 )
             }
@@ -3133,8 +3130,8 @@ private fun ModernChatActionPanel(
     agentLiveContext: AgentLiveContextUsage?,
     contextBreakdown: ContextUsageBreakdown?,
     fileBusy: Boolean,
-    plotMode: Boolean,
-    plotRealTimeSync: Boolean,
+    session: Session?,
+    savingChatSettings: Boolean,
     reasoningEffort: ReasoningEffort,
     yoloEnabled: Boolean,
     yoloAvailable: Boolean,
@@ -3156,11 +3153,11 @@ private fun ModernChatActionPanel(
     onJumpToLatest: () -> Unit,
     onMyMessages: () -> Unit,
     onUploadOnly: () -> Unit,
-    onTogglePlotMode: () -> Unit,
-    onTogglePlotRealTimeSync: () -> Unit,
+    onSaveChatSettings: (UpdateSessionRequest) -> Unit,
     onClear: () -> Unit
 ) {
     val hasSession = modelTarget.sessionId != null
+    val characterSession = session?.takeIf { hasSession && it.hasCharacterChatSettings() }
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -3182,6 +3179,16 @@ private fun ModernChatActionPanel(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (characterSession != null) {
+                item { ModernSectionTitle(stringResource(R.string.chat_character_settings)) }
+                item(key = "character_settings_${characterSession.id}") {
+                    CharacterChatSettingsPanel(
+                        session = characterSession,
+                        enabled = !savingChatSettings && !sending && !delayPending,
+                        onSave = onSaveChatSettings
+                    )
+                }
+            }
             if (hasSession) item {
                 ModernContextCard(
                     allowCompression = allowCompression,
@@ -3309,25 +3316,27 @@ private fun ModernChatActionPanel(
                             enabled = !fileBusy,
                             onClick = onUploadOnly
                         )
-                        ModernMenuDivider()
-                        ModernToggleRow(
-                            icon = Icons.Filled.AutoAwesome,
-                            title = stringResource(R.string.chat_plot_mode),
-                            subtitle = stringResource(R.string.chat_plot_mode_subtitle),
-                            checked = plotMode,
-                            enabled = !sending,
-                            onCheckedChange = { onTogglePlotMode() }
-                        )
-                        if (plotMode) {
+                        if (characterSession == null && session != null && session.readOnly != true) {
                             ModernMenuDivider()
                             ModernToggleRow(
-                                icon = Icons.Filled.Schedule,
-                                title = stringResource(R.string.chat_plot_realtime_sync),
-                                subtitle = stringResource(R.string.chat_plot_realtime_sync_subtitle),
-                                checked = plotRealTimeSync,
-                                enabled = !sending,
-                                onCheckedChange = { onTogglePlotRealTimeSync() }
+                                icon = Icons.Filled.AutoAwesome,
+                                title = stringResource(R.string.chat_plot_mode),
+                                subtitle = stringResource(R.string.chat_plot_mode_subtitle),
+                                checked = session.plotMode == true,
+                                enabled = !sending && !savingChatSettings,
+                                onCheckedChange = { onSaveChatSettings(plotModeUpdate(it)) }
                             )
+                            if (session.plotMode == true) {
+                                ModernMenuDivider()
+                                ModernToggleRow(
+                                    icon = Icons.Filled.Schedule,
+                                    title = stringResource(R.string.chat_plot_realtime_sync),
+                                    subtitle = stringResource(R.string.chat_plot_realtime_sync_subtitle),
+                                    checked = session.plotRealTimeSync == true,
+                                    enabled = !sending && !savingChatSettings,
+                                    onCheckedChange = { onSaveChatSettings(UpdateSessionRequest(plotRealTimeSync = it)) }
+                                )
+                            }
                         }
                     }
                 }

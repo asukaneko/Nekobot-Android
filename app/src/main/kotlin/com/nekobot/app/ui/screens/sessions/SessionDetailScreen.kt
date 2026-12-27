@@ -114,6 +114,13 @@ import com.nekobot.app.ui.screens.chat.MAX_DELAY_REPLY_SECONDS
 import com.nekobot.app.ui.screens.chat.MIN_DELAY_REPLY_SECONDS
 import com.nekobot.app.ui.screens.chat.ChatSessionManager
 import com.nekobot.app.ui.screens.chat.normalizeDelayReplySeconds
+import com.nekobot.app.ui.screens.chat.proactiveMinutes
+import com.nekobot.app.ui.screens.chat.proactiveOn
+import com.nekobot.app.ui.screens.chat.proactiveSettings
+import com.nekobot.app.ui.screens.chat.ttsOn
+import com.nekobot.app.ui.screens.chat.ttsSettings
+import com.nekobot.app.ui.screens.chat.voiceModelId
+import com.nekobot.app.ui.screens.chat.voiceName
 import kotlin.math.roundToInt
 import com.nekobot.app.ui.components.ErrorToast
 import com.nekobot.app.ui.components.GlassCard
@@ -132,6 +139,7 @@ import com.nekobot.app.ui.theme.SuccessGreen
 import com.nekobot.app.ui.theme.Tertiary
 import com.nekobot.app.ui.theme.WarningAmber
 import com.nekobot.app.data.repository.Resource
+import com.nekobot.app.data.repository.UnifiedRepository.SessionTtsModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -192,10 +200,8 @@ class SessionDetailViewModel : BaseViewModel() {
     val isLoadingPublic = MutableStateFlow(false)
 
     /** 可用 AI 模型列表（用于 TTS 模型选择） */
-    private val _aiModels = MutableStateFlow<List<Pair<String, String>>>(emptyList())
-    val aiModels: StateFlow<List<Pair<String, String>>> = _aiModels.asStateFlow()
-    private val _ttsModelProviders = MutableStateFlow<Map<String, String>>(emptyMap())
-    val ttsModelProviders: StateFlow<Map<String, String>> = _ttsModelProviders.asStateFlow()
+    private val _aiModels = MutableStateFlow<List<SessionTtsModel>>(emptyList())
+    val aiModels = _aiModels.asStateFlow()
 
     /** 自定义提示词列表（可编辑，每项含 order/title/content） */
     private val _customPrompts = MutableStateFlow<List<CustomPromptItem>>(emptyList())
@@ -275,64 +281,17 @@ class SessionDetailViewModel : BaseViewModel() {
     private fun loadAiModels() {
         viewModelScope.launch {
             try {
-                if (isLocalMode) {
-                    val models = com.nekobot.app.ServiceContainer.localRepository.listAiModels()
-                    _aiModels.value = models
-                        .filter { it.purpose == "tts" && it.enabled }
-                        .map { it.id to it.name }
-                    _ttsModelProviders.value = models
-                        .filter { it.purpose == "tts" && it.enabled }
-                        .associate { model ->
-                            model.id to model.ttsProvider.ifBlank {
-                                model.provider?.takeIf { it.isNotBlank() } ?: model.protocol
-                            }
-                        }
-                } else {
-                    when (val r = repo.listAiModels()) {
-                        is Resource.Success -> {
-                            val models = (r.data ?: emptyList())
-                                .filter { it.purpose == "tts" && it.enabled != false }
-                            _aiModels.value = models
-                                .mapNotNull { m ->
-                                m.id?.let { it to (m.name ?: m.model ?: it) }
-                            }
-                            _ttsModelProviders.value = models
-                                .mapNotNull { model ->
-                                    model.id?.let { id ->
-                                        id to (
-                                            model.ttsProvider?.takeIf { it.isNotBlank() }
-                                                ?: model.provider
-                                                ?: model.protocol
-                                                ?: "openai"
-                                            )
-                                    }
-                                }
-                                .toMap()
-                        }
-                        else -> {}
-                    }
-                }
-            } catch (_: Exception) { /* 忽略模型列表加载失败 */ }
+                val models = unified.sessionTtsModels()
+                if (models is Resource.Success) _aiModels.value = models.data
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) { /* 模型加载失败不影响会话详情 */ }
         }
     }
 
     fun load(id: String) {
         launchResult(
-            block = {
-                val s = unified.getSession(id)
-                if (s is Resource.Success) {
-                    val data = s.data
-                    // 本地模式：从 local_state_snapshots 注入最新角色运行时状态快照
-                    if (isLocalMode && data != null && data.characterRuntimeSnapshot == null) {
-                        val snapshot = com.nekobot.app.ServiceContainer.localRepository.getLatestStateSnapshot(id)
-                        if (snapshot != null) Resource.Success(data.copy(characterRuntimeSnapshot = snapshot)) else s
-                    } else {
-                        s
-                    }
-                } else {
-                    s
-                }
-            },
+            block = { unified.getSessionWithRuntimeState(id) },
             onSuccess = { s ->
                 _session.value = s
                 name.value = com.nekobot.app.data.model.sessionTitle(s.listTitleOverride, s.name.orEmpty())
@@ -357,19 +316,11 @@ class SessionDetailViewModel : BaseViewModel() {
                 isPublic.value = false
                 // 通知提醒从本地 PrefsManager 读取
                 notificationEnabled.value = com.nekobot.app.ServiceContainer.prefs.isSessionNotificationEnabled(s.id.orEmpty())
-                // proactive_chat: {"enabled":bool,"interval_minutes":int}
-                runCatching {
-                    val pc = s.proactiveChat?.asJsonObject
-                    proactiveChatEnabled.value = pc?.get("enabled")?.asBoolean == true
-                    proactiveChatInterval.value = pc?.get("interval_minutes")?.takeIf { !it.isJsonNull }?.asInt ?: 60
-                }
-                // tts_config: {"enabled":bool,"model_id":str,"voice":str}
-                runCatching {
-                    val tts = s.ttsConfig?.asJsonObject
-                    ttsEnabled.value = tts?.get("enabled")?.asBoolean == true
-                    ttsModelId.value = tts?.get("model_id")?.takeIf { !it.isJsonNull }?.asString ?: ""
-                    ttsVoice.value = tts?.get("voice")?.takeIf { !it.isJsonNull }?.asString ?: ""
-                }
+                proactiveChatEnabled.value = s.proactiveOn
+                proactiveChatInterval.value = s.proactiveMinutes
+                ttsEnabled.value = s.ttsOn
+                ttsModelId.value = s.voiceModelId
+                ttsVoice.value = s.voiceName
                 // share_config: {"expires_days":int,"password":str,"include_character":bool,"include_user_messages":bool,"message_start":int?,"message_end":int?}
                 if (isLocalMode) {
                     resetPublicShareState(includeCharacter = s.sessionMode != "agent")
@@ -504,16 +455,8 @@ class SessionDetailViewModel : BaseViewModel() {
         }
         android.util.Log.d("SessionDetail", "save: isPublic=${isPublic.value}, ttsEnabled=${ttsEnabled.value}, sessionId=${s.id}")
         val tagsList = tagsText.value.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        // 构建 proactive_chat / tts_config JSON
-        val proactiveJson = com.google.gson.JsonObject().apply {
-            addProperty("enabled", proactiveChatEnabled.value)
-            addProperty("interval_minutes", proactiveChatInterval.value)
-        }
-        val ttsJson = com.google.gson.JsonObject().apply {
-            addProperty("enabled", ttsEnabled.value)
-            addProperty("model_id", ttsModelId.value)
-            addProperty("voice", ttsVoice.value.ifBlank { "" })
-        }
+        val proactiveJson = s.proactiveSettings(proactiveChatEnabled.value, proactiveChatInterval.value)
+        val ttsJson = s.ttsSettings(ttsEnabled.value, ttsModelId.value, ttsVoice.value)
         val isLocalMode = com.nekobot.app.ServiceContainer.prefs.isLocalMode
         val delayReplyEligible = isLocalMode && (
             s.sessionMode.equals("character", ignoreCase = true) ||
@@ -542,9 +485,9 @@ class SessionDetailViewModel : BaseViewModel() {
                         autoNameInterval = autoNameInterval.value,
                         plotMode = plotMode.value,
                         plotRealTimeSync = plotRealTimeSync.value,
-                        plotChoiceStyle = plotChoiceStyle.value.ifBlank { null },
-                        plotOutline = plotOutline.value.ifBlank { null },
-                        userPersona = userPersona.value.ifBlank { null },
+                        plotChoiceStyle = plotChoiceStyle.value,
+                        plotOutline = plotOutline.value,
+                        userPersona = userPersona.value,
                         disabledPromptKeys = _disabledPromptKeys.value.toList(),
                         proactiveChat = proactiveJson,
                         ttsConfig = ttsJson,
@@ -854,7 +797,6 @@ fun SessionDetailScreen(
     val publicShareExpiresAt by vm.publicShareExpiresAt.collectAsStateWithLifecycle()
     val isLoadingPublic by vm.isLoadingPublic.collectAsStateWithLifecycle()
     val aiModels by vm.aiModels.collectAsStateWithLifecycle()
-    val ttsModelProviders by vm.ttsModelProviders.collectAsStateWithLifecycle()
     val customPrompts by vm.customPrompts.collectAsStateWithLifecycle()
     val recordedPromptStackDebug by vm.promptStackDebug.collectAsStateWithLifecycle()
     val composedSystemPrompt by vm.composedSystemPrompt.collectAsStateWithLifecycle()
@@ -996,17 +938,6 @@ fun SessionDetailScreen(
     val delayReplyOn = stringResource(R.string.sessions_detail_delay_reply_on)
     val delayReplyOff = stringResource(R.string.sessions_detail_delay_reply_off)
     val runtimeStateTitle = stringResource(R.string.sessions_detail_runtime_state)
-    val moodLabel = stringResource(R.string.sessions_detail_mood)
-    val intensityLabel = stringResource(R.string.sessions_detail_intensity)
-    val energyLabel = stringResource(R.string.sessions_detail_energy)
-    val affectionLabel = stringResource(R.string.sessions_detail_affection)
-    val trustLabel = stringResource(R.string.sessions_detail_trust)
-    val familiarityLabel = stringResource(R.string.sessions_detail_familiarity)
-    val dependencyLabel = stringResource(R.string.sessions_detail_dependency)
-    val securityLabel = stringResource(R.string.sessions_detail_security)
-    val jealousyLabel = stringResource(R.string.sessions_detail_jealousy)
-    val surfaceEmotionLabel = stringResource(R.string.sessions_detail_surface_emotion)
-    val innerEmotionLabel = stringResource(R.string.sessions_detail_inner_emotion)
     val advancedTitle = stringResource(R.string.sessions_detail_advanced)
     val plotModeOnLabel = stringResource(R.string.sessions_detail_plot_mode_on)
     val plotModeOffLabel = stringResource(R.string.sessions_detail_plot_mode_off)
@@ -1227,7 +1158,7 @@ fun SessionDetailScreen(
                                     TtsModelSelector(ttsModelId, aiModels) { vm.ttsModelId.value = it }
                                     Spacer(Modifier.height(8.dp))
                                     Text(voiceLabel, style = MaterialTheme.typography.bodyMedium)
-                                    TtsVoiceSelector(ttsVoice, ttsModelProviders[ttsModelId].orEmpty()) { vm.ttsVoice.value = it }
+                                    TtsVoiceSelector(ttsVoice, aiModels.firstOrNull { it.id == ttsModelId }?.provider.orEmpty()) { vm.ttsVoice.value = it }
                                 },
                                 proactiveConfiguration = {
                                     Text(proactiveIntervalLabel, style = MaterialTheme.typography.bodyMedium)
@@ -1622,33 +1553,7 @@ fun SessionDetailScreen(
                                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                                     SectionHeader(title = runtimeStateTitle)
                                     Spacer(Modifier.height(8.dp))
-                                    // 心情 / 能量
-                                    val mood = snap.get("mood")?.asString
-                                    val intensity = snap.get("mood_intensity")?.let { if (it.isJsonPrimitive) it.asFloat else null }
-                                    val energy = snap.get("energy")?.let { if (it.isJsonPrimitive) it.asInt else null }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        StateMiniCard(moodLabel, mood, MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                                        StateMiniCard(intensityLabel, intensity?.let { "${(it * 100).toInt()}%" }, MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
-                                        StateMiniCard(energyLabel, energy?.toString(), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                    // 关系数值
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        RelBar(affectionLabel, snap.get("affection")?.asInt, MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                                        RelBar(trustLabel, snap.get("trust")?.asInt, MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
-                                        RelBar(familiarityLabel, snap.get("familiarity")?.asInt, MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
-                                        RelBar(dependencyLabel, snap.get("dependency")?.asInt, WarningAmber, Modifier.weight(1f))
-                                        RelBar(securityLabel, snap.get("security")?.asInt, SuccessGreen, Modifier.weight(1f))
-                                        RelBar(jealousyLabel, snap.get("jealousy")?.asInt, MaterialTheme.colorScheme.error, Modifier.weight(1f))
-                                    }
-                                    // 表情
-                                    snap.get("visible_emotion")?.asString?.let {
-                                        Spacer(Modifier.height(8.dp))
-                                        DetailLine(label = surfaceEmotionLabel, value = it)
-                                    }
-                                    snap.get("hidden_emotion")?.asString?.let {
-                                        DetailLine(label = innerEmotionLabel, value = it)
-                                    }
+                                    CharacterRuntimeState(snap)
                                 }
                             }
 
@@ -1806,7 +1711,7 @@ fun SessionDetailScreen(
                                         Spacer(Modifier.height(4.dp))
                                         TtsVoiceSelector(
                                             voice = ttsVoice,
-                                            provider = ttsModelProviders[ttsModelId].orEmpty(),
+                                            provider = aiModels.firstOrNull { it.id == ttsModelId }?.provider.orEmpty(),
                                             onChange = { vm.ttsVoice.value = it }
                                         )
                                     }
@@ -2302,6 +2207,46 @@ private fun ToggleChipRow(
 }
 
 @Composable
+internal fun CharacterRuntimeState(snap: JsonObject) {
+    val moodLabel = stringResource(R.string.sessions_detail_mood)
+    val intensityLabel = stringResource(R.string.sessions_detail_intensity)
+    val energyLabel = stringResource(R.string.sessions_detail_energy)
+    val affectionLabel = stringResource(R.string.sessions_detail_affection)
+    val trustLabel = stringResource(R.string.sessions_detail_trust)
+    val familiarityLabel = stringResource(R.string.sessions_detail_familiarity)
+    val dependencyLabel = stringResource(R.string.sessions_detail_dependency)
+    val securityLabel = stringResource(R.string.sessions_detail_security)
+    val jealousyLabel = stringResource(R.string.sessions_detail_jealousy)
+    val surfaceEmotionLabel = stringResource(R.string.sessions_detail_surface_emotion)
+    val innerEmotionLabel = stringResource(R.string.sessions_detail_inner_emotion)
+    fun field(key: String) = snap.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+    val intensity = field("mood_intensity")?.toFloatOrNull()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        StateMiniCard(moodLabel, field("mood"), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+        StateMiniCard(intensityLabel, intensity?.let { "${(it * 100).toInt()}%" }, MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
+        StateMiniCard(energyLabel, field("energy"), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(8.dp))
+    val relations = listOf(
+        Triple(affectionLabel, "affection", MaterialTheme.colorScheme.primary),
+        Triple(trustLabel, "trust", MaterialTheme.colorScheme.secondary),
+        Triple(familiarityLabel, "familiarity", MaterialTheme.colorScheme.tertiary),
+        Triple(dependencyLabel, "dependency", WarningAmber),
+        Triple(securityLabel, "security", SuccessGreen),
+        Triple(jealousyLabel, "jealousy", MaterialTheme.colorScheme.error)
+    )
+    relations.chunked(3).forEach { group ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            group.forEach { (label, key, color) ->
+                RelBar(label, field(key)?.toFloatOrNull()?.toInt(), color, Modifier.weight(1f))
+            }
+        }
+    }
+    field("visible_emotion")?.let { DetailLine(label = surfaceEmotionLabel, value = it) }
+    field("hidden_emotion")?.let { DetailLine(label = innerEmotionLabel, value = it) }
+}
+
+@Composable
 private fun StateMiniCard(
     label: String,
     value: String?,
@@ -2357,7 +2302,7 @@ private fun plotStyleLabelResId(style: String): Int {
 /** 回复风格选择弹窗 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlotStylePickerDialog(
+internal fun PlotStylePickerDialog(
     currentStyle: String,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
@@ -2443,7 +2388,7 @@ private fun PlotStylePickerDialog(
  * 大纲会被注入到剧情选项生成 Prompt 中，AI 生成的 3 个分支选项会围绕此走向推进。
  */
 @Composable
-private fun PlotOutlineEditorDialog(
+internal fun PlotOutlineEditorDialog(
     currentOutline: String,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
@@ -2564,7 +2509,7 @@ private fun PlotOutlineEditorDialog(
  * 让 AI 用此名称称呼玩家，并依据背景理解玩家身份；同时 AutoMemory 也会用此名称替代泛称「用户」。
  */
 @Composable
-private fun UserPersonaEditorDialog(
+internal fun UserPersonaEditorDialog(
     currentPersona: String,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
@@ -2735,7 +2680,7 @@ private fun IntervalPickerDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProactiveIntervalSelector(
+internal fun ProactiveIntervalSelector(
     value: Int,
     onChange: (Int) -> Unit
 ) {
@@ -2766,14 +2711,14 @@ private fun ProactiveIntervalSelector(
 
 /** TTS 模型选择器：下拉菜单展示可用 AI 模型 */
 @Composable
-private fun TtsModelSelector(
+internal fun TtsModelSelector(
     modelId: String,
-    models: List<Pair<String, String>>,
+    models: List<SessionTtsModel>,
     onChange: (String) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val notSelectedLabel = stringResource(R.string.sessions_detail_not_selected)
-    val selectedName = models.firstOrNull { it.first == modelId }?.second
+    val selectedName = models.firstOrNull { it.id == modelId }?.name
         ?: if (modelId.isBlank()) notSelectedLabel else modelId
     Box {
         GlassCard(
@@ -2831,7 +2776,7 @@ private fun TtsModelSelector(
 /** TTS 音色选择器：常用音色 FilterChips + 自定义输入 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TtsVoiceSelector(
+internal fun TtsVoiceSelector(
     voice: String,
     provider: String,
     onChange: (String) -> Unit

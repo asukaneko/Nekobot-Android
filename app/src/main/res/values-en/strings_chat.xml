@@ -529,6 +529,12 @@
     <string name="chat_browse_files">Browse chat files</string>
     <string name="chat_search_subtitle">Find historical content</string>
     <string name="chat_favorites_subtitle">View favorite messages</string>
+    <string name="chat_character_settings">Character chat</string>
+    <string name="chat_character_tts">TTS audio</string>
+    <string name="chat_character_proactive">Proactive chat</string>
+    <string name="chat_character_voice_options">TTS model and voice</string>
+    <string name="chat_character_interval">Chat interval</string>
+    <string name="chat_character_wait">Reply delay</string>
     <string name="chat_session_tools">Chat tools</string>
     <string name="toolset_entry_title">Agent tools</string>
     <string name="toolset_summary_all">All tools enabled in this session</string>
