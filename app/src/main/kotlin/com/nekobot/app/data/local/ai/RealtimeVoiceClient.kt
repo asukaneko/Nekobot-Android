@@ -17,6 +17,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -208,6 +209,22 @@ class RealtimeVoiceClient(
         pcm16: ByteArray,
         tools: List<Map<String, Any>> = emptyList(),
         onToolCall: (suspend (RealtimeFunctionCall) -> Map<String, Any>)? = null
+    ): Flow<RealtimeVoiceEvent> {
+        require(pcm16.isNotEmpty()) { "没有可发送的语音数据" }
+        require(!config.isQwenRealtime || pcm16.size >= REALTIME_QWEN_MIN_AUDIO_BYTES) {
+            "语音太短，请至少说 0.5 秒"
+        }
+        return streamTurn(config, instructions, context, flowOf(pcm16), tools, onToolCall)
+    }
+
+    /** 麦克风输入为 16 kHz 单声道 PCM16。流正常结束表示用户说完，取消时不提交。 */
+    internal fun streamTurn(
+        config: RealtimeModelConfig,
+        instructions: String,
+        context: List<RealtimeContextMessage>,
+        pcm16: Flow<ByteArray>,
+        tools: List<Map<String, Any>> = emptyList(),
+        onToolCall: (suspend (RealtimeFunctionCall) -> Map<String, Any>)? = null
     ): Flow<RealtimeVoiceEvent> = when {
         config.isGeminiLive -> {
             require(tools.isEmpty()) { "Gemini Live 当前不支持本地 Agent 工具调用" }
@@ -221,24 +238,14 @@ class RealtimeVoiceClient(
         require(config.apiKey.isNotBlank() && config.apiKey != "********") {
             "Realtime 模型缺少可用的 API Key"
         }
-        require(pcm16.isNotEmpty()) { "没有可发送的语音数据" }
         require(tools.isEmpty() || config.supportsRealtimeFunctionCalling) {
             "当前 Realtime 模型不支持本地 Agent 工具调用"
         }
         require(tools.isEmpty() || onToolCall != null) {
             "启用 Realtime 工具调用时必须提供工具执行器"
         }
-        // Qwen Realtime 手动 commit 模式下，音频过短会触发 "buffer too small, or have no audio"。
-        // 至少需要约 0.5 秒音频（24000Hz × 0.5s × 2 bytes = 24000 bytes）。
-        val minAudioBytes = if (config.isQwenRealtime) REALTIME_QWEN_MIN_AUDIO_BYTES else 1
-        require(pcm16.size >= minAudioBytes) {
-            "语音太短，请至少说 0.5 秒"
-        }
-
         val client = baseClient.withModelProxy(config.proxyUrl)
         val eventSender = RealtimeEventSender(attachEventIds = config.isStepfunRealtime)
-        // 聊天录音统一为 16kHz；除 Qwen/Grok 外，Realtime PCM16 输入按 24kHz 上传。
-        val inputAudio = if (config.isQwenRealtime || config.isGrokRealtime) pcm16 else resampleRealtimeInput(pcm16)
         val request = Request.Builder()
             .url(buildRealtimeWebSocketUrl(
                 config.baseUrl.ifBlank {
@@ -355,37 +362,31 @@ class RealtimeVoiceClient(
         fun uploadAudio(webSocket: WebSocket) {
             if (audioUploadStarted || terminal.get()) return
             audioUploadStarted = true
-            launch {
-                var offset = 0
-                while (offset < inputAudio.size) {
-                    val end = minOf(offset + REALTIME_INPUT_CHUNK_BYTES, inputAudio.size)
-                    val bytes = inputAudio.copyOfRange(offset, end)
-                    if (!eventSender.send(
-                        webSocket,
-                        JsonObject().apply {
+            launch(Dispatchers.IO) {
+                var total = 0
+                pcm16.collect { frame ->
+                    total += frame.size
+                    val audio = if (config.isQwenRealtime || config.isGrokRealtime) frame else resampleRealtimeInput(frame)
+                    var offset = 0
+                    while (offset < audio.size && !terminal.get()) {
+                        val end = minOf(offset + REALTIME_INPUT_CHUNK_BYTES, audio.size)
+                        val bytes = audio.copyOfRange(offset, end)
+                        val sent = eventSender.send(webSocket, JsonObject().apply {
                             addProperty("type", "input_audio_buffer.append")
                             addProperty("audio", Base64.getEncoder().encodeToString(bytes))
-                        }
-                    )) {
-                        if (terminal.compareAndSet(false, true)) {
-                            trySend(RealtimeVoiceEvent.Failure("Realtime 音频发送失败"))
-                            webSocket.cancel()
-                            close()
-                        }
-                        return@launch
+                        })
+                        if (!sent) return@collect failTurn("Realtime 音频发送失败")
+                        offset = end
                     }
-                    offset = end
+                }
+                if (terminal.get()) return@launch
+                if (total == 0 || config.isQwenRealtime && total < REALTIME_QWEN_MIN_AUDIO_BYTES) {
+                    return@launch failTurn("语音太短，请至少说 0.5 秒")
                 }
                 // 必须等待 input_audio_buffer.committed 后再 response.create。
                 if (!eventSender.send(webSocket, JsonObject().apply {
                     addProperty("type", "input_audio_buffer.commit")
-                })) {
-                    if (terminal.compareAndSet(false, true)) {
-                        trySend(RealtimeVoiceEvent.Failure("Realtime 音频提交失败"))
-                        webSocket.cancel()
-                        close()
-                    }
-                }
+                })) failTurn("Realtime 音频提交失败")
             }
         }
 

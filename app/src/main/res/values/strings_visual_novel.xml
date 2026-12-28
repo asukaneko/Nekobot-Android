@@ -72,4 +72,8 @@
     <string name="live_actor_preset">预设</string>
     <string name="live_actor_replay">重播</string>
     <string name="novel_live_model">Live2D</string>
+    <string name="novel_live_config">请先在 AI 配置中心设置 Live 模型</string>
+    <string name="novel_live_finish">说完了</string>
+    <string name="novel_live_interrupt">打断并继续说话</string>
+    <string name="novel_live_retry">重新接通</string>
 </resources>

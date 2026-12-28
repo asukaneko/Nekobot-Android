@@ -274,7 +274,10 @@ async function startActor() {
             for (const id of quietLips) set(id,0);
             const form = parameter.get("ParamMouthForm");
             if (form !== undefined) p.values[form] = p.defaultValues[form];
-        } else if (mouth >= 0) for (const id of lips) set(id,mouth);
+        } else if (mouth >= 0) {
+            // 描写段和静音段同时压住动作文件中的标准开口曲线，保留微笑等表情。
+            for (const id of mouth === 0 ? quietLips : lips) set(id,mouth);
+        }
         model.update();
         render();
     }

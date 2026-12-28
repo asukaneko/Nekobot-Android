@@ -72,4 +72,8 @@
     <string name="live_actor_preset">프리셋</string>
     <string name="live_actor_replay">다시 재생</string>
     <string name="novel_live_model">Live2D</string>
+    <string name="novel_live_config">AI 설정에서 Live 모델을 먼저 설정하세요</string>
+    <string name="novel_live_finish">말하기 완료</string>
+    <string name="novel_live_interrupt">응답을 끊고 말하기</string>
+    <string name="novel_live_retry">다시 연결</string>
 </resources>

@@ -73,7 +73,8 @@ internal class NovelSpeech(private val context: Context, private val scope: Coro
 
     private var voice: NovelVoicePlayer? = null
     fun progress() = voice?.progress()
-    fun mouthOpening() = voice?.mouthOpening() ?: -1f
+    var narrating = false
+    fun mouthOpening() = if (narrating) 0f else voice?.mouthOpening() ?: -1f
 
     fun play(audio: String, onEnded: () -> Unit) {
         if (listening) return

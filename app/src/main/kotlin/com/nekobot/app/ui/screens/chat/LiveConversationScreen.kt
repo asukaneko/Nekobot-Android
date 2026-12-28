@@ -1802,7 +1802,7 @@ internal class LiveAudioController(
         }
     }
 
-    fun startRealtimeRecording(): Boolean {
+    fun startRealtimeRecording(onFrame: ((ByteArray) -> Unit)? = null): Boolean {
         stopPlayback()
         cancelRecording()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
@@ -1825,6 +1825,7 @@ internal class LiveAudioController(
                 AudioFormat.ENCODING_PCM_16BIT,
                 minBuffer * 2
             )
+            realtimeRecorder = active
             check(active.state == AudioRecord.STATE_INITIALIZED) { "无法初始化 Realtime 录音器" }
             // 应用音频增强效果：自动增益、噪声抑制、回声消除
             val audioSessionId = active.audioSessionId
@@ -1837,10 +1838,27 @@ internal class LiveAudioController(
             if (AcousticEchoCanceler.isAvailable()) {
                 realtimeAec = AcousticEchoCanceler.create(audioSessionId)?.apply { enabled = true }
             }
-            val output = ByteArrayOutputStream()
-            realtimeRecorder = active
-            synchronized(realtimeRecordingLock) { realtimeRecordingBuffer = output }
             active.startRecording()
+            if (onFrame != null) {
+                amplitudeJob = scope.launch(Dispatchers.IO) {
+                    val buffer = ByteArray(NovelVoiceGate.FRAME_BYTES)
+                    while (isActive && realtimeRecorder === active) {
+                        val count = active.read(buffer, 0, buffer.size)
+                        if (!isActive || realtimeRecorder !== active) break
+                        if (count <= 0) {
+                            withContext(Dispatchers.Main.immediate) {
+                                if (realtimeRecorder === active) onError(context.getString(R.string.live_recording_failed))
+                            }
+                            break
+                        }
+                        val frame = buffer.copyOf(count)
+                        scope.launch { if (realtimeRecorder === active) onFrame(frame) }
+                    }
+                }
+                return true
+            }
+            val output = ByteArrayOutputStream()
+            synchronized(realtimeRecordingLock) { realtimeRecordingBuffer = output }
             amplitudeJob = scope.launch(Dispatchers.IO) {
                 val buffer = ByteArray(minBuffer)
                 val startedAt = SystemClock.elapsedRealtime()
@@ -1991,7 +2009,10 @@ internal class LiveAudioController(
         }
     }
 
-    fun startRealtimePlayback(): Boolean {
+    fun realtimePositionMs(): Long = (realtimePlayer?.playbackHeadPosition ?: 0).toLong() *
+        1000L / REALTIME_AUDIO_OUTPUT_SAMPLE_RATE
+
+    fun startRealtimePlayback(onWrite: ((ByteArray) -> Unit)? = null): Boolean {
         stopPlayback()
         return try {
             // 播放使用 24000Hz（Qwen Realtime 官方默认输出采样率）
@@ -2026,14 +2047,15 @@ internal class LiveAudioController(
                 var totalBytes = 0L
                 try {
                     for (chunk in channel) {
+                        onWrite?.invoke(chunk)
                         var offset = 0
                         while (offset < chunk.size && isActive && realtimePlayer === track) {
                             val written = track.write(chunk, offset, chunk.size - offset)
-                            if (written <= 0) break
+                            check(written > 0)
                             offset += written
                             totalBytes += written
                         }
-                        scope.launch { onSpectrum(spectrumFromPcm16(chunk)) }
+                        if (visualizePlayback) scope.launch { onSpectrum(spectrumFromPcm16(chunk)) }
                     }
                     val totalFrames = totalBytes / 2L
                     val timeoutAt = SystemClock.elapsedRealtime() +
@@ -2045,18 +2067,25 @@ internal class LiveAudioController(
                     ) {
                         delay(24)
                     }
-                    if (realtimePlayer === track) {
-                        realtimePlayer = null
-                        realtimePlaybackChannel = null
-                        runCatching { track.stop() }
-                        runCatching { track.release() }
-                        scope.launch {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (realtimePlayer === track) {
+                            realtimePlayer = null
+                            realtimePlaybackChannel = null
+                            runCatching { track.stop() }
+                            runCatching { track.release() }
                             onSpectrum(FloatArray(LIVE_SPECTRUM_BARS) { 0.08f })
                             onPlaybackComplete()
                         }
                     }
                 } catch (_: kotlinx.coroutines.CancellationException) {
                     // 主动停止播放。
+                } catch (_: Exception) {
+                    scope.launch {
+                        if (realtimePlayer === track) {
+                            stopPlayback()
+                            onError(context.getString(R.string.live_playback_failed))
+                        }
+                    }
                 }
             }
             true

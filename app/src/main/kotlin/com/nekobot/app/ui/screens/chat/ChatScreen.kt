@@ -2062,6 +2062,7 @@ fun ChatScreen(
                 onContinue = if (ServiceContainer.prefs.isLocalMode && novelSession.sessionMode == "character" &&
                     novelSession.readOnly != true && novelSession.isArchive != true) viewModel::continueWriting else null,
                 onStop = viewModel::stop,
+                onPrepareLive = if (isLiveConversationSession(novelSession.sessionMode)) viewModel::prepareNovelLive else null,
                 onExit = { novelOpen = false }
             )
         }

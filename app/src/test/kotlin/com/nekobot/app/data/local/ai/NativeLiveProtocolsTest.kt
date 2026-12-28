@@ -3,6 +3,8 @@ package com.nekobot.app.data.local.ai
 import com.google.gson.JsonParser
 import com.nekobot.app.data.local.db.LocalAiModelEntity
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -16,6 +18,59 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeLiveProtocolsTest {
+    @Test fun microphoneUploadsBeforeEndOfSpeechAndCommitsOnce() = runBlocking {
+        for (provider in listOf("grok", "google")) {
+            val server = MockWebServer()
+            val first = CompletableDeferred<Unit>()
+            val frames = mutableListOf<Byte>()
+            var commits = 0
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(socket: WebSocket, text: String) {
+                    val event = JsonParser.parseString(text).asJsonObject
+                    val type = event.get("type")?.asString
+                    val input = event.getAsJsonObject("realtimeInput")
+                    when {
+                        event.has("setup") -> socket.send("""{"setupComplete":{}}""")
+                        type == "session.update" -> socket.send("""{"type":"session.updated"}""")
+                        type == "input_audio_buffer.append" || input?.has("audio") == true -> {
+                            val encoded = event.get("audio") ?: input.getAsJsonObject("audio").get("data")
+                            frames.addAll(Base64.getDecoder().decode(encoded.asString).toList())
+                            first.complete(Unit)
+                        }
+                        type == "input_audio_buffer.commit" -> {
+                            commits++
+                            socket.send("""{"type":"input_audio_buffer.committed"}""")
+                        }
+                        type == "response.create" -> {
+                            socket.send("""{"type":"conversation.item.input_audio_transcription.completed","transcript":"test"}""")
+                            socket.send("""{"type":"response.audio_transcript.done","transcript":"reply"}""")
+                            socket.send("""{"type":"response.done","response":{"status":"completed"}}""")
+                        }
+                        input?.has("activityEnd") == true -> {
+                            commits++
+                            socket.send("""{"serverContent":{"outputTranscription":{"text":"reply"},"turnComplete":true}}""")
+                        }
+                    }
+                }
+                override fun onClosing(socket: WebSocket, code: Int, reason: String) { socket.close(code, reason) }
+            }))
+            server.start()
+            try {
+                val model = config(provider).copy(baseUrl = server.url("/live").toString(), appendBaseUrlPath = false)
+                val mic = flow {
+                    emit(byteArrayOf(1, 2))
+                    first.await()
+                    assertEquals(0, commits)
+                    emit(byteArrayOf(3, 4))
+                }
+                val events = withTimeout(8000) { RealtimeVoiceClient().streamTurn(model, "role", emptyList(), mic).toList() }
+                assertEquals("reply", events.filterIsInstance<RealtimeVoiceEvent.Completed>().single().assistantTranscript)
+                assertEquals(1, commits)
+                assertArrayEquals(byteArrayOf(1, 2, 3, 4), frames.toByteArray())
+            } finally { server.shutdown() }
+        }
+    }
+
     @Test fun grokTurnDisablesVadAndUsesCompatibleEvents() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {

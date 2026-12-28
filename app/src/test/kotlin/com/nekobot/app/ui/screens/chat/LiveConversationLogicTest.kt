@@ -8,6 +8,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveConversationLogicTest {
+    @Test
+    fun novelMicSkipsSilenceKeepsOnsetAndWaitsForOneContinuousPause() {
+        val gate = NovelVoiceGate()
+        val frames = mutableListOf<ByteArray>()
+        val quiet = ByteArray(NovelVoiceGate.FRAME_BYTES)
+        val voice = ByteArray(quiet.size) { 12 }
+        fun feed(frame: ByteArray) = gate.accept(frame) { frames.add(it) }
+        repeat(1600) { feed(quiet) }
+        feed(voice)
+        repeat(10) { feed(quiet) }
+        assertTrue(frames.isEmpty())
+        repeat(2) { feed(voice) }
+        assertEquals(listOf(quiet, quiet, quiet, quiet, quiet, voice, voice), frames)
+        repeat(14) { feed(quiet) }
+        assertFalse(gate.finished)
+        feed(voice)
+        repeat(15) { feed(quiet) }
+        assertTrue(gate.finished)
+        val total = gate.sentBytes
+        feed(voice)
+        assertEquals(total, gate.sentBytes)
+    }
+
 
     @Test
     fun liveButtonSupportsCharacterAndAgentSessions() {

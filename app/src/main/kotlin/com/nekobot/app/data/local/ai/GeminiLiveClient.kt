@@ -5,7 +5,9 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -26,11 +28,10 @@ internal class GeminiLiveClient(private val client: OkHttpClient) {
         config: RealtimeModelConfig,
         instructions: String,
         context: List<RealtimeContextMessage>,
-        audio: ByteArray,
+        audio: Flow<ByteArray>,
         probe: Boolean = false
     ): Flow<RealtimeVoiceEvent> = callbackFlow {
         require(config.apiKey.isNotBlank() && config.apiKey != "********") { "Gemini Live 缺少 API Key" }
-        require(probe || audio.isNotEmpty()) { "没有可发送的语音数据" }
         val gson = Gson()
         val ended = AtomicBoolean(false)
         val uploaded = AtomicBoolean(false)
@@ -56,21 +57,24 @@ internal class GeminiLiveClient(private val client: OkHttpClient) {
                             close()
                             return
                         }
-                        launch {
+                        launch(Dispatchers.IO) {
                             fun send(value: Any) {
                                 check(webSocket.send(gson.toJson(mapOf("realtimeInput" to value)))) { "Gemini Live 音频发送失败" }
                             }
                             try {
                                 send(mapOf("activityStart" to emptyMap<String, Any>()))
-                                var offset = 0
-                                while (offset < audio.size && !ended.get()) {
-                                    val end = minOf(offset + 3_200, audio.size)
-                                    send(mapOf("audio" to mapOf(
-                                        "mimeType" to "audio/pcm;rate=16000",
-                                        "data" to Base64.getEncoder().encodeToString(audio.copyOfRange(offset, end))
-                                    )))
-                                    offset = end
+                                audio.collect { frame ->
+                                    var offset = 0
+                                    while (offset < frame.size && !ended.get()) {
+                                        val end = minOf(offset + 3_200, frame.size)
+                                        send(mapOf("audio" to mapOf(
+                                            "mimeType" to "audio/pcm;rate=16000",
+                                            "data" to Base64.getEncoder().encodeToString(frame.copyOfRange(offset, end))
+                                        )))
+                                        offset = end
+                                    }
                                 }
+                                if (ended.get()) return@launch
                                 send(mapOf("activityEnd" to emptyMap<String, Any>()))
                             } catch (error: Exception) {
                                 if (ended.compareAndSet(false, true)) {
@@ -159,7 +163,7 @@ internal class GeminiLiveClient(private val client: OkHttpClient) {
 
     suspend fun testConnection(config: RealtimeModelConfig): Result<Unit> = runCatching {
         withTimeout(15_000) {
-            val event = streamTurn(config, "", emptyList(), byteArrayOf(), probe = true).first()
+            val event = streamTurn(config, "", emptyList(), emptyFlow(), probe = true).first()
             if (event is RealtimeVoiceEvent.Failure) error(event.message)
             check(event is RealtimeVoiceEvent.Connected) { "Gemini Live 会话初始化失败" }
         }

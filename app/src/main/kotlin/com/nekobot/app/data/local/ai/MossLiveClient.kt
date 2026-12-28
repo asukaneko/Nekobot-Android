@@ -29,7 +29,7 @@ import okio.ByteString.Companion.toByteString
 /**
  * MOSS-Live WebSocket 语音链路。
  *
- * 应用采用“录完再发一轮”的交互方式：建立会话、配置指令和媒体后上传 16 kHz PCM16，
+ * 建立会话、配置指令和媒体后分帧上传 16 kHz PCM16，输入流正常结束后
  * 再发送一段静音触发服务端 VAD，最后按服务端事件收集字幕与 24 kHz 音频。
  */
 internal class MossLiveClient(private val client: OkHttpClient) {
@@ -37,10 +37,9 @@ internal class MossLiveClient(private val client: OkHttpClient) {
         config: RealtimeModelConfig,
         instructions: String,
         context: List<RealtimeContextMessage>,
-        pcm16: ByteArray
+        pcm16: Flow<ByteArray>
     ): Flow<RealtimeVoiceEvent> = callbackFlow {
         require(config.apiKey.isNotBlank() && config.apiKey != "********") { "MOSS Live 缺少 API Key" }
-        require(pcm16.isNotEmpty()) { "没有可发送的语音数据" }
         val gson = Gson()
         val terminal = AtomicBoolean(false)
         val completed = AtomicBoolean(false)
@@ -164,16 +163,20 @@ internal class MossLiveClient(private val client: OkHttpClient) {
                             }
                             uploadJob = launch {
                                 try {
-                                    var offset = 0
-                                    while (offset < pcm16.size && !terminal.get()) {
-                                        val end = minOf(offset + MossMedia.LIVE_AUDIO_CHUNK_BYTES, pcm16.size)
-                                        if (!webSocket.send(pcm16.copyOfRange(offset, end).toByteString())) {
-                                            fail("MOSS Live 音频发送失败")
-                                            return@launch
+                                    var sentAudio = false
+                                    pcm16.collect { frame ->
+                                        var offset = 0
+                                        while (offset < frame.size && !terminal.get()) {
+                                            val end = minOf(offset + MossMedia.LIVE_AUDIO_CHUNK_BYTES, frame.size)
+                                            check(webSocket.send(frame.toByteString(offset, end - offset))) {
+                                                "MOSS Live 音频发送失败"
+                                            }
+                                            sentAudio = true
+                                            offset = end
+                                            delay(MossMedia.LIVE_UPLOAD_CHUNK_DELAY_MS)
                                         }
-                                        offset = end
-                                        delay(MossMedia.LIVE_UPLOAD_CHUNK_DELAY_MS)
                                     }
+                                    check(sentAudio) { "没有可发送的语音数据" }
                                     val silence = ByteArray(MossMedia.LIVE_AUDIO_CHUNK_BYTES)
                                     val silenceFrames =
                                         MossMedia.LIVE_TRAILING_SILENCE_MS * MossMedia.LIVE_INPUT_SAMPLE_RATE * 2 /

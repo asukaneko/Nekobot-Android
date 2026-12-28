@@ -1,5 +1,9 @@
 package com.nekobot.app.ui.screens.chat
 
+import android.Manifest
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -80,7 +84,8 @@ internal fun VisualNovel(
     onSettings: (UpdateSessionRequest) -> Unit = {},
     onRegenerate: () -> Unit = {},
     ttsStates: Map<String, MessageTtsUiState> = emptyMap(),
-    onSpeak: (Message) -> Unit = {}
+    onSpeak: (Message) -> Unit = {},
+    onPrepareLive: (suspend () -> NovelLiveTurn)? = null
 ) {
     // 跟读时锚点为空。回看时锚定消息 ID，历史前插与新回复都不改变读到的位置。
     var anchor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -98,12 +103,14 @@ internal fun VisualNovel(
     val image = stringResource(R.string.chat_media_image)
     val paragraphs = remember(line?.message?.content, image) { novelParagraphs(line?.message?.displayContent.orEmpty(), image) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val active = lifecycle == Lifecycle.State.RESUMED && !history && !settings && !hidden
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var call by remember(sessionKey) { mutableStateOf<NovelLiveCall?>(null) }
+    val active = lifecycle == Lifecycle.State.RESUMED && !history && !settings && !hidden && call == null
     val speech = rememberNovelSpeech(active) { text -> draft = if (draft.isBlank()) text else "$draft $text" }
     val tts = session.ttsOn
     val voice = line?.message?.id?.let(ttsStates::get)
     val voiceState = voice?.status
-    val context = androidx.compose.ui.platform.LocalContext.current
     val audio = line?.message?.audioUrl?.takeIf { characterSpeaking && it.isNotBlank() && voiceState != MessageTtsStatus.Stale }
     val latestAudio = lines.lastOrNull()?.takeUnless { it.message.isUser }?.let { it.key to it.message.audioUrl }
     var previousAudio by remember { mutableStateOf(latestAudio) }
@@ -114,6 +121,40 @@ internal fun VisualNovel(
     val currentKey = line?.let { it.key + "/" + it.message.variantIndex }
 
     var voiceEnded by remember(currentKey) { mutableStateOf(false) }
+
+    val liveCall = call
+    fun hangUp() {
+        call = null
+        pageKey = currentKey
+        pageNumber = Int.MAX_VALUE
+        voiceEnded = true
+    }
+    val livePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) {
+            Toast.makeText(context, R.string.chat_voice_permission_required, Toast.LENGTH_SHORT).show()
+        } else if (canReply && !busy && !speech.listening && onPrepareLive != null) {
+            auto = false
+            anchor = null
+            requestedVoice = null
+            speech.stopPlayback()
+            call = NovelLiveCall(context, scope)
+        }
+    }
+    if (liveCall != null) {
+        var started by remember(liveCall) { mutableStateOf(false) }
+        DisposableEffect(liveCall) { onDispose { liveCall.release() } }
+        LaunchedEffect(liveCall, lifecycle, canReply) {
+            when {
+                !canReply || onPrepareLive == null -> hangUp()
+                lifecycle == Lifecycle.State.RESUMED -> {
+                    started = true
+                    liveCall.connect(onPrepareLive)
+                }
+                // 权限回调可能先于首次恢复前台到达，此时等到 RESUMED 再打开麦克风。
+                started || lifecycle < Lifecycle.State.STARTED -> hangUp()
+            }
+        }
+    }
 
     // 音频覆盖整条消息。从中间页点重播时，先回到音频开头对应的页面。
     fun playVoice(url: String) {
@@ -149,6 +190,7 @@ internal fun VisualNovel(
     Dialog(
         onDismissRequest = {
             when {
+                liveCall != null -> hangUp()
                 hidden -> hidden = false
                 settings -> settings = false
                 speech.recording -> speech.cancel()
@@ -186,7 +228,9 @@ internal fun VisualNovel(
             var beat by remember(currentKey) { mutableStateOf(LiveBeat()) }
             var trigger by remember(currentKey) { mutableStateOf("") }
             NovelStage(sessionKey, if (settings) previewLine else line, background, hidden, settings,
-                beat, trigger, characterSpeaking, speech::mouthOpening,
+                liveCall?.beat ?: beat, liveCall?.beat?.offset?.toString() ?: trigger,
+                liveCall?.speaking ?: characterSpeaking,
+                if (liveCall != null) liveCall::mouthOpening else speech::mouthOpening,
                 session, canReply && !saving && !busy,
                 onSettings, onStarting = { starting = it }) { settings = false }
             if (!settings) BoxWithConstraints(Modifier.fillMaxSize()
@@ -197,24 +241,35 @@ internal fun VisualNovel(
                 val density = LocalDensity.current
                 val wide = maxWidth > maxHeight
                 val typing = WindowInsets.ime.getBottom(density) > 0
-                val split = wide && maxWidth >= 560.dp && canReply && session.plotMode == true
+                val split = liveCall == null && wide && maxWidth >= 560.dp && canReply && session.plotMode == true
                 val panelWidth = minOf(if (split) maxWidth * .53f else maxWidth, 768.dp)
                 val textWidth = with(density) { (panelWidth - 32.dp).roundToPx().coerceAtLeast(1) }
                 val textStyle = TextStyle(color = novelPaper, fontSize = 18.sp, lineHeight = 29.sp)
                 val measurer = rememberTextMeasurer()
                 val lineHeight = with(density) { textStyle.lineHeight.toDp() }
                 val rows = minOf(if (wide) 3 else 5, ((maxHeight - 208.dp) / lineHeight).toInt().coerceAtLeast(1))
-                val pages = remember(paragraphs, textWidth, rows, measurer) {
-                    novelPages(paragraphs) { text ->
+                val content = if (liveCall == null) paragraphs else listOf(liveCall.subtitle)
+                val pages = remember(content, textWidth, rows, measurer) {
+                    novelPages(content) { text ->
                         val layout = measurer.measure(AnnotatedString(text), textStyle,
                             maxLines = rows, constraints = Constraints(maxWidth = textWidth), skipCache = true)
                         layout.getLineEnd(layout.lineCount - 1)
                     }
                 }
+                if (liveCall != null) {
+                    NovelCallPanel(liveCall, session.characterName ?: session.senderName ?: title,
+                        pages.lastOrNull(), textStyle, rows,
+                        Modifier.align(Alignment.BottomCenter).width(panelWidth),
+                        retry = { call = NovelLiveCall(context, scope) }, hangUp = ::hangUp)
+                    return@BoxWithConstraints
+                }
                 val page = if (currentKey == pageKey) pageNumber.coerceIn(0, pages.lastIndex.coerceAtLeast(0)) else 0
                 val body = pages.getOrNull(page) ?: stringResource(R.string.novel_start)
                 val role = line?.message?.isUser == false && pages.isNotEmpty()
-                val timing = remember(body, role) { NovelTiming(body, role) }
+                val narration = remember(pages) { novelNarration(pages) }
+                val timing = remember(body, role, narration, page) {
+                    NovelTiming(body, role, narration.getOrNull(page) ?: BooleanArray(body.length))
+                }
                 val voiceRange = remember(pages, page) { voicePageRange(pages, page) }
                 SideEffect { lastPageCount = pages.size }
                 val atEnd = latest && page >= pages.lastIndex
@@ -300,6 +355,13 @@ internal fun VisualNovel(
                         }
                         Text(if (latest && scene.isNotBlank()) scene else title, Modifier.weight(1f),
                             color = novelPaper, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (canReply && onPrepareLive != null) {
+                            IconButton(enabled = !busy && !speech.listening && !choicesLoading, onClick = {
+                                livePermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }) {
+                                Icon(Icons.Outlined.Call, stringResource(R.string.live_start), tint = novelGold)
+                            }
+                        }
                         IconButton(onClick = { history = true; auto = false }) {
                             Icon(Icons.Outlined.History, stringResource(R.string.novel_history), tint = novelPaper)
                         }
@@ -449,10 +511,15 @@ private fun NovelDialogue(
     var cursor by remember { mutableIntStateOf(0) }
     var voiceCursor by remember(speech.playing) { mutableIntStateOf(0) }
     val playing = speech.playing
-    LaunchedEffect(revealed, active, playing) {
+    DisposableEffect(timing) {
+        speech.narrating = timing.ticks.firstOrNull()?.narrating == true
+        onDispose { speech.narrating = false }
+    }
+    LaunchedEffect(revealed, active, playing, timing) {
         if (!active) return@LaunchedEffect
         val ticks = timing.ticks
         if (revealed && !playing) {
+            speech.narrating = ticks.lastOrNull()?.narrating == true
             // 快进只落到最终表情，不连放未读的动作。
             if (cursor < ticks.size) {
                 val face = ticks.lastOrNull { it.beat != null }?.beat?.face ?: LiveCue.NEUTRAL
@@ -463,7 +530,8 @@ private fun NovelDialogue(
         }
         if (cursor == 0) perform(LiveBeat())
         // 已读消息点重播时保留文字，仅让表演从头跟随语音。
-        var index = if (playing && revealed) voiceCursor else cursor
+        var index = if (playing) voiceCursor else cursor
+        speech.narrating = ticks.getOrNull((index - 1).coerceAtLeast(0))?.narrating == true
         if (playing && index == 0) {
             // 等待解码器报告时长。直播或未知时长的音频仍按打字节奏播放。
             for (attempt in 0 until 20) {
@@ -485,6 +553,7 @@ private fun NovelDialogue(
                 next = ticks[index++]
                 next.beat?.let { event = it }
             }
+            speech.narrating = next.narrating
             event?.let(perform)
             if (playing) voiceCursor = index
             if (!revealed) {

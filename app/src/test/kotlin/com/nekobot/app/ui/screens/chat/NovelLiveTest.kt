@@ -83,6 +83,29 @@ class NovelLiveTest {
         assertEquals(2, NovelTiming("😊", true).ticks.single().offset)
     }
 
+    @Test fun narrationMutesLipsWithoutDroppingExpressionsOrQuotedDialogue() {
+        val text = "（微笑）「开场」【点头】『继续』(停顿)[眨眼]结束"
+        val timing = NovelTiming(text, true)
+        val spoken = timing.ticks.filterNot { it.narrating }.map { text[it.offset - 1] }.joinToString("")
+        assertEquals("「开场」『继续』结束", spoken)
+        assertTrue(timing.ticks.any { it.narrating && it.beat?.face == LiveCue.JOY })
+        assertTrue(timing.ticks.any { it.narrating && it.beat?.action == LiveCue.NOD })
+        assertTrue(NovelTiming("【渐暗（门开", true).ticks.all { it.narrating })
+        assertTrue(NovelTiming("［灯光］〔字幕〕｛注释｝", true).ticks.all { it.narrating })
+    }
+
+    @Test fun narrationFollowsNestedQuotesAndPageBreaks() {
+        val pages = listOf("（动作【细", "节】「第", "一句」转身）『下", "一句』")
+        val masks = novelNarration(pages)
+        val spoken = pages.mapIndexed { page, text ->
+            text.filterIndexed { index, _ -> !masks[page][index] }
+        }
+        assertEquals(listOf("", "第", "一句『下", "一句』"), spoken)
+        val text = "「开始（转身）继续」"
+        val mask = novelNarration(listOf(text)).single()
+        assertEquals("「开始继续」", text.filterIndexed { i, _ -> !mask[i] })
+    }
+
     @Test fun negationsAndPlainConversationDoNotTriggerEmotions() {
         assertTrue(liveBeats("她没有点头，也并不开心。").isEmpty())
         assertTrue(liveBeats("She did not smile. The node is in danger.").isEmpty())

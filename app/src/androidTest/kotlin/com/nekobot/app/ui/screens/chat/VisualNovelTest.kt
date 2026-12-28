@@ -14,6 +14,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.nekobot.app.R
 import com.nekobot.app.data.model.Message
 import com.nekobot.app.ui.theme.NekobotTheme
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -27,12 +29,13 @@ class VisualNovelTest {
     private var continued = false
 
     private val session = mutableStateOf(Session(id = "demo", plotMode = true))
-    private fun start() {
+    private fun start(prepareLive: (suspend () -> NovelLiveTurn)? = null) {
         compose.setContent {
             NekobotTheme {
                 VisualNovel(
                     lines = lines.value, title = "Demo", scene = "海岸  ·  18:40", background = null,
                     session = session.value, sessionKey = "demo",
+                    onPrepareLive = prepareLive,
                     onSettings = { change ->
                         session.value = session.value.copy(plotMode = change.plotMode ?: session.value.plotMode,
                             ttsConfig = change.ttsConfig ?: session.value.ttsConfig)
@@ -50,6 +53,76 @@ class VisualNovelTest {
 
     private fun byText(res: Int) = compose.onNodeWithText(compose.activity.getString(res))
     private fun icon(res: Int) = compose.onNodeWithContentDescription(compose.activity.getString(res))
+
+    private fun grantMic() {
+        val instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        instrumentation.uiAutomation.grantRuntimePermission(
+            instrumentation.targetContext.packageName, android.Manifest.permission.RECORD_AUDIO
+        )
+    }
+
+    @Test fun liveCallStaysOnStageAndReturnsToDialogue() {
+        grantMic()
+        lines.value = listOf(line("opening", "Opening"))
+        start { NovelLiveTurn { _, _ -> kotlinx.coroutines.Job() } }
+        icon(R.string.live_start).performClick()
+        byText(R.string.live_listening).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        icon(R.string.live_hang_up).performClick()
+        compose.onNodeWithText("Opening").assertIsDisplayed()
+        icon(R.string.live_start).assertIsDisplayed()
+        compose.runOnIdle { assertTrue(sent.isEmpty()); assertFalse(exited) }
+    }
+
+    @Test fun liveAudioDrivesTheActorThenReturnsToListening() {
+        grantMic()
+        val scope = kotlinx.coroutines.MainScope()
+        val call = NovelLiveCall(compose.activity, scope)
+        lateinit var callbacks: LiveRealtimeTurnCallbacks
+        val request = kotlinx.coroutines.Job()
+        val voice = ByteArray(NovelVoiceGate.FRAME_BYTES) { 16 }
+        try {
+            compose.runOnIdle {
+                scope.launch { call.connect { NovelLiveTurn { _, events -> callbacks = events; request } } }
+            }
+            compose.waitUntil(5000) { call.phase == LiveConversationPhase.Listening }
+            compose.runOnIdle {
+                repeat(3) { call.acceptFrame(voice) }
+                callbacks.onUserTranscript("Demo", true)
+                assertTrue(call.fromUser)
+                assertEquals(0f, call.mouthOpening())
+                call.finishSpeaking()
+                callbacks.onAssistantTranscript("（微笑）「继续。」", true)
+                callbacks.onAudioDelta(ByteArray(96000) { 10 })
+                callbacks.onCompleted()
+                assertTrue(call.speaking)
+                assertFalse(call.fromUser)
+            }
+            // 在同一帧读取表情、字幕和口型。等待界面空闲可能会错过短音频的后半段。
+            compose.waitUntil(5000) {
+                compose.runOnUiThread {
+                    if (call.beat.face == LiveCue.JOY && call.subtitle == "（微笑") {
+                        assertEquals(0f, call.mouthOpening())
+                        true
+                    } else false
+                }
+            }
+            compose.waitUntil(5000) {
+                compose.runOnUiThread { call.subtitle.contains("继续") && call.mouthOpening() > 0f }
+            }
+            compose.waitUntil(5000) { call.phase == LiveConversationPhase.Listening }
+            compose.runOnIdle {
+                assertEquals("（微笑）「继续。」", call.subtitle)
+                assertEquals(0f, call.mouthOpening())
+                assertTrue(request.isCancelled)
+            }
+        } finally {
+            compose.runOnIdle {
+                call.release()
+                scope.cancel()
+            }
+        }
+    }
 
     @Test fun longDialogueCanBeReadAcrossPages() {
         val opening = "海风吹过石阶，远处的灯塔亮了起来。\n「再等一会儿吧。听说今晚，能在这里看见流星。」"

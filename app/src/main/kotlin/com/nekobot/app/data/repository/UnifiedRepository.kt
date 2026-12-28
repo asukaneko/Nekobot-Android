@@ -1472,10 +1472,12 @@ class UnifiedRepository(
 
     /** 解析 Live 原生语音链路使用的 purpose=live 模型。 */
     suspend fun getRealtimeLiveModel(): Resource<RealtimeModelConfig> {
+        val missing = appContext?.getString(com.nekobot.app.R.string.novel_live_config)
+            ?: "请先在 AI 配置中心设置 Live 模型"
         if (isLocal) {
             val models = local.listModelsByPurpose("live")
             val selected = models.firstOrNull { it.active } ?: models.firstOrNull()
-                ?: return Resource.Error("未配置 Live 模型，请先在 AI 配置中心新增 purpose=live 的 gpt-realtime 模型")
+                ?: return Resource.Error(missing)
             return Resource.Success(selected.toRealtimeModelConfig())
         }
 
@@ -1486,7 +1488,7 @@ class UnifiedRepository(
                     .sortedWith(compareByDescending<com.nekobot.app.data.model.AiModel> { it.active == true }
                         .thenBy { it.priority ?: Int.MAX_VALUE })
                     .firstOrNull()
-                    ?: return Resource.Error("未配置 Live 模型，请先在 AI 配置中心新增 purpose=live 的 gpt-realtime 模型")
+                    ?: return Resource.Error(missing)
                 val config = selected.toRealtimeModelConfig()
                 if (config.apiKey.isBlank() || config.apiKey == "********") {
                     val cachedKey = ServiceContainer.realtimeCredentialStore.get(prefs.serverUrl, selected)

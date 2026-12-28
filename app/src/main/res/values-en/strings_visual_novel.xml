@@ -72,4 +72,8 @@
     <string name="live_actor_preset">Preset</string>
     <string name="live_actor_replay">Replay</string>
     <string name="novel_live_model">Live2D</string>
+    <string name="novel_live_config">Set up a Live model in AI settings first</string>
+    <string name="novel_live_finish">Finish speaking</string>
+    <string name="novel_live_interrupt">Interrupt and speak</string>
+    <string name="novel_live_retry">Reconnect</string>
 </resources>

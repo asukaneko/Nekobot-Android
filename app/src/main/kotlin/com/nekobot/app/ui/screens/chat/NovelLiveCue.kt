@@ -104,10 +104,40 @@ internal fun liveBeats(text: String): List<LiveBeat> {
 
 internal fun novelCue(text: String) = liveBeats(text).firstOrNull()?.action ?: LiveCue.NEUTRAL
 
-internal data class NovelTick(val offset: Int, val startMs: Int, val beat: LiveBeat?)
+private val narrationPairs = mapOf(
+    '(' to ')', '[' to ']', '{' to '}', '【' to '】', '〔' to '〕', '〖' to '〗', '〘' to '〙', '〚' to '〛'
+)
+private val dialoguePairs = mapOf('「' to '」', '『' to '』', '“' to '”', '‘' to '’')
+
+/** 只控制口型。跨页保留括号层级，流式字幕遇到左括号就立即生效，描写里嵌套的引语也可开口。 */
+internal fun novelNarration(pages: List<String>): List<BooleanArray> {
+    val closers = ArrayDeque<Char>()
+    return pages.map { text ->
+        BooleanArray(text.length) { index ->
+            val char = when (val raw = text[index]) {
+                '（' -> '('
+                '）' -> ')'
+                '［' -> '['
+                '］' -> ']'
+                '｛' -> '{'
+                '｝' -> '}'
+                else -> raw
+            }
+            val close = narrationPairs[char] ?: dialoguePairs[char]
+            val wasNarrating = closers.lastOrNull() in narrationPairs.values
+            if (close != null) closers.addLast(close)
+            else if (char == closers.lastOrNull()) closers.removeLast()
+            wasNarrating || closers.lastOrNull() in narrationPairs.values
+        }
+    }
+}
+
+internal data class NovelTick(val offset: Int, val startMs: Int, val beat: LiveBeat?, val narrating: Boolean)
 
 /** 标点连写只停一次。时间表同时供文字揭示和语音播放进度使用。 */
-internal class NovelTiming(text: String, role: Boolean) {
+internal class NovelTiming(
+    text: String, role: Boolean, narration: BooleanArray = novelNarration(listOf(text)).single()
+) {
     val ticks: List<NovelTick>
     val duration: Int
     init {
@@ -118,7 +148,7 @@ internal class NovelTiming(text: String, role: Boolean) {
             var end = breaks.next()
             while (end != BreakIterator.DONE) {
                 val beat = events[end]
-                add(NovelTick(end, ms, beat))
+                add(NovelTick(end, ms, beat, narration[end - 1]))
                 val char = text[end - 1]
                 val next = text.getOrNull(end)
                 val base = when {

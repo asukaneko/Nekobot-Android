@@ -154,6 +154,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewModelScope
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -189,6 +191,7 @@ import com.nekobot.app.data.local.ai.AiOutputLanguage
 import com.nekobot.app.data.local.ai.toRecoveryState
 import com.nekobot.app.data.local.ai.RealtimeContextMessage
 import com.nekobot.app.data.local.ai.RealtimeFunctionCall
+import com.nekobot.app.data.local.ai.RealtimeModelConfig
 import com.nekobot.app.data.local.ai.RealtimeVoiceClient
 import com.nekobot.app.data.local.ai.RealtimeVoiceEvent
 import com.nekobot.app.data.model.MessageFavoriteRequest
@@ -213,6 +216,9 @@ import com.nekobot.app.ui.components.resolveAvatarUrl
 import com.nekobot.app.ui.theme.BubbleUser
 import com.nekobot.app.ui.theme.BubbleUserLight
 import com.nekobot.app.ui.theme.parseHexColor
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -2486,6 +2492,33 @@ class ChatViewModel : BaseViewModel() {
     ) {
         val sessionId = currentSessionId
         if (sessionId.isBlank() || pcm16.isEmpty()) return
+        launchLiveTurn(flowOf(pcm16), callbacks)
+    }
+
+    private suspend fun liveModel(): RealtimeModelConfig = when (val result = unified.getRealtimeLiveModel()) {
+        is Resource.Success -> result.data
+        is Resource.Error -> throw IllegalStateException(result.message)
+        is Resource.Loading -> throw IllegalStateException(string(R.string.live_connecting))
+    }
+
+    /** 通话期间复用所选音色和模型，每轮仍使用最新的会话上下文。 */
+    internal suspend fun prepareNovelLive(): NovelLiveTurn {
+        val sessionId = currentSessionId
+        val config = liveModel()
+        check(config.apiKey.isNotBlank() && config.apiKey != "********") { string(R.string.novel_live_config) }
+        return NovelLiveTurn { audio, callbacks ->
+            check(sessionId == currentSessionId && !_sending.value) { string(R.string.live_realtime_failed) }
+            launchLiveTurn(audio, callbacks, config)
+        }
+    }
+
+    private fun launchLiveTurn(
+        pcm16: Flow<ByteArray>,
+        callbacks: LiveRealtimeTurnCallbacks,
+        novelModel: RealtimeModelConfig? = null
+    ): Job {
+        val sessionId = currentSessionId
+        val target = runtime
         realtimeLiveJob?.cancel()
         _sending.value = true
         clearError()
@@ -2510,11 +2543,7 @@ class ChatViewModel : BaseViewModel() {
                         is Resource.Error -> throw IllegalStateException(result.message)
                         is Resource.Loading -> null
                     }
-                val config = when (val result = unified.getRealtimeLiveModel()) {
-                    is Resource.Success -> result.data
-                    is Resource.Error -> throw IllegalStateException(result.message)
-                    is Resource.Loading -> throw IllegalStateException("Live 模型配置仍在加载")
-                }
+                val config = novelModel ?: liveModel()
                 val toolRuntime = if (
                     currentSession?.sessionMode.equals("agent", ignoreCase = true) &&
                     config.supportsRealtimeFunctionCalling
@@ -2528,6 +2557,9 @@ class ChatViewModel : BaseViewModel() {
                         ?: currentSession?.systemPrompt?.takeIf(String::isNotBlank)
                     if (systemPrompt != null) appendLine(systemPrompt)
                     append("你正在与用户进行实时语音通话。延续上述会话设定与完整上下文，使用用户当前的语言自然、简洁地回答。")
+                    if (novelModel != null) {
+                        append("始终以当前角色的口吻直接说话，只说角色的台词，省略旁白、动作描写和剧情选项。")
+                    }
                     if (toolRuntime != null) {
                         append("需要完成实际操作时，使用已提供的工具；工具返回后再向用户说明结果。")
                     }
@@ -2541,6 +2573,7 @@ class ChatViewModel : BaseViewModel() {
                             )
                         }
                     }
+                var receivedAudio = false
                 realtimeVoiceClient.streamTurn(
                     config = config,
                     instructions = instructions,
@@ -2548,55 +2581,50 @@ class ChatViewModel : BaseViewModel() {
                     pcm16 = pcm16,
                     tools = toolRuntime?.tools.orEmpty(),
                     onToolCall = toolCallHandler
-                ).collect { event ->
+                ).buffer(Channel.UNLIMITED).collect { event ->
                     when (event) {
                         RealtimeVoiceEvent.Connected -> callbacks.onConnected()
                         is RealtimeVoiceEvent.UserTranscript ->
                             callbacks.onUserTranscript(event.text, event.isFinal)
                         is RealtimeVoiceEvent.AssistantTranscript ->
                             callbacks.onAssistantTranscript(event.text, event.isFinal)
-                        is RealtimeVoiceEvent.AudioDelta -> callbacks.onAudioDelta(event.pcm16)
+                        is RealtimeVoiceEvent.AudioDelta -> {
+                            if (event.pcm16.isNotEmpty()) receivedAudio = true
+                            callbacks.onAudioDelta(event.pcm16)
+                        }
                         is RealtimeVoiceEvent.Failure -> throw IllegalStateException(event.message)
                         is RealtimeVoiceEvent.Completed -> {
                             val userText = event.userTranscript.trim().ifBlank {
                                 string(R.string.live_voice_message)
                             }
-                            val assistantText = event.assistantTranscript.trim()
-                            if (assistantText.isBlank()) {
-                                throw IllegalStateException(string(R.string.live_realtime_empty_response))
+                            val assistantText = event.assistantTranscript.trim().ifBlank {
+                                if (novelModel == null || !receivedAudio) {
+                                    throw IllegalStateException(string(R.string.live_realtime_empty_response))
+                                }
+                                string(R.string.live_voice_message)
                             }
                             callbacks.onUserTranscript(userText, true)
                             callbacks.onAssistantTranscript(assistantText, true)
-                            val savedUser = when (
-                                val saved = unified.addConversationMessage(
-                                    sessionId,
-                                    role = "user",
-                                    content = userText
+                            // 已收到完整回复，挂断时也应成对写完，避免只保存用户这一半。
+                            withContext(NonCancellable) {
+                                val savedUser = saveLiveMessage(sessionId, "user", userText)
+                                val savedAssistant = saveLiveMessage(
+                                    sessionId, "assistant", assistantText,
+                                    currentSession?.senderName ?: currentSession?.characterName
                                 )
-                            ) {
-                                is Resource.Error -> throw IllegalStateException(saved.message)
-                                is Resource.Success -> saved.data
-                                is Resource.Loading -> throw IllegalStateException(string(R.string.chat_send_failed))
-                            }
-                            val savedAssistant = when (
-                                val saved = unified.addConversationMessage(
-                                    sessionId,
-                                    role = "assistant",
-                                    content = assistantText,
-                                    sender = currentSession?.senderName ?: currentSession?.characterName
+                                toolRuntime?.persistGeneratedImages(
+                                    savedAssistant.id ?: savedUser.id
+                                        ?: throw IllegalStateException(string(R.string.chat_send_failed))
                                 )
-                            ) {
-                                is Resource.Error -> throw IllegalStateException(saved.message)
-                                is Resource.Success -> saved.data
-                                is Resource.Loading -> throw IllegalStateException(string(R.string.chat_send_failed))
+                                if (runtime === target && novelModel != null) {
+                                    _plotChoices.value = emptyList()
+                                    _messages.value = deduplicateMessagesById(_messages.value + savedUser + savedAssistant)
+                                }
                             }
-                            // 图片工具在 Realtime 通话中先于消息落库执行；此时才能绑定到 AI 回复。
-                            toolRuntime?.persistGeneratedImages(
-                                savedAssistant.id ?: savedUser.id
-                                    ?: throw IllegalStateException(string(R.string.chat_send_failed))
-                            )
-                            _sending.value = false
-                            loadMessages()
+                            coroutineContext.ensureActive()
+                            if (runtime !== target) return@collect
+                            if (novelModel == null) loadMessages()
+                            target.sending.value = false
                             callbacks.onCompleted()
                         }
                     }
@@ -2604,18 +2632,28 @@ class ChatViewModel : BaseViewModel() {
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // 主动挂断或切换链路属于正常取消。
             } catch (error: Exception) {
+                coroutineContext.ensureActive()
                 val message = error.message ?: string(R.string.live_realtime_failed)
-                showError(message)
+                if (novelModel == null) showError(message)
                 callbacks.onError(message)
-            } finally {
-                _sending.value = false
             }
         }
         realtimeLiveJob = job
         job.invokeOnCompletion {
-            if (realtimeLiveJob === job) realtimeLiveJob = null
+            if (realtimeLiveJob === job) {
+                realtimeLiveJob = null
+                target.sending.value = false
+            }
         }
+        return job
     }
+
+    private suspend fun saveLiveMessage(sessionId: String, role: String, text: String, sender: String? = null): Message =
+        when (val saved = unified.addConversationMessage(sessionId, role, text, sender)) {
+            is Resource.Error -> throw IllegalStateException(saved.message)
+            is Resource.Success -> saved.data
+            is Resource.Loading -> throw IllegalStateException(string(R.string.chat_send_failed))
+        }
 
     fun stopRealtimeLiveTurn() {
         realtimeLiveJob?.cancel()

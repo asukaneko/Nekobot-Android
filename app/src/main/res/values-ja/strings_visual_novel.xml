@@ -72,4 +72,8 @@
     <string name="live_actor_preset">プリセット</string>
     <string name="live_actor_replay">再生</string>
     <string name="novel_live_model">Live2D</string>
+    <string name="novel_live_config">AI 設定で Live モデルを設定してください</string>
+    <string name="novel_live_finish">話し終える</string>
+    <string name="novel_live_interrupt">応答を止めて話す</string>
+    <string name="novel_live_retry">再接続</string>
 </resources>
