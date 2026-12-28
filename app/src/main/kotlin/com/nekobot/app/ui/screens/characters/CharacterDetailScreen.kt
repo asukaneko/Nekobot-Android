@@ -90,6 +90,9 @@ import java.util.UUID
 class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel() {
 
     private val isNew = characterId == "new"
+    internal val liveDraft = CharacterLiveDraft(characterId.takeUnless { isNew }, viewModelScope) {
+        showToast(string(R.string.live_actor_error))
+    }
 
     private val _character = MutableStateFlow<CharacterPreset?>(null)
     val character: StateFlow<CharacterPreset?> = _character.asStateFlow()
@@ -196,6 +199,7 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
      *  - state 包含六维初始关系值 + 初始心情
      */
     fun save(onSuccess: () -> Unit) {
+        if (liveDraft.busy || loading.value) return
         if (companionRole.value == null) { showError(string(R.string.single_role_character_ownership_is_still_loading_reopen_this_page_before_savi)); return }
         val nameVal = name.value.trim()
         if (nameVal.isBlank()) {
@@ -238,6 +242,7 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
             launchResult(
                 block = { unified.createCharacter(json) },
                 onSuccess = {
+                    liveDraft.commit(it.id)
                     portrait.value = portraitToSave
                     _generatedPortrait.value = null
                     onSuccess()
@@ -255,6 +260,7 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
                     result
                 },
                 onSuccess = {
+                    liveDraft.commit(it.id)
                     portrait.value = portraitToSave
                     _generatedPortrait.value = null
                     onSuccess()
@@ -295,6 +301,7 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
             .also { _trialChatController = it }
 
     override fun onCleared() {
+        liveDraft.dispose()
         _trialChatController?.stop()
         super.onCleared()
     }
@@ -624,7 +631,7 @@ fun CharacterDetailScreen(
                             )
                         }
                     }
-                    IconButton(onClick = { vm.save(onBack) }) {
+                    IconButton(onClick = { vm.save(onBack) }, enabled = !loading && !vm.liveDraft.busy) {
                         Icon(Icons.Filled.Save, contentDescription = stringResource(R.string.common_save), tint = MaterialTheme.colorScheme.primary)
                     }
                     if (!isNew) {
@@ -662,6 +669,7 @@ fun CharacterDetailScreen(
                     Text(stringResource(R.string.character_portrait_save_manually),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 }
+                CharacterLiveField(vm.liveDraft, enabled = !loading)
                 LabeledField(label = stringResource(R.string.character_name_label), value = name, onValueChange = { vm.name.value = it }, singleLine = true)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(

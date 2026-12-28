@@ -7,7 +7,8 @@ import com.nekobot.app.data.model.Message
 @Immutable
 internal data class GroupMessageIdentity(
     val name: String? = null,
-    val portraitUrl: String? = null
+    val portraitUrl: String? = null,
+    val characterId: String? = null
 )
 
 /**
@@ -21,15 +22,16 @@ internal fun resolveGroupMessageIdentity(
 ): GroupMessageIdentity {
     val keys = listOf(message.name, message.sender)
         .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+    // 同名角色按发送者 ID 区分，避免展示另一张角色卡的立绘。
     val character = characters.firstOrNull { candidate ->
-        keys.any { key ->
-            key.equals(candidate.id, ignoreCase = true) ||
-                key.equals(candidate.displayName, ignoreCase = true)
-        }
+        keys.any { it.equals(candidate.id, ignoreCase = true) }
+    } ?: characters.firstOrNull { candidate ->
+        keys.any { it.equals(candidate.displayName, ignoreCase = true) }
     }
     val explicitName = keys.firstOrNull { it.lowercase() !in GENERIC_ASSISTANT_NAMES }
     return GroupMessageIdentity(
         name = character?.displayName ?: explicitName,
+        characterId = character?.id,
         portraitUrl = message.avatar?.trim()?.takeIf(String::isNotEmpty) ?: character?.avatarUrl
     )
 }

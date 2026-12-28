@@ -1,0 +1,221 @@
+package com.nekobot.app.ui.screens.chat
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import com.nekobot.app.data.model.Session
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.nekobot.app.R
+import com.nekobot.app.data.model.Message
+import com.nekobot.app.ui.theme.NekobotTheme
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class VisualNovelTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private fun line(id: String, text: String) = NovelLine(id, "Demo", null, Message(id, "assistant", text))
+    private val lines = mutableStateOf(listOf(line("a", "First"), line("b", "Second<||>Last")))
+    private val sent = mutableListOf<Pair<String, String?>>()
+    private var exited = false
+    private var continued = false
+
+    private val session = mutableStateOf(Session(id = "demo", plotMode = true))
+    private fun start() {
+        compose.setContent {
+            NekobotTheme {
+                VisualNovel(
+                    lines = lines.value, title = "Demo", scene = "海岸  ·  18:40", background = null,
+                    session = session.value, sessionKey = "demo",
+                    onSettings = { change ->
+                        session.value = session.value.copy(plotMode = change.plotMode ?: session.value.plotMode,
+                            ttsConfig = change.ttsConfig ?: session.value.ttsConfig)
+                    },
+                    choices = listOf(PlotChoice("choice", "留下来看流星", ""),
+                        PlotChoice("two", "一起去灯塔", ""), PlotChoice("three", "沿着海岸散步", "")),
+                    choicesLoading = false,
+                    canReply = true, busy = false, waiting = false, hasOlder = false, loadingOlder = false,
+                    loadOlder = {}, onExit = { exited = true }, onStop = {},
+                    onContinue = { continued = true }, onSend = { text, id -> sent.add(text to id); true }
+                )
+            }
+        }
+    }
+
+    private fun byText(res: Int) = compose.onNodeWithText(compose.activity.getString(res))
+    private fun icon(res: Int) = compose.onNodeWithContentDescription(compose.activity.getString(res))
+
+    @Test fun longDialogueCanBeReadAcrossPages() {
+        val opening = "海风吹过石阶，远处的灯塔亮了起来。\n「再等一会儿吧。听说今晚，能在这里看见流星。」"
+        lines.value = listOf(line("long", opening + "<||>" + "Sample text. ".repeat(120)))
+        start()
+        compose.mainClock.advanceTimeBy(5000)
+        compose.waitForIdle()
+        compose.onNodeWithText(opening).assertIsDisplayed()
+        icon(R.string.novel_next).performClick()
+        compose.onNodeWithText("Sample", substring = true).assertIsDisplayed()
+        icon(R.string.novel_previous).performClick()
+        compose.onNodeWithText(opening).assertIsDisplayed()
+    }
+
+    @Test fun pagesChoiceAndExit() {
+        start()
+        compose.onNodeWithText("Second").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(1600)
+        icon(R.string.novel_next).performClick()
+        compose.onNodeWithText("Last").assertIsDisplayed()
+        compose.onNodeWithText("留下来看流星").performClick()
+        icon(R.string.novel_exit).performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("留下来看流星" to "choice"), sent)
+            assertTrue(exited)
+        }
+    }
+
+    @Test fun historyStaysOnTheSelectedMessageWhenMoreArrive() {
+        start()
+        icon(R.string.novel_history).performClick()
+        compose.onNode(hasText(compose.activity.getString(R.string.novel_newest)) and !hasClickAction())
+            .assertIsDisplayed()
+        byText(R.string.novel_older).assertIsDisplayed()
+        compose.onNodeWithText("First").performClick()
+        compose.runOnIdle { lines.value = listOf(line("old", "Earlier")) + lines.value + line("c", "Later") }
+        compose.onNodeWithText("First").assertIsDisplayed()
+        byText(R.string.novel_latest).performClick()
+        compose.onNodeWithText("Later").assertIsDisplayed()
+        icon(R.string.novel_hide).performClick()
+        compose.onNodeWithText("Later").assertDoesNotExist()
+        compose.onNode(isDialog()).performTouchInput { click(center) }
+        compose.onNodeWithText("Later").assertIsDisplayed()
+    }
+
+    @Test fun continuationOpensAtTheBeginningOfTheNewPassage() {
+        lines.value = listOf(line("id", "Opening"))
+        start()
+        icon(R.string.rp_continue_writing).performClick()
+        compose.runOnIdle {
+            assertTrue(continued)
+            assertTrue(sent.isEmpty())
+            lines.value = listOf(line("id", "Opening\n\n---\n\nNew passage<||>Final passage"))
+        }
+        compose.onNodeWithText("New passage").assertIsDisplayed()
+    }
+
+    @Test fun typingSubmitsOnlyThePlayersOwnText() {
+        lines.value = listOf(line("id", "Opening"))
+        start()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Custom")
+        icon(R.string.chat_send).performClick()
+        compose.runOnIdle { assertEquals(listOf("Custom" to null), sent) }
+    }
+
+    @Test fun automaticPagingStopsWithoutSending() {
+        start()
+        byText(R.string.novel_auto).performClick()
+        compose.mainClock.advanceTimeBy(6500)
+        compose.onNodeWithText("Last").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(sent.isEmpty()); assertFalse(continued) }
+    }
+
+    @Test fun onlyLeftSwipeOpensReader() {
+        var count = 0
+        compose.setContent {
+            Box(Modifier.fillMaxSize().testTag("chat").novelSwipe(true, "open") { count++ }) {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(2) { Box(Modifier.fillParentMaxSize().clickable { count += 10 }) }
+                }
+            }
+        }
+        val chat = compose.onNodeWithTag("chat")
+        chat.performTouchInput { swipeUp() }
+        compose.runOnIdle { assertEquals(0, count) }
+        chat.performTouchInput { swipeRight() }
+        compose.runOnIdle { assertEquals(0, count) }
+        chat.performTouchInput { swipeLeft() }
+        compose.runOnIdle { assertEquals(1, count) }
+    }
+
+    @Test fun settingsChangePlotAndSpeechWithoutSending() {
+        lines.value = listOf(line("id", "海风吹过石阶，远处的灯塔亮了起来。"))
+        start()
+        compose.mainClock.advanceTimeBy(2500)
+        compose.onNodeWithText("沿着海岸散步").assertIsDisplayed()
+        icon(R.string.chat_voice_input).assertIsDisplayed()
+        icon(R.string.novel_settings).performClick()
+        byText(R.string.novel_portrait).performClick()
+        byText(R.string.novel_static_portrait).assertIsSelected()
+        byText(R.string.novel_live_model).performClick().assertIsSelected()
+        byText(R.string.live_actor_import).assertIsDisplayed()
+        byText(R.string.novel_cutout).assertDoesNotExist()
+        byText(R.string.novel_static_portrait).performClick().assertIsSelected()
+        byText(R.string.novel_cutout).assertIsDisplayed()
+        byText(R.string.novel_opacity).performScrollTo().assertIsDisplayed()
+        byText(R.string.novel_sound).performClick()
+        compose.onAllNodes(isToggleable())[0].performClick()
+        compose.onAllNodes(isToggleable())[1].performClick()
+        icon(R.string.common_done).performClick()
+        compose.onNodeWithText("留下来看流星").assertDoesNotExist()
+        icon(R.string.novel_voice).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(false, session.value.plotMode)
+            assertTrue(session.value.ttsOn)
+            assertTrue(sent.isEmpty())
+        }
+    }
+
+    @Test fun differentSpeakersRememberSeparateLayers() {
+        val prefs = com.nekobot.app.ServiceContainer.prefs.novel
+        val a = prefs.key("demo", "a")
+        val b = prefs.key("demo", "b")
+        val original = prefs.read(a)
+        val other = prefs.read(b)
+        try {
+            val changed = original.copy(scale = 1.4f, opacity = 0.6f, x = -.4f, y = .2f, cutout = true)
+            prefs.save(a, changed)
+            val liveKey = prefs.key(java.util.UUID.randomUUID().toString(), "live")
+            val live = prefs.readLive(liveKey, changed)
+            assertFalse(live.cutout)
+            assertEquals(changed.scale, live.scale)
+            prefs.save(liveKey, live.copy(scale = 2f))
+            assertEquals(2f, prefs.readLive(liveKey, changed).scale)
+            assertEquals(changed, prefs.read(a))
+            assertEquals(other, prefs.read(b))
+        } finally {
+            prefs.save(a, original)
+        }
+    }
+
+    @Test fun replacingImagePreservesOriginalAndResetRemovesCopy() {
+        val context = compose.activity
+        val prefs = com.nekobot.app.ServiceContainer.prefs.novel
+        val file = java.io.File.createTempFile("demo", ".jpg", context.cacheDir)
+        val key = prefs.key("demo", file.name)
+        val initial = prefs.read(key)
+        try {
+            context.resources.openRawResource(R.drawable.novel_coast).use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            val layer = kotlinx.coroutines.runBlocking { prefs.replace(key, initial, uri) }
+            assertEquals(layer, prefs.read(key))
+            val copy = java.io.File(java.net.URI(requireNotNull(layer?.image)))
+            assertTrue(copy.length() > 0)
+            assertEquals(file.length(), copy.length())
+            file.writeText("invalid")
+            assertNull(kotlinx.coroutines.runBlocking { prefs.replace(key, initial, uri) })
+            assertEquals(layer, prefs.read(key))
+            prefs.save(key, initial)
+            assertFalse(copy.exists())
+            assertTrue(file.exists())
+        } finally {
+            prefs.save(key, initial)
+            file.delete()
+        }
+    }
+}

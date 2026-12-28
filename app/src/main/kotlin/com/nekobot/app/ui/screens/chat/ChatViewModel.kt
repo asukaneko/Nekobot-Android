@@ -2941,6 +2941,15 @@ class ChatViewModel : BaseViewModel() {
         sendMessage(string(R.string.chat_subagent_retry_prompt, taskId), allowDelay = false)
     }
 
+    internal fun sendNovelReply(text: String, choiceId: String?): Boolean {
+        val session = _session.value ?: return false
+        if (!session.canReadAsNovel() || session.id != currentSessionId || session.readOnly == true ||
+            session.isArchive == true || text.isBlank() || _editingMessage.value || _sending.value ||
+            runtime.hasBlockingLocalChatJob() || runtime.delayReply.hasPending()) return false
+        sendMessage(text, choiceId, reasoningEffort = currentReasoningEffort())
+        return true
+    }
+
     fun sendMessage(
         text: String,
         plotChoiceId: String? = null,
@@ -4113,7 +4122,7 @@ class ChatViewModel : BaseViewModel() {
     }
 
     /** 输入栏菜单仅提交当前改动。保存期间禁用开关，避免连续写回旧配置。 */
-    internal fun saveChatSettings(sessionId: String, request: UpdateSessionRequest) {
+    internal fun saveChatSettings(sessionId: String, request: UpdateSessionRequest, onSaved: () -> Unit = {}) {
         val current = _session.value ?: return
         if (currentSessionId != sessionId || current.id != sessionId ||
             current.companionMode == true || current.readOnly == true || _savingChatSettings.value
@@ -4130,6 +4139,7 @@ class ChatViewModel : BaseViewModel() {
                     is Resource.Success -> {
                         // 部分远程接口只返回成功标记，完整资料由 sessionChanged 刷新。
                         if (result.data.id == sessionId) _session.value = result.data
+                        onSaved()
                         when (request.plotMode) {
                             true -> if (isLocalMode) regeneratePlotChoices() else loadPlotChoices()
                             false -> {

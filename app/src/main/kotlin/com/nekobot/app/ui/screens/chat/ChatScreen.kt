@@ -531,6 +531,8 @@ fun ChatScreen(
     var chatInputLayout by remember {
         mutableStateOf(ServiceContainer.prefs.chatInputLayoutMode)
     }
+    var novelOpen by rememberSaveable(sessionId, memoryDataRevision) { mutableStateOf(false) }
+    val novelSession = session?.takeIf { sessionStateReady && it.id == sessionId && it.canReadAsNovel() }
     var menuExpanded by rememberSaveable(sessionId) { mutableStateOf(false) }
     var deletingMessage by remember { mutableStateOf<Message?>(null) }
     var editingMessage by remember(sessionId) { mutableStateOf<Message?>(null) }
@@ -1082,6 +1084,17 @@ fun ChatScreen(
     )
     val chatBackgroundOpacity = ServiceContainer.prefs.chatBackgroundOpacity
 
+    val novelPrefs = ServiceContainer.prefs.novel
+    val swipeReady = novelSession != null && interactionVisible && initialDataReady && !novelOpen &&
+        !isRecording && !voiceTranscribing && !showLiveMode && !selectionMode
+    var showNovelTip by rememberSaveable(sessionId) { mutableStateOf(false) }
+    LaunchedEffect(swipeReady) {
+        if (swipeReady && !novelPrefs.tutorialSeen) {
+            showNovelTip = true
+            novelPrefs.tutorialSeen = true
+        }
+    }
+
     Scaffold(
         modifier = messageMenu.dismissOnChatTouch(),
         containerColor = if (companionChat) companionChatPalette().background else MaterialTheme.colorScheme.background,
@@ -1392,6 +1405,11 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .novelSwipe(swipeReady, stringResource(R.string.novel_mode)) {
+                    keyboard?.hide()
+                    showNovelTip = false
+                    novelOpen = true
+                }
         ) {
             if (chatBackgroundModel != null) {
                 AsyncImage(
@@ -1808,6 +1826,9 @@ fun ChatScreen(
                     }
                 }
             }
+            if (swipeReady && showNovelTip) {
+                NovelTutorial(Modifier.align(Alignment.TopCenter)) { showNovelTip = false }
+            }
         }
 
         // Agent 进度卡片步骤详情弹窗（点击含详情的 step 时弹出）。
@@ -1999,6 +2020,49 @@ fun ChatScreen(
                 minLines = 2,
                 maxLines = 6,
                 modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
+    if (novelOpen && novelSession != null && initialDataReady && interactionVisible) {
+        key(sessionId, memoryDataRevision) {
+            val me = stringResource(R.string.chat_me)
+            val fallback = stringResource(R.string.chat_ai_label)
+            val dialogue = remember(ChatSnapshotKey(visibleMessages), novelSession, groupCharacters, me, fallback) {
+                novelLines(novelSession, visibleMessages, groupCharacters, me, fallback)
+            }
+            val waiting by viewModel.delayReplyPending.collectAsStateWithLifecycle()
+            val saving by viewModel.savingChatSettings.collectAsStateWithLifecycle()
+            val novelKey = remember { novelPrefs.sessionKey(ServiceContainer.prefs, sessionId) }
+            var attempted by remember { mutableStateOf(false) }
+            LaunchedEffect(saving, sending, waiting, novelSession.plotMode) {
+                if (!saving && !sending && !waiting && novelSession.readOnly != true &&
+                    novelSession.isArchive != true && !attempted && !novelPrefs.plotInitialized(novelKey)) {
+                    attempted = true
+                    if (novelSession.plotMode == true) novelPrefs.markPlotInitialized(novelKey)
+                    else viewModel.saveChatSettings(sessionId, plotModeUpdate(true)) {
+                        novelPrefs.markPlotInitialized(novelKey)
+                    }
+                }
+            }
+            VisualNovel(
+                session = novelSession, sessionKey = novelKey, saving = saving,
+                onSettings = { viewModel.saveChatSettings(sessionId, it) },
+                onRegenerate = viewModel::regeneratePlotChoices,
+                ttsStates = ttsStates, onSpeak = viewModel::regenerateMessageTts,
+                lines = dialogue, title = novelSession.displayName,
+                scene = novelSceneTitle(sceneView?.scene),
+                background = chatBackgroundModel.takeIf { ServiceContainer.prefs.chatBackgroundMode == PrefsManager.CHAT_BACKGROUND_CUSTOM },
+                choices = plotChoices, choicesLoading = plotChoicesLoading,
+                canReply = novelSession.readOnly != true && novelSession.isArchive != true,
+                busy = sending || waiting || memorySessionGenerating,
+                waiting = waiting, hasOlder = hasOlderMessages, loadingOlder = loadingOlderMessages,
+                loadOlder = viewModel::loadOlderMessages,
+                onSend = viewModel::sendNovelReply,
+                onContinue = if (ServiceContainer.prefs.isLocalMode && novelSession.sessionMode == "character" &&
+                    novelSession.readOnly != true && novelSession.isArchive != true) viewModel::continueWriting else null,
+                onStop = viewModel::stop,
+                onExit = { novelOpen = false }
             )
         }
     }

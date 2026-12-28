@@ -1745,13 +1745,14 @@ internal fun liveSubtitleWindow(text: String, limit: Int = Int.MAX_VALUE): Strin
         if (normalized.length <= limit) normalized else normalized.takeLast(limit)
     }
 
-private class LiveAudioController(
+internal class LiveAudioController(
     private val context: Context,
     private val scope: CoroutineScope,
     private val onSpectrum: (FloatArray) -> Unit,
     private val onAutoStop: () -> Unit,
     private val onPlaybackComplete: () -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val visualizePlayback: Boolean = true
 ) {
     private var recorder: MediaRecorder? = null
     private var realtimeRecorder: AudioRecord? = null
@@ -1966,8 +1967,10 @@ private class LiveAudioController(
             nextPlayer.setOnPreparedListener { prepared ->
                 runCatching {
                     prepared.start()
-                    attachVisualizer(prepared)
-                    startFallbackPlaybackSpectrum(prepared)
+                    if (visualizePlayback) {
+                        attachVisualizer(prepared)
+                        startFallbackPlaybackSpectrum(prepared)
+                    }
                 }.onFailure { onError(it.message ?: context.getString(R.string.live_playback_failed)) }
             }
             nextPlayer.setOnCompletionListener {

@@ -215,13 +215,22 @@ private fun RuntimeStateDialog(sessionId: String, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun VoiceSettingsDialog(session: Session, save: (UpdateSessionRequest) -> Unit, dismiss: () -> Unit) {
+internal fun VoiceSettingsDialog(session: Session, save: (UpdateSessionRequest) -> Unit, dismiss: () -> Unit) {
     var modelId by remember { mutableStateOf(session.voiceModelId) }
     var voice by remember { mutableStateOf(session.voiceName) }
+    var speed by remember {
+        mutableStateOf(runCatching { session.ttsConfig?.asJsonObject?.get("speed")?.asFloat }.getOrNull()
+            ?.takeIf { it.isFinite() && it > 0 } ?: 1f)
+    }
+    var speedChanged by remember { mutableStateOf(false) }
     NekoDialog(
         title = stringResource(R.string.chat_character_voice_options),
         onDismiss = dismiss, onCancel = dismiss, contentScrollable = true,
-        onConfirm = { save(UpdateSessionRequest(ttsConfig = session.ttsSettings(modelId = modelId, voice = voice))) }
+        onConfirm = {
+            val config = session.ttsSettings(modelId = modelId, voice = voice)
+            if (speedChanged) config.addProperty("speed", speed)
+            save(UpdateSessionRequest(ttsConfig = config))
+        }
     ) {
         SettingsData(load = { ServiceContainer.unified.sessionTtsModels() }) { models ->
             Text(stringResource(R.string.sessions_detail_tts_model))
@@ -232,6 +241,12 @@ private fun VoiceSettingsDialog(session: Session, save: (UpdateSessionRequest) -
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.sessions_detail_voice))
             TtsVoiceSelector(voice, models.firstOrNull { it.id == modelId }?.provider.orEmpty()) { voice = it }
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.aimodel_editor_tts_speed) + "  ${(speed * 100).roundToInt()}%")
+            Slider(speed, {
+                speed = (it * 20).roundToInt() / 20f
+                speedChanged = true
+            }, valueRange = .5f..2f, steps = 29)
         }
     }
 }

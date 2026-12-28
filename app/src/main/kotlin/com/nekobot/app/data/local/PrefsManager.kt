@@ -84,6 +84,10 @@ class PrefsManager(context: Context) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
     private val securePrefs = SecurePreferenceStore(context)
     private val gson = Gson()
+    internal val novel by lazy { NovelPreferences(context) }
+    internal val novelLiveModels by lazy { NovelLiveModels(context.applicationContext) }
+    internal fun characterLiveKey(characterId: String): String =
+        novel.key("character-live", novel.sessionKey(this, characterId))
     private val characterThinking = CharacterThinkingPreferences(prefs)
     val characterThinkingSettings get() = characterThinking.settings
     private val reasoning = ReasoningPreferences(prefs)

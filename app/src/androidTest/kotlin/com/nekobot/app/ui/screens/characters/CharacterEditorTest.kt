@@ -19,6 +19,7 @@ class CharacterEditorTest {
         compose.setContent { NekobotTheme { CharacterDetailScreen("new") {} } }
         fun label(id: Int) = compose.onNodeWithText(compose.activity.getString(id))
 
+        label(R.string.live_actor_import).assertIsDisplayed()
         label(R.string.character_name_label).assertIsDisplayed()
         for ((section, field) in listOf(
             R.string.character_image_sources to R.string.character_portrait_path_label,

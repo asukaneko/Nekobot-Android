@@ -993,8 +993,14 @@ class UnifiedRepository(
     suspend fun deleteCharacter(id:String, approval:CharacterDeleteApproval):Resource<Unit> {
         val profile=if(isLocal) prefs.activeDbName.removeSuffix(".db")+".db" else null
         check(approval.id==id && approval.profile==profile){"资料库已切换，请重新确认"}
-        return if(profile!=null) { local.deleteCharacter(id,approval.link,profile);Resource.Success(Unit) }
+        val modelKey = prefs.characterLiveKey(id)
+        val result = if(profile!=null) { local.deleteCharacter(id,approval.link,profile);Resource.Success(Unit) }
             else remote.deleteCharacter(id)
+        if (result is Resource.Success) {
+            val models = prefs.novelLiveModels
+            models.bind(modelKey, null)?.let { models.remove(it) }
+        }
+        return result
     }
 
     /**
