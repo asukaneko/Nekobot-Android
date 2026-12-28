@@ -15,6 +15,7 @@ internal object TtsVoiceCatalog {
         "elevenlabs", "eleven_labs" -> "elevenlabs"
         "deepgram" -> "deepgram"
         "deepseek" -> "deepseek"
+        "moss" -> "moss"
         else -> "openai"
     }
 
@@ -24,6 +25,7 @@ internal object TtsVoiceCatalog {
             "deepseek" -> DeepSeekVoiceTools.TTS_VOICES.map { id ->
                 TtsVoice(id = id, name = if (id == "stella") "海星·女声" else "暗潮·男声")
             }
+            "moss" -> MossMedia.VOICES
             "siliconflow" -> SILICONFLOW_VOICES.map { TtsVoice(id = it, name = it) }
             "elevenlabs" -> listOf(TtsVoice(id = "JBFqnCBsd6RMkjVDRZzb", name = "George"))
             "deepgram" -> listOf("thalia", "andromeda", "helena", "apollo", "arcas", "orion")

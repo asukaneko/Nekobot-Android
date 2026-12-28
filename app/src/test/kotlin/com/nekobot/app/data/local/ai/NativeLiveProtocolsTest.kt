@@ -11,6 +11,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.ByteString
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -195,6 +196,143 @@ class NativeLiveProtocolsTest {
         assertEquals(REALTIME_STEPFUN_DEFAULT_BASE_URL, config.baseUrl)
         assertEquals(REALTIME_STEPFUN_DEFAULT_VOICE, config.voice)
         assertTrue(config.isStepfunRealtime)
+    }
+
+    @Test fun mossLiveEntityDefaultsToMossLiveModel() {
+        val config = config("moss")
+        assertEquals(MossMedia.LIVE_MODEL, config.model)
+        assertEquals(MossMedia.BASE_URL, config.baseUrl)
+        assertEquals(MossMedia.DEFAULT_LIVE_VOICE, config.voice)
+        assertTrue(config.isMossLive)
+    }
+
+    @Test fun mossLiveCompletesNativeWebSocketRoundTrip() = runBlocking<Unit> {
+        val server = MockWebServer()
+        val received = mutableListOf<String>()
+        var receivedAudio = ByteArray(0)
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(socket: WebSocket, text: String) {
+                received += text
+                val event = JsonParser.parseString(text).asJsonObject
+                when (event.get("action").asString) {
+                    "attach_session" -> socket.send(
+                        """{"action":"session_attached","data":{"session_id":"demo-session","memory_scope":"session","delegation":"none"}}"""
+                    )
+                    "change_voice" -> {
+                        assertEquals(MossMedia.DEFAULT_LIVE_VOICE, event.get("voice_name").asString)
+                        socket.send("""{"action":"voice_changed","data":{"name":"${MossMedia.DEFAULT_LIVE_VOICE}"}}""")
+                    }
+                    "session.update" -> {
+                        val session = event.getAsJsonObject("session")
+                        assertTrue(session.get("instructions").asString.contains("角色设定"))
+                        assertTrue(session.get("instructions").asString.contains("历史"))
+                        assertEquals("zh", session.get("reply_language").asString)
+                        socket.send(
+                            """{"action":"session.updated","data":{"error":"","reply_language":"zh","tools":[]}}"""
+                        )
+                    }
+                    "media.configure" -> {
+                        val output = event.getAsJsonObject("output_audio")
+                        assertEquals("pcm16", output.get("format").asString)
+                        assertEquals(MossMedia.LIVE_OUTPUT_SAMPLE_RATE, output.get("sample_rate").asInt)
+                        assertEquals("pcm16", event.getAsJsonObject("input_audio").get("format").asString)
+                        assertEquals("server", event.get("playback").asString)
+                        socket.send(
+                            """{"action":"media.configured","data":{"error":"","profile":"standard","output_audio":{"format":"pcm16","sample_rate":24000,"channels":1,"framing":"s16le"},"input_audio":{"format":"pcm16","sample_rate":16000,"channels":1,"framing":"s16le"},"playback":"server"}}"""
+                        )
+                    }
+                    "mic_state" -> assertTrue(event.get("enabled").asBoolean)
+                    "response.create" -> assertTrue(event.getAsJsonObject("response").has("instructions"))
+                    "session.close" -> {
+                        socket.send(
+                            """{"action":"session.closed","data":{"session_id":"demo-session","usage":{"total_duration_ms":1200}}}"""
+                        )
+                        socket.close(1000, "closed")
+                    }
+                }
+            }
+
+            override fun onMessage(socket: WebSocket, bytes: ByteString) {
+                if (receivedAudio.isNotEmpty()) return
+                receivedAudio = bytes.toByteArray()
+                socket.send("""{"action":"input.transcript.updated","data":{"text":"你好","turn":"1"}}""")
+                socket.send("""{"action":"input.transcript.done","data":{"text":"你好","turn":"1"}}""")
+                socket.send("""{"action":"input.completed","data":{"turn":"1","outcome":"response","run_id":"run-1"}}""")
+                socket.send("""{"action":"response.created","data":{"run_id":"run-1","turn_id":"turn-1","kind":"speech"}}""")
+                socket.send("""{"action":"output.transcript.updated","data":{"text":"欢迎","run_id":"run-1","turn_id":"turn-1"}}""")
+                socket.send("""{"action":"output.transcript.done","data":{"text":"欢迎","run_id":"run-1","turn_id":"turn-1"}}""")
+                socket.send("""{"action":"response.audio.context","data":{"run_id":"run-1","turn_id":"turn-1","chunk_id":"chunk-1"}}""")
+                socket.send(ByteString.of(1, 2, 3))
+                socket.send("""{"action":"response.audio.done","data":{"run_id":"run-1","turn_id":"turn-1"}}""")
+                socket.send("""{"action":"response.ended","data":{"status":"completed","run_id":"run-1","turn_id":"turn-1"}}""")
+            }
+
+            override fun onClosing(socket: WebSocket, code: Int, reason: String) {
+                socket.close(code, reason)
+            }
+        }))
+        server.start()
+        try {
+            val events = withTimeout(8_000) {
+                RealtimeVoiceClient().streamTurn(
+                    config = config("moss").copy(baseUrl = server.url("/v1").toString()),
+                    instructions = "角色设定",
+                    context = listOf(RealtimeContextMessage("user", "历史")),
+                    pcm16 = byteArrayOf(1, 2, 3, 4)
+                ).toList()
+            }
+            events.filterIsInstance<RealtimeVoiceEvent.Failure>().firstOrNull()?.let { failure ->
+                fail("MOSS Live returned Failure: ${failure.message}, events=$events")
+            }
+            val completed = events.filterIsInstance<RealtimeVoiceEvent.Completed>().single()
+            assertEquals("你好", completed.userTranscript)
+            assertEquals("欢迎", completed.assistantTranscript)
+            assertArrayEquals(byteArrayOf(1, 2, 3), events.filterIsInstance<RealtimeVoiceEvent.AudioDelta>().single().pcm16)
+            assertArrayEquals(byteArrayOf(1, 2, 3, 4), receivedAudio)
+            val request = server.takeRequest()
+            assertEquals("/v1/realtime", request.requestUrl?.encodedPath)
+            assertEquals(MossMedia.LIVE_MODEL, request.requestUrl?.queryParameter("model"))
+            assertEquals("Bearer test", request.getHeader("Authorization"))
+            val actions = received.map { JsonParser.parseString(it).asJsonObject.get("action").asString }
+            assertEquals(
+                listOf("attach_session", "change_voice", "session.update", "media.configure", "mic_state", "session.close"),
+                actions
+            )
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun mossLiveProbeWaitsForSessionUpdate() = runBlocking<Unit> {
+        val server = MockWebServer()
+        val received = mutableListOf<String>()
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(socket: WebSocket, text: String) {
+                received += text
+                val event = JsonParser.parseString(text).asJsonObject
+                when (event.get("action").asString) {
+                    "attach_session" -> socket.send(
+                        """{"action":"session_attached","data":{"session_id":"probe-session","memory_scope":"session","delegation":"none"}}"""
+                    )
+                    "change_voice" -> socket.send("""{"action":"voice_changed","data":{"name":"probe"}}""")
+                    "session.update" -> socket.send("""{"action":"session.updated","data":{"error":""}}""")
+                }
+            }
+
+            override fun onClosing(socket: WebSocket, code: Int, reason: String) {
+                socket.close(code, reason)
+            }
+        }))
+        server.start()
+        try {
+            val result = RealtimeVoiceClient().testConnection(
+                config("moss").copy(baseUrl = server.url("/v1").toString())
+            )
+            assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
+            assertTrue(received.any { JsonParser.parseString(it).asJsonObject.get("action").asString == "session.update" })
+        } finally {
+            server.shutdown()
+        }
     }
 
     private fun config(provider: String) = LocalAiModelEntity(

@@ -217,6 +217,7 @@
     <string name="aimodel_editor_provider_anthropic">Anthropic / Claude</string>
     <string name="aimodel_editor_provider_google">Google / Gemini</string>
     <string name="aimodel_editor_provider_deepseek">DeepSeek</string>
+    <string name="aimodel_editor_provider_moss">MOSS</string>
     <string name="aimodel_editor_provider_zhipu">지푸 GLM</string>
     <string name="aimodel_editor_provider_minimax">MiniMax</string>
     <string name="aimodel_editor_provider_grok">Grok (xAI)</string>
@@ -301,6 +302,7 @@
     <string name="aimodel_editor_live_seed_hint">SeedRealtime 감지: 기본값은 doubao-seed-1.6-flash-realtime, 음색 zh_female_shuangkuaisisi_moon_bigtts, 전사 모델 doubao-1.5-asr-pro입니다. Base URL을 https://ark.cn-beijing.volces.com/api/v3로 설정하고 「경로 자동 추가」를 활성화하세요.</string>
     <string name="aimodel_editor_live_glm_hint">GLM-Realtime 감지: 기본값은 glm-realtime, 음색 tongtong, 전사 모델 glm-asr입니다. Base URL을 https://open.bigmodel.cn/api/paas/v4로 설정하고 「경로 자동 추가」를 활성화하세요.</string>
     <string name="aimodel_editor_live_stepfun_hint">StepAudio 3 Realtime 기본 모델은 stepaudio-3-realtime-preview입니다. Base URL을 https://api.stepfun.com/v1로 설정하고 「경로 자동 추가」를 활성화하세요. 음성 인식이 내장되어 있습니다.</string>
+    <string name="aimodel_editor_live_moss_hint">MOSS Live에는 음성 인식이 포함되어 있어 별도의 전사 모델을 입력할 필요가 없습니다.</string>
     <string name="aimodel_editor_live_voice">Realtime 음색(사용자 지정 가능)</string>
     <string name="aimodel_editor_live_voice_preset">자주 쓰는 음색</string>
     <string name="aimodel_editor_live_transcription_model">입력 전사 모델</string>

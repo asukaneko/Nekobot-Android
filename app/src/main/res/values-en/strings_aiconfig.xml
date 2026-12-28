@@ -217,6 +217,7 @@
     <string name="aimodel_editor_provider_anthropic">Anthropic / Claude</string>
     <string name="aimodel_editor_provider_google">Google / Gemini</string>
     <string name="aimodel_editor_provider_deepseek">DeepSeek</string>
+    <string name="aimodel_editor_provider_moss">MOSS</string>
     <string name="aimodel_editor_provider_zhipu">Zhipu GLM</string>
     <string name="aimodel_editor_provider_minimax">MiniMax</string>
     <string name="aimodel_editor_provider_grok">Grok (xAI)</string>
@@ -304,6 +305,7 @@
     <string name="aimodel_editor_live_seed_hint">SeedRealtime detected: defaults are doubao-seed-1.6-flash-realtime, voice zh_female_shuangkuaisisi_moon_bigtts, and transcription model doubao-1.5-asr-pro. Set the base URL to https://ark.cn-beijing.volces.com/api/v3 and enable \"Append base URL path\".</string>
     <string name="aimodel_editor_live_glm_hint">GLM-Realtime detected: defaults are glm-realtime, voice tongtong, and transcription model glm-asr. Set the base URL to https://open.bigmodel.cn/api/paas/v4 and enable \"Append base URL path\".</string>
     <string name="aimodel_editor_live_stepfun_hint">StepAudio 3 Realtime defaults to stepaudio-3-realtime-preview. Use https://api.stepfun.com/v1 and enable \"Append base URL path\"; speech recognition is built in.</string>
+    <string name="aimodel_editor_live_moss_hint">MOSS Live includes speech recognition; no separate transcription model is needed.</string>
     <string name="aimodel_editor_live_transcription_model">Input transcription model</string>
     <string name="aimodel_editor_tts_provider">TTS Provider</string>
     <string name="aimodel_editor_tts_provider_openai">OpenAI Compatible</string>

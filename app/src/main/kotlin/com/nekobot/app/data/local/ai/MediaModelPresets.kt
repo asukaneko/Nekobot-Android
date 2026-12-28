@@ -21,7 +21,8 @@ internal fun mediaModelPresets(purpose: String): List<MediaModelPreset> = when (
         MediaModelPreset("siliconflow", "FunAudioLLM/CosyVoice2-0.5B", "https://api.siliconflow.cn/v1", "alex"),
         MediaModelPreset("elevenlabs", "eleven_multilingual_v2", "https://api.elevenlabs.io/v1", "JBFqnCBsd6RMkjVDRZzb"),
         MediaModelPreset("deepgram", "aura-2-thalia-en", "https://api.deepgram.com/v1", "aura-2-thalia-en"),
-        MediaModelPreset("deepseek", DeepSeekVoiceTools.TTS_MODEL_PLACEHOLDER, DeepSeekVoiceTools.DEFAULT_BASE_URL, DeepSeekVoiceTools.TTS_DEFAULT_VOICE, "wav")
+        MediaModelPreset("deepseek", DeepSeekVoiceTools.TTS_MODEL_PLACEHOLDER, DeepSeekVoiceTools.DEFAULT_BASE_URL, DeepSeekVoiceTools.TTS_DEFAULT_VOICE, "wav"),
+        MediaModelPreset("moss", MossMedia.TTS_MODEL, MossMedia.BASE_URL, MossMedia.DEFAULT_VOICE, "mp3")
     )
     "stt" -> listOf(
         MediaModelPreset("openai", "gpt-4o-mini-transcribe", "https://api.openai.com/v1"),
@@ -33,7 +34,8 @@ internal fun mediaModelPresets(purpose: String): List<MediaModelPreset> = when (
         MediaModelPreset("groq", "whisper-large-v3-turbo", "https://api.groq.com/openai/v1"),
         MediaModelPreset("elevenlabs", "scribe_v2", "https://api.elevenlabs.io/v1"),
         MediaModelPreset("deepgram", "nova-3", "https://api.deepgram.com/v1"),
-        MediaModelPreset("deepseek", DeepSeekVoiceTools.ASR_MODEL_PLACEHOLDER, DeepSeekVoiceTools.DEFAULT_BASE_URL)
+        MediaModelPreset("deepseek", DeepSeekVoiceTools.ASR_MODEL_PLACEHOLDER, DeepSeekVoiceTools.DEFAULT_BASE_URL),
+        MediaModelPreset("moss", MossMedia.ASR_MODEL, MossMedia.BASE_URL)
     )
     "image_generation" -> listOf(
         MediaModelPreset("openai", "gpt-image-1", "https://api.openai.com/v1"),
@@ -44,7 +46,8 @@ internal fun mediaModelPresets(purpose: String): List<MediaModelPreset> = when (
         MediaModelPreset("zhipu", "cogview-4", "https://open.bigmodel.cn/api/paas/v4"),
         MediaModelPreset("siliconflow", "Kwai-Kolors/Kolors", "https://api.siliconflow.cn/v1"),
         MediaModelPreset("grok", "grok-imagine-image-2.0", "https://api.x.ai/v1"),
-        MediaModelPreset("stability", "core", "https://api.stability.ai/v2beta")
+        MediaModelPreset("stability", "core", "https://api.stability.ai/v2beta"),
+        MediaModelPreset("moss", MossMedia.IMAGE_MODEL, MossMedia.BASE_URL)
     )
     "live" -> listOf(
         MediaModelPreset("openai", "gpt-realtime", "https://api.openai.com/v1", "marin"),
@@ -52,7 +55,8 @@ internal fun mediaModelPresets(purpose: String): List<MediaModelPreset> = when (
         MediaModelPreset("qwen", REALTIME_QWEN_DEFAULT_MODEL, REALTIME_QWEN_DEFAULT_BASE_URL, REALTIME_QWEN_DEFAULT_VOICE),
         MediaModelPreset("zhipu", REALTIME_GLM_DEFAULT_MODEL, REALTIME_GLM_DEFAULT_BASE_URL, REALTIME_GLM_DEFAULT_VOICE),
         MediaModelPreset("grok", REALTIME_GROK_DEFAULT_MODEL, "https://api.x.ai/v1", "eve"),
-        MediaModelPreset("stepfun", REALTIME_STEPFUN_DEFAULT_MODEL, REALTIME_STEPFUN_DEFAULT_BASE_URL, REALTIME_STEPFUN_DEFAULT_VOICE)
+        MediaModelPreset("stepfun", REALTIME_STEPFUN_DEFAULT_MODEL, REALTIME_STEPFUN_DEFAULT_BASE_URL, REALTIME_STEPFUN_DEFAULT_VOICE),
+        MediaModelPreset("moss", MossMedia.LIVE_MODEL, MossMedia.BASE_URL, MossMedia.DEFAULT_LIVE_VOICE)
     )
     else -> emptyList()
 }

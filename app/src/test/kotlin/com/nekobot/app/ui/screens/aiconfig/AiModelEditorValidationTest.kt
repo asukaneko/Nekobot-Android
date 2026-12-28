@@ -1,5 +1,6 @@
 package com.nekobot.app.ui.screens.aiconfig
 
+import com.nekobot.app.data.local.ai.MossMedia
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,5 +40,40 @@ class AiModelEditorValidationTest {
 
     @Test fun serverEditorIgnoresLocalProxy() {
         assertTrue(valid.copy(proxyUrl = "invalid").validationIssues(false, false).isEmpty())
+    }
+
+    @Test fun mossMediaDefaultsUseNativeModelsAndPreserveCustomBase() {
+        val tts = AiModelEditorState(
+            purpose = "tts",
+            provider = "moss",
+            baseUrl = MossMedia.BASE_URL,
+            ttsVoice = "alloy"
+        ).withMossMediaDefaults()
+        assertEquals("moss", tts.ttsProvider)
+        assertEquals(MossMedia.TTS_MODEL, tts.ttsModel)
+        assertEquals(MossMedia.DEFAULT_VOICE, tts.ttsVoice)
+        assertEquals("mp3", tts.ttsFormat)
+
+        val stt = valid.copy(purpose = "stt").withMossMediaDefaults()
+        assertEquals("stt", stt.purpose)
+        assertEquals("moss", stt.provider)
+        assertEquals(MossMedia.ASR_MODEL, stt.sttModel)
+
+        val image = AiModelEditorState(purpose = "image_generation").withMossMediaDefaults()
+        assertEquals(MossMedia.IMAGE_MODEL, image.model)
+        assertEquals(MossMedia.BASE_URL, image.baseUrl)
+
+        val live = AiModelEditorState(purpose = "live").withMossMediaDefaults()
+        assertEquals("moss", live.provider)
+        assertEquals(MossMedia.LIVE_MODEL, live.model)
+        assertEquals(MossMedia.DEFAULT_LIVE_VOICE, live.ttsVoice)
+        assertEquals("", live.sttModel)
+
+        val proxy = valid.copy(
+            purpose = "tts",
+            provider = "moss",
+            baseUrl = "https://proxy.example/moss/v1"
+        ).withMossMediaDefaults()
+        assertEquals("https://proxy.example/moss/v1", proxy.baseUrl)
     }
 }

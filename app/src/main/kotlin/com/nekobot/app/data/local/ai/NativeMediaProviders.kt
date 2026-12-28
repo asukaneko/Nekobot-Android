@@ -25,10 +25,31 @@ internal class NativeMediaProviders(private val execute: suspend (Request) -> Re
         val selectedVoice = (voice ?: model.ttsVoice).takeUnless { it.isBlank() || it == "default" }
         val selectedModel = model.ttsModel.ifBlank { model.model }
         val selectedSpeed = speed ?: model.ttsSpeed
-        require(model.ttsFormat.ifBlank { "mp3" } in setOf("mp3", "wav", "opus")) {
-            "$provider TTS 支持 mp3、wav、opus 格式"
+        val format = model.ttsFormat.ifBlank { "mp3" }
+        val supportedFormats = if (provider == "moss") {
+            setOf("mp3", "wav", "opus", "flac")
+        } else {
+            setOf("mp3", "wav", "opus")
+        }
+        require(format in supportedFormats) {
+            "$provider TTS 支持 ${supportedFormats.joinToString("、")} 格式"
         }
         val builder = when (provider) {
+            "moss" -> {
+                val url = model.ttsUrl.takeIf { it.isNotBlank() }
+                    ?: MossMedia.endpoint(model.baseUrl, "/audio/speech", model.appendBaseUrlPath)
+                val payload = linkedMapOf<String, Any>(
+                    "model" to selectedModel.ifBlank { MossMedia.TTS_MODEL },
+                    "input" to text,
+                    "voice_id" to MossMedia.ttsVoice(selectedVoice),
+                    "response_format" to format,
+                    "delivery_method" to "audio"
+                )
+                MossMedia.ttsLanguage(model.language, selectedModel.ifBlank { MossMedia.TTS_MODEL })
+                    ?.let { payload["language"] = it }
+                Request.Builder().url(url).header("Authorization", "Bearer ${model.apiKey}")
+                    .post(gson.toJson(payload).toRequestBody(jsonType))
+            }
             "elevenlabs" -> {
                 val voiceId = selectedVoice ?: "JBFqnCBsd6RMkjVDRZzb"
                 val url = mediaEndpoint(model.ttsUrl, model, "/text-to-speech/$voiceId", "https://api.elevenlabs.io/v1")
@@ -84,31 +105,47 @@ internal class NativeMediaProviders(private val execute: suspend (Request) -> Re
         val provider = MultimodalProviderSupport.sttProvider(model)
         val lang = language?.takeUnless { it.isBlank() || it.equals("auto", true) }
         val selectedModel = model.sttModel.ifBlank { model.model }
-        val builder = if (provider == "elevenlabs") {
-            val form = MultipartBody.Builder().setType(MultipartBody.FORM)
-                .addFormDataPart("model_id", selectedModel.ifBlank { "scribe_v2" })
-                .addFormDataPart("file", filename, audio.toRequestBody(audioType(filename).toMediaType()))
-                .addFormDataPart("tag_audio_events", "false")
-                .apply { lang?.let { addFormDataPart("language_code", it) } }.build()
-            Request.Builder().url(mediaEndpoint(model.sttUrl, model, "/speech-to-text", "https://api.elevenlabs.io/v1"))
-                .header("xi-api-key", model.apiKey).post(form)
-        } else {
-            val url = mediaEndpoint(model.sttUrl, model, "/listen", "https://api.deepgram.com/v1")
-                .toHttpUrl().newBuilder()
-                .setQueryParameter("model", selectedModel.ifBlank { "nova-3" })
-                .setQueryParameter("smart_format", "true")
-                .apply {
-                    if (lang != null) setQueryParameter("language", lang)
-                    else setQueryParameter("detect_language", "true")
-                }.build()
-            Request.Builder().url(url).header("Authorization", "Token ${model.apiKey}")
-                .post(audio.toRequestBody(audioType(filename).toMediaType()))
+        val builder = when (provider) {
+            "elevenlabs" -> {
+                val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("model_id", selectedModel.ifBlank { "scribe_v2" })
+                    .addFormDataPart("file", filename, audio.toRequestBody(audioType(filename).toMediaType()))
+                    .addFormDataPart("tag_audio_events", "false")
+                    .apply { lang?.let { addFormDataPart("language_code", it) } }.build()
+                Request.Builder().url(mediaEndpoint(model.sttUrl, model, "/speech-to-text", "https://api.elevenlabs.io/v1"))
+                    .header("xi-api-key", model.apiKey).post(form)
+            }
+            "moss" -> {
+                val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("model", selectedModel.ifBlank { MossMedia.ASR_MODEL })
+                    .addFormDataPart("file", filename, audio.toRequestBody(audioType(filename).toMediaType()))
+                    .build()
+                val url = model.sttUrl.takeIf { it.isNotBlank() }
+                    ?: MossMedia.endpoint(model.baseUrl, "/audio/transcriptions", model.appendBaseUrlPath)
+                Request.Builder().url(url)
+                    .header("Authorization", "Bearer ${model.apiKey}").post(form)
+            }
+            else -> {
+                val url = mediaEndpoint(model.sttUrl, model, "/listen", "https://api.deepgram.com/v1")
+                    .toHttpUrl().newBuilder()
+                    .setQueryParameter("model", selectedModel.ifBlank { "nova-3" })
+                    .setQueryParameter("smart_format", "true")
+                    .apply {
+                        if (lang != null) setQueryParameter("language", lang)
+                        else setQueryParameter("detect_language", "true")
+                    }.build()
+                Request.Builder().url(url).header("Authorization", "Token ${model.apiKey}")
+                    .post(audio.toRequestBody(audioType(filename).toMediaType()))
+            }
         }
         headers(model.sttHeaders).forEach { (key, value) -> builder.header(key, value) }
         val root = json(builder.build())
-        val text = if (provider == "elevenlabs") root.get("text")?.asString else {
-            root.getAsJsonObject("results")?.getAsJsonArray("channels")?.firstOrNull()?.asJsonObject
-                ?.getAsJsonArray("alternatives")?.firstOrNull()?.asJsonObject?.get("transcript")?.asString
+        val text = when (provider) {
+            "elevenlabs", "moss" -> root.get("text")?.takeIf { !it.isJsonNull }?.asString
+            else -> {
+                root.getAsJsonObject("results")?.getAsJsonArray("channels")?.firstOrNull()?.asJsonObject
+                    ?.getAsJsonArray("alternatives")?.firstOrNull()?.asJsonObject?.get("transcript")?.asString
+            }
         }
         require(text != null) { "$provider STT 响应缺少转录文本" }
         return LocalAiResult(text, usedModelId = model.id, usedModelName = model.name, usedModelActualName = selectedModel)
@@ -139,17 +176,29 @@ internal class NativeMediaProviders(private val execute: suspend (Request) -> Re
         val defaultBase = when (provider) {
             "siliconflow" -> "https://api.siliconflow.cn/v1"
             "glm" -> "https://open.bigmodel.cn/api/paas/v4"
+            "moss" -> MossMedia.BASE_URL
             else -> "https://api.x.ai/v1"
         }
         val suffix = if (provider == "grok" && reference != null) "/images/edits" else "/images/generations"
-        val url = MultimodalProviderSupport.endpoint(baseUrl, suffix, defaultBase + suffix, appendPath)
-        val payload = linkedMapOf<String, Any>("model" to model, "prompt" to prompt)
+        val url = if (provider == "moss") {
+            MossMedia.endpoint(baseUrl, suffix, appendPath)
+        } else {
+            MultimodalProviderSupport.endpoint(baseUrl, suffix, defaultBase + suffix, appendPath)
+        }
+        val selectedModel = if (provider == "moss") model.ifBlank { MossMedia.IMAGE_MODEL } else model
+        val payload = linkedMapOf<String, Any>("model" to selectedModel, "prompt" to prompt)
         when (provider) {
             "siliconflow" -> {
                 if (!model.contains("Image-Edit", true)) payload["image_size"] = siliconFlowImageSize(model, size)
                 reference?.let { payload["image"] = it.dataUrl() }
             }
             "glm" -> payload["size"] = size
+            "moss" -> {
+                payload["size"] = MossMedia.imageSize(size)
+                payload["n"] = 1
+                payload["response_format"] = "url"
+                payload["output_watermark"] = mapOf("enabled" to false)
+            }
             else -> {
                 payload["n"] = count
                 payload["aspect_ratio"] = MultimodalProviderSupport.imageAspectRatio(size)
@@ -182,7 +231,7 @@ internal class NativeMediaProviders(private val execute: suspend (Request) -> Re
 
     private suspend fun json(request: Request): JsonObject =
         JsonParser.parseString(bytes(request).toString(Charsets.UTF_8)).asJsonObject.also {
-            check(!it.has("error")) { it.get("error").toString().take(300) }
+            mossErrorMessage(it)?.let { message -> error(message.take(300)) }
         }
 
     private suspend fun bytes(request: Request, mediaType: String? = null): ByteArray = execute(request).use { response ->

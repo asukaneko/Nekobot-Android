@@ -219,6 +219,7 @@
     <string name="aimodel_editor_provider_anthropic">Anthropic / Claude</string>
     <string name="aimodel_editor_provider_google">Google / Gemini</string>
     <string name="aimodel_editor_provider_deepseek">DeepSeek</string>
+    <string name="aimodel_editor_provider_moss">MOSS</string>
     <string name="aimodel_editor_provider_zhipu">智譜 GLM</string>
     <string name="aimodel_editor_provider_minimax">MiniMax</string>
     <string name="aimodel_editor_provider_grok">Grok (xAI)</string>
@@ -315,6 +316,7 @@
     <string name="aimodel_editor_live_seed_hint">檢測到 SeedRealtime：預設模型 doubao-seed-1.6-flash-realtime，預設音色 zh_female_shuangkuaisisi_moon_bigtts，轉寫模型預設 doubao-1.5-asr-pro。請將 Base URL 配為 https://ark.cn-beijing.volces.com/api/v3 並啟用「自動拼接路徑」。</string>
     <string name="aimodel_editor_live_glm_hint">檢測到 GLM-Realtime：預設模型 glm-realtime，預設音色 tongtong，轉寫模型預設 glm-asr。請將 Base URL 配為 https://open.bigmodel.cn/api/paas/v4 並啟用「自動拼接路徑」。</string>
     <string name="aimodel_editor_live_stepfun_hint">StepAudio 3 Realtime 預設使用 stepaudio-3-realtime-preview。Base URL 設為 https://api.stepfun.com/v1，並啟用「自動拼接路徑」；語音辨識為內建功能。</string>
+    <string name="aimodel_editor_live_moss_hint">MOSS Live 內建語音辨識，無需另填轉寫模型。</string>
     <string name="aimodel_editor_tts_provider">TTS 供應商</string>
     <string name="aimodel_editor_tts_provider_openai">OpenAI 兼容</string>
     <string name="aimodel_editor_tts_provider_xiaomi">小米 MiMo</string>

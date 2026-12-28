@@ -61,6 +61,10 @@ data class RealtimeModelConfig(
     val isStepfunRealtime: Boolean
         get() = realtimeProtocol == RealtimeProtocol.STEPFUN
 
+    /** 是否走 MOSS-Live WebSocket 协议。 */
+    val isMossLive: Boolean
+        get() = realtimeProtocol == RealtimeProtocol.MOSS
+
     /** 当前协议是否支持应用内 Agent 函数工具。 */
     val supportsRealtimeFunctionCalling: Boolean
         get() = isQwenRealtime
@@ -82,6 +86,7 @@ private enum class RealtimeProtocol {
     SEED,
     GLM,
     STEPFUN,
+    MOSS,
     GEMINI,
     GROK;
 
@@ -96,6 +101,7 @@ private enum class RealtimeProtocol {
                 normalizedModel.startsWith("step-1o-audio")
             return when {
                 normalizedProvider == "openai" && isStepfunModel -> OPENAI
+                normalizedProvider == "moss" || normalizedModel.startsWith("moss-live") -> MOSS
                 normalizedProvider in STEPFUN_PROVIDERS || isStepfunModel -> STEPFUN
                 MultimodalProviderSupport.normalize(normalizedProvider) == "gemini" ||
                     normalizedModel.startsWith("gemini") -> GEMINI
@@ -146,7 +152,7 @@ fun LocalAiModelEntity.toRealtimeModelConfig(): RealtimeModelConfig {
         name = name,
         apiKey = apiKey,
         baseUrl = baseUrl.ifBlank {
-            if (protocol == RealtimeProtocol.STEPFUN) REALTIME_STEPFUN_DEFAULT_BASE_URL else baseUrl
+            protocol.defaultBaseUrl
         },
         model = resolvedModel,
         appendBaseUrlPath = appendBaseUrlPath,
@@ -173,7 +179,7 @@ fun AiModel.toRealtimeModelConfig(): RealtimeModelConfig {
         name = displayName,
         apiKey = apiKey.orEmpty(),
         baseUrl = baseUrl.orEmpty().ifBlank {
-            if (protocol == RealtimeProtocol.STEPFUN) REALTIME_STEPFUN_DEFAULT_BASE_URL else ""
+            protocol.defaultBaseUrl
         },
         model = resolvedModel,
         appendBaseUrlPath = appendBaseUrlPath ?: true,
@@ -202,10 +208,16 @@ class RealtimeVoiceClient(
         pcm16: ByteArray,
         tools: List<Map<String, Any>> = emptyList(),
         onToolCall: (suspend (RealtimeFunctionCall) -> Map<String, Any>)? = null
-    ): Flow<RealtimeVoiceEvent> = if (config.isGeminiLive) {
-        require(tools.isEmpty()) { "Gemini Live 当前不支持本地 Agent 工具调用" }
-        GeminiLiveClient(baseClient).streamTurn(config, instructions, context, pcm16)
-    } else callbackFlow {
+    ): Flow<RealtimeVoiceEvent> = when {
+        config.isGeminiLive -> {
+            require(tools.isEmpty()) { "Gemini Live 当前不支持本地 Agent 工具调用" }
+            GeminiLiveClient(baseClient).streamTurn(config, instructions, context, pcm16)
+        }
+        config.isMossLive -> {
+            require(tools.isEmpty()) { "MOSS Live 当前不支持本地 Agent 工具调用" }
+            MossLiveClient(baseClient).streamTurn(config, instructions, context, pcm16)
+        }
+        else -> callbackFlow {
         require(config.apiKey.isNotBlank() && config.apiKey != "********") {
             "Realtime 模型缺少可用的 API Key"
         }
@@ -611,11 +623,16 @@ class RealtimeVoiceClient(
             terminal.set(true)
             if (!closeRequested) socket.cancel()
         }
+        }
     }
 
     suspend fun testConnection(config: RealtimeModelConfig): Result<Unit> = runCatching {
         if (config.isGeminiLive) {
             GeminiLiveClient(baseClient).testConnection(config).getOrThrow()
+            return@runCatching
+        }
+        if (config.isMossLive) {
+            MossLiveClient(baseClient).testConnection(config).getOrThrow()
             return@runCatching
         }
         require(config.apiKey.isNotBlank() && config.apiKey != "********") {
@@ -1037,6 +1054,7 @@ private val RealtimeProtocol.defaultModel: String
         RealtimeProtocol.SEED -> REALTIME_SEED_DEFAULT_MODEL
         RealtimeProtocol.GLM -> REALTIME_GLM_DEFAULT_MODEL
         RealtimeProtocol.STEPFUN -> REALTIME_STEPFUN_DEFAULT_MODEL
+        RealtimeProtocol.MOSS -> MossMedia.LIVE_MODEL
         RealtimeProtocol.OPENAI -> "gpt-realtime"
         RealtimeProtocol.GEMINI -> REALTIME_GEMINI_DEFAULT_MODEL
         RealtimeProtocol.GROK -> REALTIME_GROK_DEFAULT_MODEL
@@ -1048,6 +1066,7 @@ private val RealtimeProtocol.defaultVoice: String
         RealtimeProtocol.SEED -> REALTIME_SEED_DEFAULT_VOICE
         RealtimeProtocol.GLM -> REALTIME_GLM_DEFAULT_VOICE
         RealtimeProtocol.STEPFUN -> REALTIME_STEPFUN_DEFAULT_VOICE
+        RealtimeProtocol.MOSS -> MossMedia.DEFAULT_LIVE_VOICE
         RealtimeProtocol.OPENAI -> "marin"
         RealtimeProtocol.GEMINI -> "Kore"
         RealtimeProtocol.GROK -> "eve"
@@ -1059,8 +1078,16 @@ private val RealtimeProtocol.defaultTranscriptionModel: String
         RealtimeProtocol.SEED -> REALTIME_SEED_DEFAULT_TRANSCRIPTION_MODEL
         RealtimeProtocol.GLM -> REALTIME_GLM_DEFAULT_TRANSCRIPTION_MODEL
         RealtimeProtocol.STEPFUN -> ""
+        RealtimeProtocol.MOSS -> ""
         RealtimeProtocol.OPENAI -> "gpt-4o-mini-transcribe"
         RealtimeProtocol.GEMINI, RealtimeProtocol.GROK -> ""
+    }
+
+private val RealtimeProtocol.defaultBaseUrl: String
+    get() = when (this) {
+        RealtimeProtocol.STEPFUN -> REALTIME_STEPFUN_DEFAULT_BASE_URL
+        RealtimeProtocol.MOSS -> MossMedia.BASE_URL
+        else -> ""
     }
 
 const val REALTIME_SAMPLE_RATE = 24_000
@@ -1098,6 +1125,7 @@ val REALTIME_STEPFUN_VOICES = listOf(
 )
 val REALTIME_GEMINI_VOICES = listOf("Kore", "Puck", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr")
 val REALTIME_GROK_VOICES = listOf("eve", "ara", "rex", "sal", "leo")
+val REALTIME_MOSS_VOICES = MossMedia.VOICES.map { it.id }
 /** Qwen Realtime 输入采样率（官方默认 16000Hz，更稳定；输出保持 24000Hz）。 */
 const val REALTIME_INPUT_SAMPLE_RATE = 16_000
 /** Qwen Realtime 输出采样率（官方默认 24000Hz）。 */

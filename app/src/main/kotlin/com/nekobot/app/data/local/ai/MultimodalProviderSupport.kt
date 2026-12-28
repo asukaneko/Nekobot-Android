@@ -14,7 +14,7 @@ internal object MultimodalProviderSupport {
         firstNonBlank(model.provider, model.protocol)
 
     fun supportsImageReference(provider: String, modelName: String): Boolean = when (provider.trim().lowercase()) {
-        "minimax", "glm", "zhipu", "bigmodel", "stability", "stabilityai" -> false
+        "minimax", "glm", "zhipu", "bigmodel", "stability", "stabilityai", "moss" -> false
         "siliconflow", "silicon_flow" -> modelName.contains("Image-Edit", true)
         "doubao", "seed", "seedream", "volcengine", "ark", "volces" -> true
         "qwen", "dashscope", "tongyi" -> modelName.trim().equals("qwen-image-3.0", true)

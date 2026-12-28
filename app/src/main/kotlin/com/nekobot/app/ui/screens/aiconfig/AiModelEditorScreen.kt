@@ -69,6 +69,7 @@ import com.nekobot.app.data.local.ai.REALTIME_GLM_DEFAULT_MODEL
 import com.nekobot.app.data.local.ai.REALTIME_GLM_DEFAULT_TRANSCRIPTION_MODEL
 import com.nekobot.app.data.local.ai.REALTIME_GLM_DEFAULT_VOICE
 import com.nekobot.app.data.local.ai.REALTIME_GLM_VOICES
+import com.nekobot.app.data.local.ai.REALTIME_MOSS_VOICES
 import com.nekobot.app.data.local.ai.REALTIME_QWEN_VOICES
 import com.nekobot.app.data.local.ai.REALTIME_QWEN_DEFAULT_MODEL
 import com.nekobot.app.data.local.ai.REALTIME_QWEN_DEFAULT_BASE_URL
@@ -83,6 +84,7 @@ import com.nekobot.app.data.local.ai.REALTIME_STEPFUN_DEFAULT_BASE_URL
 import com.nekobot.app.data.local.ai.REALTIME_STEPFUN_DEFAULT_MODEL
 import com.nekobot.app.data.local.ai.REALTIME_STEPFUN_DEFAULT_VOICE
 import com.nekobot.app.data.local.ai.REALTIME_STEPFUN_VOICES
+import com.nekobot.app.data.local.ai.MossMedia
 import com.nekobot.app.data.local.db.LocalAiModelEntity
 import com.nekobot.app.data.model.AiModel
 import com.nekobot.app.data.model.AiModelRequest
@@ -168,6 +170,7 @@ private data class ProviderPreset(
 private val LIVE_SEED_PROVIDERS = setOf("doubao", "seed", "volcengine", "bytedance", "ark", "volces")
 private val LIVE_GLM_PROVIDERS = setOf("glm", "zhipu", "bigmodel")
 private val LIVE_STEPFUN_PROVIDERS = setOf("stepfun", "stepfun-ai", "step")
+private val LIVE_MOSS_PROVIDERS = setOf("moss")
 
 private data class LiveRealtimeDefaults(
     val provider: String,
@@ -212,6 +215,13 @@ private fun liveRealtimeDefaults(provider: String): LiveRealtimeDefaults = when 
         model = REALTIME_STEPFUN_DEFAULT_MODEL,
         baseUrl = REALTIME_STEPFUN_DEFAULT_BASE_URL,
         voice = REALTIME_STEPFUN_DEFAULT_VOICE,
+        transcriptionModel = ""
+    )
+    in LIVE_MOSS_PROVIDERS -> LiveRealtimeDefaults(
+        provider = "moss",
+        model = MossMedia.LIVE_MODEL,
+        baseUrl = MossMedia.BASE_URL,
+        voice = MossMedia.DEFAULT_LIVE_VOICE,
         transcriptionModel = ""
     )
     else -> LiveRealtimeDefaults(
@@ -288,6 +298,7 @@ private fun rememberProviderLabels(): LinkedHashMap<String, String> = linkedMapO
     "anthropic" to stringResource(R.string.aimodel_editor_provider_anthropic),
     "google" to stringResource(R.string.aimodel_editor_provider_google),
     "deepseek" to stringResource(R.string.aimodel_editor_provider_deepseek),
+    "moss" to stringResource(R.string.aimodel_editor_provider_moss),
     "zhipu" to stringResource(R.string.aimodel_editor_provider_zhipu),
     "minimax" to stringResource(R.string.aimodel_editor_provider_minimax),
     "grok" to stringResource(R.string.aimodel_editor_provider_grok),
@@ -481,7 +492,11 @@ fun AiModelEditorScreen(
                         onSelect = { provider ->
                             allowAutomaticPricing = true
                             val next = state.copy(provider = provider)
-                            state = if (provider.equals("deepseek", true)) next.enableDeepSeekVoice() else next
+                            state = when {
+                                provider.equals("deepseek", true) -> next.enableDeepSeekVoice()
+                                provider.equals("moss", true) -> next.withMossMediaDefaults(resetBaseUrl = true)
+                                else -> next
+                            }
                         }
                     )
 
@@ -496,6 +511,7 @@ fun AiModelEditorScreen(
                         "glm" to stringResource(R.string.aimodel_editor_stt_provider_glm),
                         "qwen" to stringResource(R.string.aimodel_editor_stt_provider_qwen),
                         "deepseek" to stringResource(R.string.aimodel_editor_provider_deepseek),
+                        "moss" to stringResource(R.string.aimodel_editor_provider_moss),
                         "siliconflow" to stringResource(R.string.aimodel_editor_provider_siliconflow),
                         "groq" to stringResource(R.string.aimodel_editor_provider_groq),
                         "elevenlabs" to stringResource(R.string.aimodel_editor_provider_elevenlabs),
@@ -510,7 +526,11 @@ fun AiModelEditorScreen(
                         labelFor = { sttProviderLabels[it] ?: it },
                         onSelect = {
                             val next = state.copy(sttProvider = it)
-                            state = if (it.equals("deepseek", true)) next.enableDeepSeekVoice() else next
+                            state = when {
+                                it.equals("deepseek", true) -> next.enableDeepSeekVoice()
+                                it.equals("moss", true) -> next.withMossMediaDefaults(resetBaseUrl = true)
+                                else -> next
+                            }
                         }
                     )
                 }
@@ -674,6 +694,8 @@ fun AiModelEditorScreen(
                                 state.model.startsWith("stepaudio-", ignoreCase = true) ||
                                 state.model.startsWith("step-audio-", ignoreCase = true) ||
                                 state.model.startsWith("step-1o-audio", ignoreCase = true)
+                                val isMossRealtime = state.provider.lowercase() in LIVE_MOSS_PROVIDERS ||
+                                    state.model.startsWith("moss-live", ignoreCase = true)
                                 val liveVoiceOptions = when {
                                     state.provider.lowercase() in setOf("google", "gemini", "google_gemini") -> com.nekobot.app.data.local.ai.REALTIME_GEMINI_VOICES
                                     state.provider.lowercase() in setOf("grok", "xai") -> com.nekobot.app.data.local.ai.REALTIME_GROK_VOICES
@@ -681,6 +703,7 @@ fun AiModelEditorScreen(
                                     isSeedRealtime -> REALTIME_SEED_VOICES
                                     isGlmRealtime -> REALTIME_GLM_VOICES
                                     isStepfunRealtime -> REALTIME_STEPFUN_VOICES
+                                    isMossRealtime -> REALTIME_MOSS_VOICES
                                     else -> REALTIME_OPENAI_VOICES
                                 }
                                 val liveTranscriptionPlaceholder = when {
@@ -704,7 +727,7 @@ fun AiModelEditorScreen(
                                     options = liveVoiceOptions,
                                     onSelect = { state = state.copy(ttsVoice = it) }
                                 )
-                                if (!isStepfunRealtime && state.provider.lowercase() !in setOf("google", "gemini", "google_gemini", "grok", "xai")) EditorTextField(
+                                if (!isStepfunRealtime && !isMossRealtime && state.provider.lowercase() !in setOf("google", "gemini", "google_gemini", "grok", "xai")) EditorTextField(
                                     label = stringResource(R.string.aimodel_editor_live_transcription_model),
                                     value = state.sttModel,
                                     placeholder = liveTranscriptionPlaceholder
@@ -739,6 +762,12 @@ fun AiModelEditorScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                } else if (isMossRealtime) {
+                                    Text(
+                                        text = stringResource(R.string.aimodel_editor_live_moss_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
 
@@ -752,6 +781,7 @@ fun AiModelEditorScreen(
                                     "minimax" to stringResource(R.string.aimodel_editor_tts_provider_minimax),
                                     "qwen" to stringResource(R.string.aimodel_editor_tts_provider_qwen),
                                     "deepseek" to stringResource(R.string.aimodel_editor_provider_deepseek),
+                                    "moss" to stringResource(R.string.aimodel_editor_provider_moss),
                                     "siliconflow" to stringResource(R.string.aimodel_editor_provider_siliconflow),
                                     "elevenlabs" to stringResource(R.string.aimodel_editor_provider_elevenlabs),
                                     "deepgram" to stringResource(R.string.aimodel_editor_provider_deepgram)
@@ -769,7 +799,11 @@ fun AiModelEditorScreen(
                                     labelFor = { ttsProviderLabels[it] ?: it },
                                     onSelect = {
                                         val next = state.copy(ttsProvider = it)
-                                        state = if (it.equals("deepseek", true)) next.enableDeepSeekVoice() else next
+                                        state = when {
+                                            it.equals("deepseek", true) -> next.enableDeepSeekVoice()
+                                            it.equals("moss", true) -> next.withMossMediaDefaults(resetBaseUrl = true)
+                                            else -> next
+                                        }
                                     }
                                 )
                                 if (state.ttsProvider == "doubao") {
@@ -813,7 +847,7 @@ fun AiModelEditorScreen(
                                     EditorTextField(
                                         stringResource(R.string.aimodel_editor_tts_voice),
                                         state.ttsVoice,
-                                        placeholder = "alloy"
+                                        placeholder = if (state.ttsProvider == "moss") MossMedia.DEFAULT_VOICE else "alloy"
                                     ) { state = state.copy(ttsVoice = it) }
                                     EditorTextField(stringResource(R.string.aimodel_editor_tts_speed), state.ttsSpeed) { state = state.copy(ttsSpeed = it) }
                                     EditorTextField(stringResource(R.string.aimodel_editor_tts_pitch), state.ttsPitch) { state = state.copy(ttsPitch = it) }
@@ -1387,7 +1421,13 @@ private fun AiModelEditorState.applyPurpose(
             supportsStream = false,
             supportsVision = false,
             ttsVoice = ttsVoice.ifBlank { "default" }
-        ).let { next -> if (next.provider.equals("deepseek", true)) next.enableDeepSeekVoice() else next }
+        ).let { next ->
+            when {
+                next.provider.equals("deepseek", true) -> next.enableDeepSeekVoice()
+                next.provider.equals("moss", true) -> next.withMossMediaDefaults()
+                else -> next
+            }
+        }
         "stt" -> copy(
             name = renamed,
             purpose = purpose,
@@ -1396,7 +1436,13 @@ private fun AiModelEditorState.applyPurpose(
             supportsStream = false,
             supportsVision = false,
             language = language.ifBlank { "zh" }
-        ).let { next -> if (next.provider.equals("deepseek", true)) next.enableDeepSeekVoice() else next }
+        ).let { next ->
+            when {
+                next.provider.equals("deepseek", true) -> next.enableDeepSeekVoice()
+                next.provider.equals("moss", true) -> next.withMossMediaDefaults()
+                else -> next
+            }
+        }
         "embedding" -> copy(
             name = renamed,
             purpose = purpose,
@@ -1414,7 +1460,7 @@ private fun AiModelEditorState.applyPurpose(
             supportsStream = false,
             supportsVision = false,
             size = size.ifBlank { "1024x1024" }
-        )
+        ).let { next -> if (next.provider.equals("moss", true)) next.withMossMediaDefaults() else next }
         else -> copy(name = renamed, purpose = purpose, supportsVision = false)
     }
 }

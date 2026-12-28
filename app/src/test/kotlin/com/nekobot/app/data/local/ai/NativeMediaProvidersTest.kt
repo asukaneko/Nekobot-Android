@@ -176,6 +176,19 @@ class NativeMediaProvidersTest {
         assertEquals("1280x720", siliconFlowImageSize("Kwai-Kolors/Kolors", "1792x1024"))
         assertEquals("1328x1328", siliconFlowImageSize("Qwen/Qwen-Image", "1024x1024"))
         assertEquals("5:4", stabilityAspectRatio("1024x768"))
+        assertEquals("moss-live-1.1", mediaModelPresets("live").single { it.provider == "moss" }.model)
+        assertEquals("moss-transcribe-diarize-pro", mediaModelPresets("stt").single { it.provider == "moss" }.model)
+        assertEquals("moss-image-base-1.0", mediaModelPresets("image_generation").single { it.provider == "moss" }.model)
+        assertEquals("moss-tts-2.0-flash-preview", mediaModelPresets("tts").single { it.provider == "moss" }.model)
+        assertEquals("moss", TtsVoiceCatalog.voices("moss").first().provider)
+        assertFalse(MultimodalProviderSupport.supportsImageReference("moss", "moss-image-base-1.0"))
+        assertEquals("1440x1440", MossMedia.imageSize("2048x2048"))
+        assertEquals("1088x1088", MossMedia.imageSize("1088x1088"))
+        assertEquals("1024x1024", MossMedia.imageSize("1024x1024"))
+        assertEquals(
+            "https://api.moss.cn/v1/audio/speech",
+            MossMedia.endpoint("https://api.moss.cn", "/audio/speech")
+        )
     }
 
     @Test fun glmImagesUseNativePathAndHonorCount() = runBlocking<Unit> {
@@ -208,6 +221,76 @@ class NativeMediaProvidersTest {
             response(request, """{"choices":[{"message":{"content":"你好"}}]}""")
         }
         assertEquals("你好", ai.transcribeSpeech(model("qwen", "qwen3-asr-flash").copy(baseUrl = "https://dashscope.aliyuncs.com/api/v1"), byteArrayOf(1, 2), "audio.wav", "zh").content)
+    }
+
+    @Test fun mossSpeechUsesNativeFieldsAndAuthorization() = runBlocking<Unit> {
+        val ai = client { request ->
+            assertEquals("https://api.moss.cn/v1/audio/speech", request.url.toString())
+            assertEquals("Bearer key", request.header("Authorization"))
+            val payload = json(request)
+            assertEquals("moss-tts-2.0-flash-preview", payload.get("model").asString)
+            assertEquals("你好", payload.get("input").asString)
+            assertEquals("moss-voice", payload.get("voice_id").asString)
+            assertEquals("Chinese", payload.get("language").asString)
+            assertEquals("wav", payload.get("response_format").asString)
+            assertEquals("audio", payload.get("delivery_method").asString)
+            response(request, "audio", "audio/wav")
+        }
+        val result = ai.synthesizeSpeech(
+            model("moss", "moss-tts-2.0-flash-preview").copy(language = "zh", ttsFormat = "wav"),
+            "你好",
+            voice = "moss-voice"
+        )
+        assertArrayEquals("audio".toByteArray(), result)
+    }
+
+    @Test fun mossTranscriptionUploadsFileAndReadsTextField() = runBlocking<Unit> {
+        val ai = client { request ->
+            assertEquals("https://api.moss.cn/v1/audio/transcriptions", request.url.toString())
+            assertEquals("Bearer key", request.header("Authorization"))
+            val body = body(request)
+            assertTrue(body.contains("name=\"model\""))
+            assertTrue(body.contains("moss-transcribe-diarize-pro"))
+            assertTrue(body.contains("name=\"file\""))
+            assertTrue(body.contains("filename=\"record.m4a\""))
+            assertFalse(body.contains("name=\"language\""))
+            response(request, """{"task":"transcribe","text":"你好","duration":1.2}""")
+        }
+        val result = ai.transcribeSpeech(
+            model("moss", "moss-transcribe-diarize-pro"),
+            byteArrayOf(1, 2),
+            "record.m4a",
+            "zh"
+        )
+        assertEquals("你好", result.content)
+    }
+
+    @Test fun mossImagesUseNativeUrlResponseAndHonorCount() = runBlocking<Unit> {
+        var calls = 0
+        val ai = client { request ->
+            calls++
+            assertEquals("https://api.moss.cn/v1/images/generations", request.url.toString())
+            assertEquals("Bearer key", request.header("Authorization"))
+            val payload = json(request)
+            assertEquals("moss-image-base-1.0", payload.get("model").asString)
+            assertEquals("a cat", payload.get("prompt").asString)
+            assertEquals("1024x1024", payload.get("size").asString)
+            assertEquals(1, payload.get("n").asInt)
+            assertEquals("url", payload.get("response_format").asString)
+            assertFalse(payload.getAsJsonObject("output_watermark").get("enabled").asBoolean)
+            response(request, """{"data":[{"url":"https://example.com/image.png"}]}""")
+        }
+        val images = ai.generateImage(
+            baseUrl = "",
+            apiKey = "key",
+            modelName = "moss-image-base-1.0",
+            prompt = "a cat",
+            n = 2,
+            provider = "moss"
+        )
+        assertEquals(2, calls)
+        assertEquals(2, images.size)
+        assertEquals("https://example.com/image.png", images.first().url)
     }
 
     private fun model(provider: String, name: String) = LocalAiModelEntity(

@@ -1929,7 +1929,7 @@ class LocalAiClient(
     ): ByteArray {
         val provider = MultimodalProviderSupport.ttsProvider(model)
         return when (provider) {
-            "elevenlabs", "deepgram", "siliconflow" -> NativeMediaProviders {
+            "elevenlabs", "deepgram", "siliconflow", "moss" -> NativeMediaProviders {
                 clientFor(model).newCall(it).awaitResponse()
             }.speech(model, text, voice, speed, volume)
             "xiaomi", "mimo" -> synthesizeSpeechXiaomi(model, text, voice)
@@ -2488,7 +2488,7 @@ class LocalAiClient(
     ): LocalAiResult {
         val provider = MultimodalProviderSupport.sttProvider(model)
         return when (provider) {
-            "elevenlabs", "deepgram" -> NativeMediaProviders {
+            "elevenlabs", "deepgram", "moss" -> NativeMediaProviders {
                 clientFor(model).newCall(it).awaitResponse()
             }.transcribe(model, audioBytes, filename, language)
             "groq", "siliconflow", "glm" -> transcribeSpeechOpenAI(
@@ -2998,7 +2998,7 @@ class LocalAiClient(
             }
         }
         when (normalizedProvider) {
-            "siliconflow", "grok", "glm", "stability" -> return NativeMediaProviders {
+            "siliconflow", "grok", "glm", "stability", "moss" -> return NativeMediaProviders {
                 clientFor(proxyUrl).newCall(it).awaitResponse()
             }.images(normalizedProvider, baseUrl, apiKey, modelName, finalPrompt, size, n, appendBaseUrlPath, referenceImage)
             "gemini", "google", "google_gemini" -> return generateImageGemini(

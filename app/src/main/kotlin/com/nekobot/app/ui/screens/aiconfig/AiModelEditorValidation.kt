@@ -2,6 +2,7 @@ package com.nekobot.app.ui.screens.aiconfig
 
 import com.nekobot.app.R
 import com.nekobot.app.data.local.ai.DeepSeekVoiceTools
+import com.nekobot.app.data.local.ai.MossMedia
 import com.nekobot.app.data.local.ai.parseModelProxyUrl
 import com.nekobot.app.data.local.ai.usesFixedEmbeddingDimensions
 import com.nekobot.app.data.local.ai.validEmbeddingDimensionsInput
@@ -47,6 +48,57 @@ internal fun AiModelEditorState.withDeepSeekVoiceDefaults(): AiModelEditorState 
         sttProvider = "deepseek",
         sttModel = ""
     )
+}
+
+/**
+ * 选择 MOSS 后补齐各媒体用途的固定地址、推荐模型与默认音色。
+ * 用户已填写 MOSS 地址时保留，方便继续使用自定义反代地址。
+ */
+internal fun AiModelEditorState.withMossMediaDefaults(resetBaseUrl: Boolean = false): AiModelEditorState {
+    if (purpose !in setOf("tts", "stt", "image_generation", "live")) return this
+    val resolvedBase = when {
+        baseUrl.isBlank() -> MossMedia.BASE_URL
+        resetBaseUrl && !baseUrl.contains("moss.cn", ignoreCase = true) -> MossMedia.BASE_URL
+        else -> baseUrl
+    }
+    val mossVoiceIds = MossMedia.VOICES.map { it.id }
+    val defaultVoice = if (purpose == "live") MossMedia.DEFAULT_LIVE_VOICE else MossMedia.DEFAULT_VOICE
+    val resolvedVoice = ttsVoice.takeIf { it in mossVoiceIds } ?: defaultVoice
+    return when (purpose) {
+        "tts" -> copy(
+            provider = "moss",
+            baseUrl = resolvedBase,
+            appendBaseUrlPath = true,
+            model = MossMedia.TTS_MODEL,
+            ttsProvider = "moss",
+            ttsModel = MossMedia.TTS_MODEL,
+            ttsVoice = resolvedVoice,
+            ttsFormat = ttsFormat.takeIf { it in setOf("mp3", "wav", "opus", "flac") } ?: "mp3"
+        )
+        "stt" -> copy(
+            provider = "moss",
+            baseUrl = resolvedBase,
+            appendBaseUrlPath = true,
+            model = MossMedia.ASR_MODEL,
+            sttProvider = "moss",
+            sttModel = MossMedia.ASR_MODEL
+        )
+        "image_generation" -> copy(
+            provider = "moss",
+            baseUrl = resolvedBase,
+            appendBaseUrlPath = true,
+            model = MossMedia.IMAGE_MODEL,
+            size = size.ifBlank { "1024x1024" }
+        )
+        else -> copy(
+            provider = "moss",
+            baseUrl = resolvedBase,
+            appendBaseUrlPath = true,
+            model = MossMedia.LIVE_MODEL,
+            ttsVoice = resolvedVoice,
+            sttModel = ""
+        )
+    }
 }
 
 /** 按步骤验证，空白的可选参数继续使用原有默认值。 */
