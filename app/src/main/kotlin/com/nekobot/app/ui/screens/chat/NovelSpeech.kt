@@ -75,7 +75,7 @@ internal class NovelSpeech(private val context: Context, private val scope: Coro
     fun progress() = voice?.progress()
     fun mouthOpening() = voice?.mouthOpening() ?: -1f
 
-    fun play(audio: String?) {
+    fun play(audio: String, onEnded: () -> Unit) {
         if (listening) return
         val url = resolveAvatarUrl(audio) ?: return
         val target = url.toHttpUrlOrNull()
@@ -89,7 +89,7 @@ internal class NovelSpeech(private val context: Context, private val scope: Coro
         try {
             val next = NovelVoicePlayer(context, token) { success ->
                 stopPlayback()
-                if (!success) error(context.getString(R.string.live_playback_failed))
+                if (success) onEnded() else error(context.getString(R.string.live_playback_failed))
             }
             voice = next
             playing = true

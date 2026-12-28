@@ -108,6 +108,21 @@ internal fun VisualNovel(
     val latestAudio = lines.lastOrNull()?.takeUnless { it.message.isUser }?.let { it.key to it.message.audioUrl }
     var previousAudio by remember { mutableStateOf(latestAudio) }
     var requestedVoice by remember { mutableStateOf<String?>(null) }
+    var lastPageCount by remember { mutableIntStateOf(0) }
+    var pageNumber by rememberSaveable { mutableIntStateOf(0) }
+    var pageKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val currentKey = line?.let { it.key + "/" + it.message.variantIndex }
+
+    var voiceEnded by remember(currentKey) { mutableStateOf(false) }
+
+    // 音频覆盖整条消息。从中间页点重播时，先回到音频开头对应的页面。
+    fun playVoice(url: String) {
+        pageKey = currentKey
+        pageNumber = 0
+        voiceEnded = false
+        speech.play(url) { voiceEnded = true }
+    }
+
     LaunchedEffect(line?.key, tts, latestAudio, audio, voiceState) {
         val fresh = latestAudio != previousAudio
         previousAudio = latestAudio
@@ -118,20 +133,17 @@ internal fun VisualNovel(
         if (!tts || requestedVoice != line?.key || voiceState == MessageTtsStatus.Error) requestedVoice = null
         if (active && tts && audio != null && (latest && fresh || requestedVoice != null)) {
             requestedVoice = null
-            speech.play(audio)
+            playVoice(audio)
         } else if (!tts || audio == null) speech.stopPlayback()
     }
-    var lastPageCount by remember { mutableIntStateOf(0) }
-    var pageNumber by rememberSaveable { mutableIntStateOf(0) }
-    var pageKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val currentKey = line?.let { it.key + "/" + it.message.variantIndex }
-
     fun goTo(target: Int, page: Int = 0) {
         val next = lines.getOrNull(target) ?: return
         anchor = if (target == lines.lastIndex) null else next.key
         pageKey = next.key + "/" + next.message.variantIndex
         pageNumber = page
-        if (next.key != line?.key) speech.stopPlayback()
+        // 手动翻页后让读者停在所选页，避免旧音频再把页面带走。
+        voiceEnded = false
+        speech.stopPlayback()
     }
 
     Dialog(
@@ -206,7 +218,7 @@ internal fun VisualNovel(
                 val voiceRange = remember(pages, page) { voicePageRange(pages, page) }
                 SideEffect { lastPageCount = pages.size }
                 val atEnd = latest && page >= pages.lastIndex
-                var revealed by remember(currentKey, page, body) { mutableStateOf(false) }
+                var revealed by remember(currentKey, page, body) { mutableStateOf(voiceEnded) }
 
                 val composing = atEnd && canReply && !busy
                 val plot = session.plotMode == true && line?.message?.isUser == false
@@ -234,15 +246,42 @@ internal fun VisualNovel(
                     }
                 }
 
+                // 同一条消息内，语音和打字机共用分页时间轴。解码器可能稍后才报告总时长。
+                LaunchedEffect(active, speech.playing, currentKey, pages, page, voiceEnded) {
+                    if (!active || !role) return@LaunchedEffect
+                    if (voiceEnded) {
+                        // 尾页很短时，播放结束回调可能比最后一次进度采样先到。
+                        pageKey = currentKey
+                        pageNumber = pages.lastIndex
+                        revealed = true
+                        return@LaunchedEffect
+                    }
+                    if (page >= pages.lastIndex) return@LaunchedEffect
+                    while (speech.playing) {
+                        val position = speech.progress()
+                        if (position != null && position >= voiceRange.endInclusive) {
+                            pageKey = currentKey
+                            pageNumber = page + 1
+                            return@LaunchedEffect
+                        }
+                        delay(32)
+                    }
+                }
+
                 LaunchedEffect(active, speech.playing, auto, currentKey, page, body, revealed, atEnd, index) {
-                    if (!active || !auto || !revealed) return@LaunchedEffect
+                    if (!active || !revealed) return@LaunchedEffect
                     if (speech.playing) {
-                        if (page < pages.lastIndex && speech.progress() != null) {
-                            while ((speech.progress() ?: return@LaunchedEffect) < voiceRange.endInclusive) delay(40)
-                            advance()
+                        // 未知时长的音频沿用逐字节奏，缓冲后若取得时长则交回语音进度控制。
+                        if (page < pages.lastIndex && speech.progress() == null) {
+                            delay(novelReadDelay(body))
+                            if (speech.playing && speech.progress() == null) {
+                                pageKey = currentKey
+                                pageNumber = page + 1
+                            }
                         }
                         return@LaunchedEffect
                     }
+                    if (!auto || voiceEnded && page < pages.lastIndex) return@LaunchedEffect
                     if (atEnd) auto = false
                     else {
                         delay(novelReadDelay(body))
@@ -309,7 +348,7 @@ internal fun VisualNovel(
                                         auto = false
                                         when {
                                             speech.playing -> speech.stopPlayback()
-                                            audio != null -> speech.play(audio)
+                                            audio != null -> playVoice(audio)
                                             else -> {
                                                 requestedVoice = line.key
                                                 onSpeak(line.message)

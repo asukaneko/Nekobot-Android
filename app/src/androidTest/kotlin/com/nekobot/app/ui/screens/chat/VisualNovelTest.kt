@@ -123,6 +123,44 @@ class VisualNovelTest {
         compose.runOnIdle { assertTrue(sent.isEmpty()); assertFalse(continued) }
     }
 
+    @Test fun replayFollowsAudioAcrossPagesWithAutoOff() {
+        // 本地三秒静音，走真实解码和播放时钟，避免依赖网络合成。
+        val file = java.io.File.createTempFile("dialogue", ".wav", compose.activity.cacheDir)
+        val pcmSize = 3 * 16000 * 2
+        val wav = java.nio.ByteBuffer.allocate(44 + pcmSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        wav.put("RIFF".toByteArray()).putInt(36 + pcmSize).put("WAVEfmt ".toByteArray())
+        wav.putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
+        wav.put("data".toByteArray()).putInt(pcmSize)
+        file.writeBytes(wav.array())
+        try {
+            session.value = session.value.copy(ttsConfig = session.value.ttsSettings(enabled = true))
+            val text = "First<||>Middle<||>Final"
+            lines.value = listOf(NovelLine("clip", "Demo", null,
+                Message("clip", "assistant", text, audioUrl = file.toURI().toString())))
+            start()
+            compose.mainClock.advanceTimeBy(2000)
+            icon(R.string.novel_next).performClick()
+            compose.onNodeWithText("Middle").assertIsDisplayed()
+            icon(R.string.novel_voice).performClick()
+            fun awaitPage(page: String) {
+                compose.waitUntil(8000) { compose.onAllNodesWithText(page).fetchSemanticsNodes().isNotEmpty() }
+            }
+            awaitPage("First")
+            awaitPage("Middle")
+            awaitPage("Final")
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription(compose.activity.getString(R.string.novel_voice))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.mainClock.advanceTimeBy(6000)
+            compose.onNodeWithText("Final").assertIsDisplayed()
+            byText(R.string.novel_auto).assertIsDisplayed()
+            compose.runOnIdle { assertTrue(sent.isEmpty()); assertFalse(continued) }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun onlyLeftSwipeOpensReader() {
         var count = 0
         compose.setContent {
