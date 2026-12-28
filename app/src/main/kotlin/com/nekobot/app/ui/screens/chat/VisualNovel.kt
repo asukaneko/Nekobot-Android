@@ -1,5 +1,8 @@
 package com.nekobot.app.ui.screens.chat
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,7 +25,9 @@ import com.nekobot.app.data.model.UpdateSessionRequest
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -37,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -139,7 +145,22 @@ internal fun VisualNovel(
         },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Box(Modifier.fillMaxSize().background(novelInk)) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(window) {
+            // 让滑入时露出的聊天页保持原亮度，避免叠加系统弹窗动画。
+            window?.setDimAmount(0f)
+            window?.setWindowAnimations(0)
+            onDispose {}
+        }
+        var entered by rememberSaveable { mutableStateOf(false) }
+        val entrance = remember { Animatable(if (entered || !appearanceMotionAllowed()) 1f else 0f) }
+        LaunchedEffect(Unit) {
+            if (entrance.value < 1f) entrance.animateTo(1f, tween(320, easing = LinearOutSlowInEasing))
+            entered = true
+        }
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            translationX = size.width * (1f - entrance.value)
+        }.background(novelInk)) {
             // 设置期间锁定预览对象，避免群聊新消息到达时给另一位角色换图。
             val previewLine = remember(settings) { line }
             var starting by remember { mutableStateOf(false) }
@@ -258,7 +279,11 @@ internal fun VisualNovel(
                     }
                     val showKeyboardPreview = typing && composing && !wide
                     Column(Modifier.align(if (split && !typing) Alignment.BottomStart else Alignment.BottomCenter)
-                        .width(if (typing) maxWidth else panelWidth).imePadding().padding(bottom = 8.dp)) {
+                        .width(if (typing) maxWidth else panelWidth).imePadding().padding(bottom = 8.dp)
+                        .graphicsLayer {
+                            translationY = 24.dp.toPx() * (1f - entrance.value)
+                            alpha = entrance.value
+                        }) {
                         if (showChoices && !split) {
                             val available = this@BoxWithConstraints.maxHeight - lineHeight * rows - 218.dp
                             NovelOptions(choices, Modifier.heightIn(max = available.coerceAtLeast(48.dp))) {
