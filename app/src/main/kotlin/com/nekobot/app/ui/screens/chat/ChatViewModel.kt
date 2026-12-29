@@ -575,8 +575,13 @@ class ChatViewModel : BaseViewModel() {
                     else -> emptySet()
                 }
                 target.deletedMessageIds.addAll(deleted)
+                val editedHadAudio = change.content != null &&
+                    target.messages.value.firstOrNull { it.id == change.messageId }?.audioUrl != null
                 target.messages.value = target.messages.value.filterNot { it.id in deleted }.map {
-                    if (it.id == change.messageId && change.content != null) it.copy(content = change.content) else it
+                    if (it.id == change.messageId && change.content != null) it.copy(content = change.content, audioUrl = null) else it
+                }
+                if (change.content != null) {
+                    invalidateLocalMessageTts(change.messageId, editedHadAudio)
                 }
                 loadMessages()
                 onSuccess()
@@ -2168,6 +2173,21 @@ class ChatViewModel : BaseViewModel() {
         target.ttsStates.value = next
     }
 
+    /** 正文或候选被编辑/切换后作废本地语音：取消进行中的 TTS 任务并提示可重新生成。 */
+    private fun invalidateLocalMessageTts(messageId: String, hadAudio: Boolean) {
+        val target = runtime
+        var wasActive = false
+        for (key in listOf(messageId, "_tts_regenerate_$messageId", "_live_tts_prepare_$messageId")) {
+            val job = target.ttsJobs.remove(key)
+            if (job != null && job.isActive) wasActive = true
+            job?.cancel()
+        }
+        val prevStatus = target.ttsStates.value[messageId]?.status
+        if (hadAudio || wasActive || prevStatus == MessageTtsStatus.Ready || prevStatus == MessageTtsStatus.Generating) {
+            updateTtsState(target, messageId, MessageTtsUiState(MessageTtsStatus.Stale))
+        }
+    }
+
     private fun isPersistedAssistantMessage(message: Message): Boolean {
         val id = message.id
         return !message.isUser &&
@@ -2374,6 +2394,17 @@ class ChatViewModel : BaseViewModel() {
                         is Resource.Error -> throw IllegalStateException(result.message)
                         is Resource.Loading -> throw IllegalStateException(string(R.string.tts_synthesis_incomplete))
                     }
+                }
+
+                // 合成期间若正文被编辑或候选已切换，丢弃旧音频，防止「看着新版、听到旧版」。
+                val currentMsg = target.messages.value.firstOrNull { it.id == messageId }
+                if (currentMsg == null || prepareTtsText(currentMsg.displayContent) != text ||
+                    (currentMsg.variantIndex ?: 0) != (message.variantIndex ?: 0)
+                ) {
+                    if (currentMsg != null && currentMsg.audioUrl.isNullOrBlank()) {
+                        updateTtsState(target, messageId, MessageTtsUiState(MessageTtsStatus.Stale))
+                    }
+                    return@launch
                 }
 
                 target.messages.value = target.messages.value.map {
@@ -3731,7 +3762,6 @@ class ChatViewModel : BaseViewModel() {
         if (target < 0 || target >= total) return
         // 旧音频是按下标那一版正文合成的，切换后已作废（正文落库时 audio_url 会被清空）。
         val hadAudio = !message.audioUrl.isNullOrBlank()
-        val chatTarget = runtime
         viewModelScope.launch {
             when (val result = unified.selectMessageVariant(messageId, target)) {
                 is Resource.Success -> {
@@ -3754,13 +3784,21 @@ class ChatViewModel : BaseViewModel() {
                             )
                         }
                     }
-                    if (hadAudio) {
-                        // 明确告诉用户「语音已作废，可重新生成」，而不是留一个对不上的播放器
-                        updateTtsState(
-                            chatTarget,
-                            messageId,
-                            MessageTtsUiState(MessageTtsStatus.Stale)
-                        )
+                    invalidateLocalMessageTts(messageId, hadAudio)
+                    // 候选绑定的剧情选项/活动节点与关系快照已切换：刷新选项栏与运行时状态。
+                    if (isLocalMode && _session.value?.plotMode == true) {
+                        loadLocalPlotChoices()
+                    }
+                    if (isLocalMode) {
+                        launch {
+                            val res = unified.getSessionWithRuntimeState(currentSessionId)
+                            if (res is Resource.Success && currentSessionId.isNotBlank()) {
+                                val snap = res.data.characterRuntimeSnapshot
+                                if (snap != null && _messages.value.any { it.id == messageId }) {
+                                    _session.value = _session.value?.copy(characterRuntimeSnapshot = snap)
+                                }
+                            }
+                        }
                     }
                 }
                 is Resource.Error -> {
@@ -4417,9 +4455,11 @@ class ChatViewModel : BaseViewModel() {
             try {
                 when (val result = unified.updateMessageContent(sessionId, messageId, content)) {
                     is Resource.Success -> {
+                        val hadAudio = _messages.value.firstOrNull { it.id == messageId }?.audioUrl != null
                         _messages.value = _messages.value.map { current ->
-                            if (current.id == messageId) current.copy(content = content) else current
+                            if (current.id == messageId) current.copy(content = content, audioUrl = null) else current
                         }
+                        invalidateLocalMessageTts(messageId, hadAudio)
                     }
                     is Resource.Error -> {
                         loadMessages()
@@ -4668,6 +4708,8 @@ class ChatViewModel : BaseViewModel() {
                     val element = com.google.gson.JsonParser.parseString(json)
                     _plotChoices.value = parsePlotChoices(element)
                 } catch (_: Exception) { }
+            } else {
+                _plotChoices.value = emptyList()
             }
             _plotChoicesLoading.value = false
         }

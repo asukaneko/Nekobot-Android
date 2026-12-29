@@ -12,6 +12,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -42,6 +44,8 @@ import coil.compose.AsyncImage
 import com.nekobot.app.R
 import com.nekobot.app.data.model.CharacterPreset
 import com.nekobot.app.data.model.CreateSessionRequest
+import com.nekobot.app.data.model.GreetingOption
+import com.nekobot.app.data.model.GreetingProfileCodec
 import com.nekobot.app.data.model.RELATIONSHIP_STATE_SOURCE_INHERIT
 import com.nekobot.app.ui.components.BorderlessOutlinedTextField as OutlinedTextField
 import com.nekobot.app.ui.components.GlassDialogSurface
@@ -82,6 +86,21 @@ internal fun CreateCharacterSessionDialog(
     var editingGreeting by rememberSaveable { mutableStateOf(false) }
     var relationshipExpanded by rememberSaveable { mutableStateOf(false) }
     var relationshipStateSource by rememberSaveable { mutableStateOf(RELATIONSHIP_STATE_SOURCE_INHERIT) }
+    var selectedGreetingIndex by rememberSaveable(selectedCharacter?.id) { mutableIntStateOf(0) }
+    val greetingChoices: List<GreetingOption> = remember(
+        selectedCharacter?.id,
+        selectedCharacter?.firstMessage,
+        selectedCharacter?.alternateGreetings,
+        selectedCharacter?.state
+    ) {
+        GreetingProfileCodec.options(
+            selectedCharacter?.firstMessage ?: selectedCharacter?.greeting,
+            selectedCharacter?.alternateGreetings,
+            selectedCharacter?.state
+        ).filter { it.text.isNotBlank() }.distinctBy { it.text }
+    }
+    val greetingPos = if (greetingChoices.isEmpty()) 0 else selectedGreetingIndex.coerceIn(0, greetingChoices.lastIndex)
+    val selectedOption = greetingChoices.getOrNull(greetingPos)
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
     val matches = remember(characters, query) {
@@ -120,9 +139,26 @@ internal fun CreateCharacterSessionDialog(
         }
     }
 
+    fun selectGreetingAt(position: Int) {
+        if (greetingChoices.isEmpty()) return
+        val size = greetingChoices.size
+        val target = ((position % size) + size) % size
+        selectedGreetingIndex = target
+        firstMessage = greetingChoices[target].text
+        firstMessageEdited = true
+    }
+
+    fun selectRandomGreeting() {
+        if (greetingChoices.size <= 1) return
+        val others = greetingChoices.indices.filter { it != greetingPos }
+        if (others.isNotEmpty()) selectGreetingAt(others.random())
+    }
+
     fun selectCharacter(character: CharacterPreset?) {
         selectedId = character?.id
-        if (!firstMessageEdited) firstMessage = character?.firstMessage.orEmpty()
+        selectedGreetingIndex = 0
+        firstMessageEdited = false
+        firstMessage = character?.firstMessage.orEmpty()
         query = ""
         choosingCharacter = false
         focusManager.clearFocus()
@@ -284,6 +320,48 @@ internal fun CreateCharacterSessionDialog(
                                         enabled = !state.creating,
                                         onClick = { editingGreeting = !editingGreeting; focusManager.clearFocus() }
                                     )
+                                    if (greetingChoices.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            IconButton(
+                                                onClick = { selectGreetingAt(greetingPos - 1) },
+                                                enabled = !state.creating && greetingChoices.size > 1
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.chat_variant_prev))
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                selectedOption?.profile?.title?.takeIf { it.isNotBlank() }?.let { optionTitle ->
+                                                    Text(
+                                                        optionTitle,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    "${greetingPos + 1}/${greetingChoices.size}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { selectGreetingAt(greetingPos + 1) },
+                                                enabled = !state.creating && greetingChoices.size > 1
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.chat_variant_next))
+                                            }
+                                            TextButton(
+                                                onClick = { selectRandomGreeting() },
+                                                enabled = !state.creating && greetingChoices.size > 1
+                                            ) { Text(stringResource(R.string.greeting_random)) }
+                                        }
+                                    }
                                     if (editingGreeting) {
                                         OutlinedTextField(
                                             value = firstMessage,
@@ -296,7 +374,12 @@ internal fun CreateCharacterSessionDialog(
                                         )
                                         if (firstMessageEdited && selectedCharacter != null) {
                                             TextButton(
-                                                onClick = { firstMessageEdited = false; firstMessage = selectedCharacter.firstMessage.orEmpty() },
+                                                onClick = {
+                                                    firstMessageEdited = false
+                                                    selectedGreetingIndex = 0
+                                                    firstMessage = greetingChoices.firstOrNull()?.text
+                                                        ?: selectedCharacter.firstMessage.orEmpty()
+                                                },
                                                 enabled = !state.creating
                                             ) { Text(stringResource(R.string.session_create_restore_greeting)) }
                                         }
@@ -359,6 +442,7 @@ internal fun CreateCharacterSessionDialog(
                             onClick = {
                                 focusManager.clearFocus()
                                 val character = selectedCharacter
+                                val matchedOption = greetingChoices.firstOrNull { it.text == firstMessage }
                                 onCreate(CreateSessionRequest(
                                     name = name.ifBlank { defaultName }, sessionMode = "character",
                                     characterId = character?.id,
@@ -367,7 +451,9 @@ internal fun CreateCharacterSessionDialog(
                                     scenario = character?.scenario?.takeIf { it.isNotBlank() },
                                     senderName = character?.displayName, senderAvatar = character?.avatar,
                                     senderPortrait = character?.portrait, userId = userId,
-                                    relationshipStateSource = relationshipStateSource
+                                    relationshipStateSource = relationshipStateSource,
+                                    initialRelationshipOverride = matchedOption?.profile?.relationship?.takeIf { it.isNotEmpty() },
+                                    initialSceneOverride = matchedOption?.profile?.scene?.takeIf { it.isNotEmpty() }
                                 ))
                             },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("session_create_submit"),

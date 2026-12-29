@@ -970,11 +970,12 @@ class UnifiedRepository(
             val obj = req.takeIf { it.isJsonObject }?.asJsonObject
             var preset = gson.fromJson(req, CharacterPreset::class.java).copy(id = id)
             if (existing != null) {
-                // 编辑页未提交的字段（备选开场白/旧问候等）保留原值；systemPrompt 在本地模式允许显式修改
+                // 编辑页未提交的字段（旧问候等）保留原值；显式提交 alternateGreetings 时允许清空；systemPrompt 在本地模式允许显式修改
                 preset = preset.copy(
                     createdAt = existing.createdAt ?: preset.createdAt,
                     greeting = existing.greeting,
-                    alternateGreetings = existing.alternateGreetings,
+                    alternateGreetings = if (obj?.has("alternateGreetings") == true) preset.alternateGreetings else existing.alternateGreetings,
+                    state = if (obj?.has("state") == true) preset.state else existing.state,
                     systemPrompt = if (obj?.has("systemPrompt") == true) preset.systemPrompt else existing.systemPrompt
                 )
             }

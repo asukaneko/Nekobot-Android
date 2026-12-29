@@ -340,8 +340,8 @@ interface MessageDao {
     @Query("UPDATE local_messages SET audio_url = :audioUrl, audio_updated_at = :updatedAt WHERE id = :id")
     suspend fun updateAudioUrl(id: String, audioUrl: String?, updatedAt: String)
 
-    /** 更新单条消息正文（用户/AI 消息编辑；不触发重新生成）。 */
-    @Query("UPDATE local_messages SET content = :content WHERE id = :id")
+    /** 更新单条消息正文（用户/AI 消息编辑；不触发重新生成），同时作废与旧正文绑定的语音。 */
+    @Query("UPDATE local_messages SET content = :content, audio_url = NULL, audio_updated_at = NULL WHERE id = :id")
     suspend fun updateContent(id: String, content: String)
 
     /** 续写落库：正文追加后旧语音作废，同步本条消息展示的 token / 耗时统计。 */
@@ -565,6 +565,9 @@ interface MessageVariantDao {
     @Query("SELECT * FROM local_message_variants WHERE message_id = :messageId ORDER BY variant_index ASC")
     suspend fun listByMessage(messageId: String): List<LocalMessageVariantEntity>
 
+    @Query("SELECT * FROM local_message_variants WHERE session_id = :sessionId ORDER BY variant_index ASC")
+    suspend fun listBySession(sessionId: String): List<LocalMessageVariantEntity>
+
     @Query("SELECT * FROM local_message_variants WHERE message_id = :messageId AND variant_index = :index LIMIT 1")
     suspend fun getByIndex(messageId: String, index: Int): LocalMessageVariantEntity?
 
@@ -577,6 +580,12 @@ interface MessageVariantDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(variant: LocalMessageVariantEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(variants: List<LocalMessageVariantEntity>)
+
+    @Query("UPDATE local_message_variants SET state_bundle_json = :stateBundle WHERE message_id = :messageId AND variant_index = :variantIndex")
+    suspend fun updateStateBundle(messageId: String, variantIndex: Int, stateBundle: String?)
 
     @Query("DELETE FROM local_message_variants WHERE message_id = :messageId")
     suspend fun deleteByMessage(messageId: String)

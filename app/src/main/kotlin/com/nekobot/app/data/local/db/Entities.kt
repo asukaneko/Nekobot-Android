@@ -246,7 +246,9 @@ data class LocalMessageVariantEntity(
     @ColumnInfo(name = "input_tokens") val inputTokens: Int? = null,
     @ColumnInfo(name = "output_tokens") val outputTokens: Int? = null,
     @ColumnInfo(name = "duration_ms") val durationMs: Double? = null,
-    @ColumnInfo(name = "created_at") val createdAt: String
+    @ColumnInfo(name = "created_at") val createdAt: String,
+    /** 该候选对应的角色状态/关系/剧情/记忆快照 JSON（VariantStateBundle），旧数据为空。 */
+    @ColumnInfo(name = "state_bundle_json") val stateBundleJson: String? = null
 )
 
 /**

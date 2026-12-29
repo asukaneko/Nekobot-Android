@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="greeting_primary_binding">主开场绑定</string>
+    <string name="greeting_alternates">备用开场白</string>
+    <string name="greeting_add">添加开场白</string>
+    <string name="greeting_alt_label">备用开场白 %1$d</string>
+    <string name="greeting_content">内容</string>
+    <string name="greeting_binding">初始绑定</string>
+    <string name="greeting_title_label">标题</string>
+    <string name="greeting_rel_custom">自定义初始关系</string>
+    <string name="greeting_random">随机</string>
+</resources>

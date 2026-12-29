@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="greeting_primary_binding">主挨拶の設定</string>
+    <string name="greeting_alternates">代替挨拶</string>
+    <string name="greeting_add">挨拶を追加</string>
+    <string name="greeting_alt_label">代替挨拶 %1$d</string>
+    <string name="greeting_content">内容</string>
+    <string name="greeting_binding">初期設定</string>
+    <string name="greeting_title_label">タイトル</string>
+    <string name="greeting_rel_custom">初期関係をカスタム</string>
+    <string name="greeting_random">ランダム</string>
+</resources>

@@ -19,7 +19,7 @@ import java.sql.DriverManager
 class UpstreamMigrationTest(private val version: Int) {
     companion object {
         @JvmStatic @Parameterized.Parameters(name = "v{0} to latest")
-        fun versions() = ((31..63) + listOf(68, 69, 70)).map { arrayOf(it) }
+        fun versions() = ((31..63) + listOf(68, 69, 70, 71, 72, 73)).map { arrayOf(it) }
     }
 
     @Test fun upgradePreservesDataAndMatchesCurrentSchemaAfterReopen() {

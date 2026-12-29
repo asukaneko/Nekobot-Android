@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="greeting_primary_binding">Main greeting setup</string>
+    <string name="greeting_alternates">Alternate greetings</string>
+    <string name="greeting_add">Add greeting</string>
+    <string name="greeting_alt_label">Alternate %1$d</string>
+    <string name="greeting_content">Content</string>
+    <string name="greeting_binding">Initial setup</string>
+    <string name="greeting_title_label">Title</string>
+    <string name="greeting_rel_custom">Custom initial relationship</string>
+    <string name="greeting_random">Random</string>
+</resources>

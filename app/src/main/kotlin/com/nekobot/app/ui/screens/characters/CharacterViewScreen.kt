@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -49,6 +50,7 @@ import com.nekobot.app.data.local.AppMode
 import com.nekobot.app.data.local.card.CharacterExportFormat
 import com.nekobot.app.data.model.CharacterPreset
 import com.nekobot.app.data.model.CreateSessionRequest
+import com.nekobot.app.data.model.GreetingProfileCodec
 import com.nekobot.app.data.model.RELATIONSHIP_STATE_SOURCE_INHERIT
 import com.nekobot.app.data.repository.Resource
 import com.nekobot.app.ui.screens.sessions.CompanionRelationshipScreen
@@ -102,7 +104,10 @@ class CharacterViewModelView(characterId: String) : com.nekobot.app.ui.BaseViewM
     fun createSessionWithCharacter(
         relationshipStateSource: String,
         onSuccess: (String) -> Unit,
-        onError: () -> Unit = {}
+        onError: () -> Unit = {},
+        firstMessage: String? = null,
+        initialRelationshipOverride: Map<String, Int>? = null,
+        initialSceneOverride: Map<String, String>? = null
     ) {
         val c = _character.value ?: return
         if (!modeResolved.value) { onError(); return }
@@ -119,13 +124,15 @@ class CharacterViewModelView(characterId: String) : com.nekobot.app.ui.BaseViewM
             sessionMode = "character",
             characterId = c.id,
             systemPrompt = c.systemPrompt?.takeIf { it.isNotBlank() },
-            firstMessage = c.firstMessage?.takeIf { it.isNotBlank() },
+            firstMessage = firstMessage?.takeIf { it.isNotBlank() } ?: c.firstMessage?.takeIf { it.isNotBlank() },
             scenario = c.scenario?.takeIf { it.isNotBlank() },
             senderName = c.displayName,
             senderAvatar = c.avatar,
             senderPortrait = c.portrait,
             userId = ServiceContainer.prefs.username.takeIf { it.isNotBlank() },
-            relationshipStateSource = relationshipStateSource
+            relationshipStateSource = relationshipStateSource,
+            initialRelationshipOverride = initialRelationshipOverride?.takeIf { it.isNotEmpty() },
+            initialSceneOverride = initialSceneOverride?.takeIf { it.isNotEmpty() }
         )
         launchResult(
             block = { unified.createSession(req) },
@@ -170,6 +177,14 @@ fun CharacterViewScreen(
     var creatingSession by remember { mutableStateOf(false) }
     var showRelationshipSourceDialog by remember { mutableStateOf(false) }
     var relationshipStateSource by remember { mutableStateOf(RELATIONSHIP_STATE_SOURCE_INHERIT) }
+    var selectedGreetingPos by remember(characterId) { mutableIntStateOf(0) }
+    val greetingChoices = remember(character?.id, character?.firstMessage, character?.alternateGreetings, character?.state) {
+        character?.let {
+            GreetingProfileCodec.options(it.firstMessage ?: it.greeting, it.alternateGreetings, it.state)
+        }.orEmpty().filter { it.text.isNotBlank() }.distinctBy { it.text }
+    }
+    val greetingPos = if (greetingChoices.isEmpty()) 0 else selectedGreetingPos.coerceIn(0, greetingChoices.lastIndex)
+    val selectedGreetingOption = greetingChoices.getOrNull(greetingPos)
     val appMode by ServiceContainer.appModeFlow.collectAsStateWithLifecycle()
     var modelQueueOpen by androidx.compose.runtime.saveable.rememberSaveable(characterId) { mutableStateOf(false) }
     var relationshipOpen by androidx.compose.runtime.saveable.rememberSaveable(characterId) { mutableStateOf(false) }
@@ -215,6 +230,18 @@ fun CharacterViewScreen(
         ActivityResultContracts.CreateDocument("image/png")
     ) { uri -> writeExport(uri, pendingExportFormat) }
 
+    fun selectGreetingAt(position: Int) {
+        if (greetingChoices.isEmpty()) return
+        val size = greetingChoices.size
+        selectedGreetingPos = ((position % size) + size) % size
+    }
+
+    fun selectRandomGreeting() {
+        if (greetingChoices.size <= 1) return
+        val others = greetingChoices.indices.filter { it != greetingPos }
+        if (others.isNotEmpty()) selectedGreetingPos = others.random()
+    }
+
     fun createCharacterSession(source: String) {
         if (creatingSession) return
         creatingSession = true
@@ -224,7 +251,10 @@ fun CharacterViewScreen(
                 creatingSession = false
                 onOpenChat(sessionId)
             },
-            onError = { creatingSession = false }
+            onError = { creatingSession = false },
+            firstMessage = selectedGreetingOption?.text,
+            initialRelationshipOverride = selectedGreetingOption?.profile?.relationship?.takeIf { it.isNotEmpty() },
+            initialSceneOverride = selectedGreetingOption?.profile?.scene?.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -305,6 +335,7 @@ fun CharacterViewScreen(
                     // 用此角色新建会话
                     Button(
                         onClick = {
+                            selectedGreetingPos = 0
                             if (companionSessionId != null) createCharacterSession(RELATIONSHIP_STATE_SOURCE_INHERIT)
                             else if (appMode == AppMode.LOCAL) showRelationshipSourceDialog = true
                             else createCharacterSession(RELATIONSHIP_STATE_SOURCE_INHERIT)
@@ -371,11 +402,48 @@ fun CharacterViewScreen(
             },
             onCancel = { showRelationshipSourceDialog = false },
             content = {
-                RelationshipStateSourceSelector(
-                    selectedSource = relationshipStateSource,
-                    onSourceSelected = { relationshipStateSource = it },
-                    initialState = character?.state
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (greetingChoices.size > 1) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { selectGreetingAt(greetingPos - 1) }) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.chat_variant_prev))
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                selectedGreetingOption?.profile?.title?.takeIf { it.isNotBlank() }?.let { optionTitle ->
+                                    Text(
+                                        optionTitle,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    "${greetingPos + 1}/${greetingChoices.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { selectGreetingAt(greetingPos + 1) }) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.chat_variant_next))
+                            }
+                            TextButton(onClick = { selectRandomGreeting() }) {
+                                Text(stringResource(R.string.greeting_random))
+                            }
+                        }
+                    }
+                    RelationshipStateSourceSelector(
+                        selectedSource = relationshipStateSource,
+                        onSourceSelected = { relationshipStateSource = it },
+                        initialState = character?.state
+                    )
+                }
             }
         )
     }

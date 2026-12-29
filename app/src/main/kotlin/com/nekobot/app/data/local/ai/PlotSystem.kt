@@ -410,6 +410,80 @@ class PlotGraphManager {
         )
     }
 
+    /** 按助手回复正文查找本会话对应的故事节点（用于旧数据缺少候选快照时定位分叉点）。 */
+    fun findNodeByAssistantMessage(conversationId: String, assistantMessage: String): PlotNode? =
+        nodes.values.lastOrNull {
+            it.conversationId == conversationId && it.assistantMessage == assistantMessage
+        }
+
+    /** [cloneBranchForConversation] 的结果：可导入的图谱 JSON 与旧→新节点 ID 映射。 */
+    data class ClonedPlotBranch(
+        val graphJson: String,
+        val nodeIdMap: Map<String, String>,
+        val anchorNodeId: String
+    )
+
+    /**
+     * 克隆源会话从根到 [anchorNodeId]（默认当前活动节点）的分支到 [targetConversationId]。
+     *
+     * 所有节点/选项/边均分配新 UUID，避免全局管理器内跨会话 ID 冲突；本方法不修改管理器状态，
+     * 调用方在合适时机用 [replaceConversationsFromJson] 落库/应用。
+     */
+    fun cloneBranchForConversation(
+        sourceConversationId: String,
+        targetConversationId: String,
+        anchorNodeId: String? = null
+    ): ClonedPlotBranch? {
+        if (sourceConversationId.isBlank() || targetConversationId.isBlank()) return null
+        val sourceAnchor = anchorNodeId
+            ?.let { nodes[it] }
+            ?.takeIf { it.conversationId == sourceConversationId }
+            ?: getLatestNode(sourceConversationId)
+            ?: return null
+        val path = pathToNode(sourceAnchor.id)
+        if (path.isEmpty()) return null
+        val nodeIdMap = path.associate { it.id to UUID.randomUUID().toString() }
+        val pathOldIds = path.mapTo(hashSetOf()) { it.id }
+        val sourceChoices = choices.values.filter { it.nodeId in pathOldIds }
+        val choiceIdMap = sourceChoices.associate { it.id to UUID.randomUUID().toString() }
+
+        val clonedNodes = path.map { node ->
+            node.copy(
+                id = nodeIdMap.getValue(node.id),
+                conversationId = targetConversationId,
+                parentNodeId = node.parentNodeId?.let { nodeIdMap[it] },
+                selectedChoiceId = node.selectedChoiceId?.let { choiceIdMap[it] }
+            )
+        }
+        val clonedChoices = sourceChoices.map { choice ->
+            choice.copy(
+                id = choiceIdMap.getValue(choice.id),
+                nodeId = nodeIdMap.getValue(choice.nodeId)
+            )
+        }
+        val clonedEdges = edges.values
+            .filter { it.fromNodeId in pathOldIds && it.toNodeId in pathOldIds }
+            .map { edge ->
+                PlotEdge(
+                    id = UUID.randomUUID().toString(),
+                    fromNodeId = nodeIdMap.getValue(edge.fromNodeId),
+                    toNodeId = nodeIdMap.getValue(edge.toNodeId),
+                    choiceId = choiceIdMap[edge.choiceId].orEmpty(),
+                    label = edge.label
+                )
+            }
+        val clonedActiveId = nodeIdMap.getValue(sourceAnchor.id)
+        val json = encodeSnapshot(
+            GraphSnapshot(
+                nodes = clonedNodes,
+                choices = clonedChoices,
+                edges = clonedEdges,
+                active = mapOf(targetConversationId to clonedActiveId)
+            )
+        )
+        return ClonedPlotBranch(json, nodeIdMap, clonedActiveId)
+    }
+
     /**
      * 原子地替换一组会话的图谱，同时保留其他 profile 的会话。
      *

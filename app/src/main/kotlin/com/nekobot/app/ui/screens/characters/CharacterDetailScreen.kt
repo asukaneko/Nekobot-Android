@@ -67,6 +67,8 @@ import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.local.AppMode
 import com.nekobot.app.data.local.card.CharacterExportFormat
 import com.nekobot.app.data.model.CharacterPreset
+import com.nekobot.app.data.model.GreetingProfile
+import com.nekobot.app.data.model.GreetingProfileCodec
 import com.nekobot.app.data.repository.Resource
 import com.nekobot.app.ui.components.LoadingOverlay
 import com.nekobot.app.ui.components.NekoDialog
@@ -115,6 +117,9 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
     val basicInfo = MutableStateFlow("")
     val personality = MutableStateFlow("")
     val firstMessage = MutableStateFlow("")
+    val alternateGreetings = MutableStateFlow<List<String>>(emptyList())
+    /** 与 [firstMessage] + alternateGreetings 对齐的开场白绑定配置。 */
+    val greetingProfiles = MutableStateFlow<List<GreetingProfile>>(listOf(GreetingProfile()))
     val scenario = MutableStateFlow("")
     val dialogExamples = MutableStateFlow("")
     val responseFormat = MutableStateFlow("")
@@ -170,6 +175,8 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
                 basicInfo.value = c.basicInfo.orEmpty()
                 personality.value = c.personality.orEmpty()
                 firstMessage.value = c.firstMessage.orEmpty()
+                alternateGreetings.value = c.alternateGreetings.orEmpty()
+                greetingProfiles.value = GreetingProfileCodec.options(c).map { it.profile }
                 scenario.value = c.scenario.orEmpty()
                 dialogExamples.value = c.exampleDialogues.orEmpty()
                 responseFormat.value = c.responseFormat.orEmpty()
@@ -217,7 +224,9 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
             portraitToSave.trim().takeIf { it.isNotBlank() }?.let { put("portrait", it) }
             basicInfo.value.trim().takeIf { it.isNotBlank() }?.let { put("basicInfo", it) }
             personality.value.trim().takeIf { it.isNotBlank() }?.let { put("personality", it) }
-            firstMessage.value.trim().takeIf { it.isNotBlank() }?.let { put("firstMessage", it) }
+            val (cleanAlternates, alignedProfiles) = cleanAlternateEntries()
+            put("firstMessage", firstMessage.value.trim())
+            put("alternateGreetings", cleanAlternates)
             scenario.value.trim().takeIf { it.isNotBlank() }?.let { put("scenario", it) }
             dialogExamples.value.trim().takeIf { it.isNotBlank() }?.let { put("exampleDialogues", it) }
             responseFormat.value.trim().takeIf { it.isNotBlank() }?.let { put("responseFormat", it) }
@@ -234,7 +243,8 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
                 addProperty("jealousy", jealousy.value)
                 addProperty("mood", mood.value.trim().ifBlank { string(R.string.character_default_mood) })
             }
-            put("state", if (companionRole.value == true) originalInitialState else stateObj)
+            val baseState = if (companionRole.value == true) originalInitialState?.deepCopy() else stateObj
+            put("state", GreetingProfileCodec.mergeIntoState(baseState, alignedProfiles))
             // 显式不传：id / systemPrompt / greeting / created_at / updated_at
         }
         val json = com.nekobot.app.ServiceContainer.gson.toJsonTree(payload)
@@ -269,30 +279,95 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
         }
     }
 
+    /** 过滤空白备用开场白，并同步裁剪对应 profile 保持下标对齐。 */
+    private fun cleanAlternateEntries(): Pair<List<String>, List<GreetingProfile>> {
+        val raw = alternateGreetings.value
+        val profiles = greetingProfiles.value
+        val texts = mutableListOf<String>()
+        val cleanedProfiles = mutableListOf(profiles.getOrElse(0) { GreetingProfile() })
+        raw.forEachIndexed { idx, text ->
+            val trimmed = text.trim()
+            if (trimmed.isNotBlank()) {
+                texts.add(trimmed)
+                cleanedProfiles.add(profiles.getOrElse(idx + 1) { GreetingProfile() })
+            }
+        }
+        return texts to cleanedProfiles
+    }
+
+    private fun currentStateWithGreetings(): com.google.gson.JsonObject {
+        val base = if (companionRole.value == true) {
+            originalInitialState?.deepCopy()
+        } else {
+            com.google.gson.JsonObject().apply {
+                addProperty("affection", affection.value)
+                addProperty("trust", trust.value)
+                addProperty("familiarity", familiarity.value)
+                addProperty("dependency", dependency.value)
+                addProperty("security", security.value)
+                addProperty("jealousy", jealousy.value)
+                addProperty("mood", mood.value.trim())
+            }
+        }
+        return GreetingProfileCodec.mergeIntoState(base, cleanAlternateEntries().second)
+    }
+
     /** 编辑页当前未保存字段组成的草稿角色卡（供试聊与导出直接使用）。 */
-    fun currentDraftPreset(): CharacterPreset = (_character.value ?: CharacterPreset()).copy(
-        name = name.value.trim(),
-        description = description.value,
-        avatar = avatar.value.trim(),
-        portrait = (generatedPortrait.value ?: portrait.value).trim(),
-        basicInfo = basicInfo.value,
-        personality = personality.value,
-        firstMessage = firstMessage.value,
-        scenario = scenario.value,
-        exampleDialogues = dialogExamples.value,
-        responseFormat = responseFormat.value,
-        rules = rulesText.value.lines().map { it.trim() }.filter { it.isNotEmpty() },
-        tags = tagsText.value.split(",").map { it.trim() }.filter { it.isNotEmpty() },
-        state = if (companionRole.value == true) originalInitialState else com.google.gson.JsonObject().apply {
-            addProperty("affection", affection.value)
-            addProperty("trust", trust.value)
-            addProperty("familiarity", familiarity.value)
-            addProperty("dependency", dependency.value)
-            addProperty("security", security.value)
-            addProperty("jealousy", jealousy.value)
-            addProperty("mood", mood.value.trim())
-        },
-        systemPrompt = systemPrompt.value
+    fun currentDraftPreset(): CharacterPreset {
+        val (cleanAlternates, _) = cleanAlternateEntries()
+        return (_character.value ?: CharacterPreset()).copy(
+            name = name.value.trim(),
+            description = description.value,
+            avatar = avatar.value.trim(),
+            portrait = (generatedPortrait.value ?: portrait.value).trim(),
+            basicInfo = basicInfo.value,
+            personality = personality.value,
+            firstMessage = firstMessage.value,
+            alternateGreetings = cleanAlternates,
+            scenario = scenario.value,
+            exampleDialogues = dialogExamples.value,
+            responseFormat = responseFormat.value,
+            rules = rulesText.value.lines().map { it.trim() }.filter { it.isNotEmpty() },
+            tags = tagsText.value.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+            state = currentStateWithGreetings(),
+            systemPrompt = systemPrompt.value
+        )
+    }
+
+    fun updateGreetingProfile(index: Int, profile: GreetingProfile) {
+        val current = greetingProfiles.value.toMutableList()
+        while (current.size <= index) current.add(GreetingProfile())
+        current[index] = profile
+        greetingProfiles.value = current
+    }
+
+    fun updateAlternateGreeting(index: Int, text: String) {
+        if (index !in alternateGreetings.value.indices) return
+        alternateGreetings.value = alternateGreetings.value.toMutableList().also { it[index] = text }
+    }
+
+    fun addAlternateGreeting() {
+        alternateGreetings.value = alternateGreetings.value + ""
+        greetingProfiles.value = greetingProfiles.value + GreetingProfile()
+    }
+
+    fun removeAlternateGreeting(index: Int) {
+        if (index !in alternateGreetings.value.indices) return
+        alternateGreetings.value = alternateGreetings.value.toMutableList().also { it.removeAt(index) }
+        greetingProfiles.value = greetingProfiles.value.toMutableList().also {
+            val profileIndex = index + 1
+            if (profileIndex < it.size) it.removeAt(profileIndex)
+        }
+    }
+
+    /** 当前角色卡六维初始值，用于开场白关系覆盖预填。 */
+    fun initialRelationshipDefaults(): Map<String, Int> = mapOf(
+        "affection" to affection.value,
+        "trust" to trust.value,
+        "familiarity" to familiarity.value,
+        "dependency" to dependency.value,
+        "security" to security.value,
+        "jealousy" to jealousy.value
     )
 
     private var _trialChatController: CharacterTrialChatController? = null
@@ -490,6 +565,8 @@ fun CharacterDetailScreen(
     val basicInfo by vm.basicInfo.collectAsStateWithLifecycle()
     val personality by vm.personality.collectAsStateWithLifecycle()
     val firstMessage by vm.firstMessage.collectAsStateWithLifecycle()
+    val alternateGreetings by vm.alternateGreetings.collectAsStateWithLifecycle()
+    val greetingProfiles by vm.greetingProfiles.collectAsStateWithLifecycle()
     val scenario by vm.scenario.collectAsStateWithLifecycle()
     val dialogExamples by vm.dialogExamples.collectAsStateWithLifecycle()
     val examplePairs by vm.examplePairs.collectAsStateWithLifecycle()
@@ -733,6 +810,43 @@ fun CharacterDetailScreen(
                         value = firstMessage, onValueChange = { vm.firstMessage.value = it },
                         singleLine = false
                     )
+                    // 主开场白与备用开场白绑定配置
+                    val defaultRelationship = vm.initialRelationshipDefaults()
+                    GreetingProfileBindingEditor(
+                        headerTitle = stringResource(R.string.greeting_primary_binding),
+                        profile = greetingProfiles.getOrElse(0) { GreetingProfile() },
+                        defaultRelationship = defaultRelationship,
+                        onProfileChange = { vm.updateGreetingProfile(0, it) }
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.greeting_alternates),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { vm.addAlternateGreeting() }) {
+                                Text(stringResource(R.string.greeting_add))
+                            }
+                        }
+                        alternateGreetings.forEachIndexed { index, altText ->
+                            key("alt_$index") {
+                                AlternateGreetingEditor(
+                                    index = index,
+                                    text = altText,
+                                    profile = greetingProfiles.getOrElse(index + 1) { GreetingProfile() },
+                                    defaultRelationship = defaultRelationship,
+                                    onTextChange = { vm.updateAlternateGreeting(index, it) },
+                                    onProfileChange = { vm.updateGreetingProfile(index + 1, it) },
+                                    onDelete = { vm.removeAlternateGreeting(index) }
+                                )
+                            }
+                        }
+                    }
                     // 场景
                     LabeledField(
                         label = stringResource(R.string.character_scenario), value = scenario, onValueChange = { vm.scenario.value = it },
@@ -904,6 +1018,171 @@ private fun DimSlider(
             steps = 99,
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+/** 备用开场白条目：折叠显示标题或序号，展开编辑内容与初始绑定。 */
+@Composable
+private fun AlternateGreetingEditor(
+    index: Int,
+    text: String,
+    profile: GreetingProfile,
+    defaultRelationship: Map<String, Int>,
+    onTextChange: (String) -> Unit,
+    onProfileChange: (GreetingProfile) -> Unit,
+    onDelete: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = profile.title.ifBlank { stringResource(R.string.greeting_alt_label, index + 1) },
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = stringResource(R.string.common_delete),
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Icon(
+                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = null
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LabeledField(
+                    label = stringResource(R.string.greeting_content),
+                    value = text,
+                    onValueChange = onTextChange,
+                    singleLine = false
+                )
+                GreetingProfileBindingEditor(
+                    headerTitle = stringResource(R.string.greeting_binding),
+                    profile = profile,
+                    defaultRelationship = defaultRelationship,
+                    onProfileChange = onProfileChange
+                )
+            }
+        }
+    }
+}
+
+/** 单条开场白的可选初始绑定：标题、场景（地点/时间/天气）与六维关系覆盖。 */
+@Composable
+private fun GreetingProfileBindingEditor(
+    headerTitle: String,
+    profile: GreetingProfile,
+    defaultRelationship: Map<String, Int>,
+    onProfileChange: (GreetingProfile) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button) { open = !open }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = headerTitle,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+        }
+        if (open) {
+            Column(
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LabeledField(
+                    label = stringResource(R.string.greeting_title_label),
+                    value = profile.title,
+                    onValueChange = { onProfileChange(profile.copy(title = it)) },
+                    singleLine = true
+                )
+                listOf(
+                    "location" to R.string.scene_location,
+                    "time" to R.string.scene_time,
+                    "weather" to R.string.scene_weather
+                ).forEach { (key, resId) ->
+                    LabeledField(
+                        label = stringResource(resId),
+                        value = profile.scene[key].orEmpty(),
+                        onValueChange = { value ->
+                            val nextScene = profile.scene.toMutableMap().apply {
+                                if (value.isBlank()) remove(key) else put(key, value)
+                            }
+                            onProfileChange(profile.copy(scene = nextScene))
+                        },
+                        singleLine = true
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.greeting_rel_custom),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = profile.relationship.isNotEmpty(),
+                        onCheckedChange = { checked ->
+                            onProfileChange(
+                                profile.copy(relationship = if (checked) defaultRelationship else emptyMap())
+                            )
+                        }
+                    )
+                }
+                if (profile.relationship.isNotEmpty()) {
+                    listOf(
+                        "affection" to R.string.character_dim_affection,
+                        "trust" to R.string.character_dim_trust,
+                        "familiarity" to R.string.character_dim_familiarity,
+                        "dependency" to R.string.character_dim_dependency,
+                        "security" to R.string.character_dim_security,
+                        "jealousy" to R.string.character_dim_jealousy
+                    ).forEach { (key, resId) ->
+                        DimSlider(
+                            label = stringResource(resId),
+                            value = profile.relationship[key] ?: defaultRelationship[key] ?: 50,
+                            onValueChange = { value ->
+                                onProfileChange(profile.copy(relationship = profile.relationship + (key to value)))
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="greeting_primary_binding">기본 인사 설정</string>
+    <string name="greeting_alternates">대체 인사</string>
+    <string name="greeting_add">인사 추가</string>
+    <string name="greeting_alt_label">대체 인사 %1$d</string>
+    <string name="greeting_content">내용</string>
+    <string name="greeting_binding">초기 설정</string>
+    <string name="greeting_title_label">제목</string>
+    <string name="greeting_rel_custom">초기 관계 사용자 지정</string>
+    <string name="greeting_random">랜덤</string>
+</resources>

@@ -155,6 +155,12 @@ import com.nekobot.app.data.model.ApiResult
 import com.nekobot.app.data.model.AiModel
 import com.nekobot.app.data.model.BindCharacterRequest
 import com.nekobot.app.data.model.CharacterPreset
+import com.nekobot.app.data.model.GreetingOption
+import com.nekobot.app.data.model.GreetingProfileCodec
+import com.nekobot.app.data.model.RoleplayScene
+import com.nekobot.app.data.local.db.LocalStateSnapshotEntity
+import com.nekobot.app.data.local.ai.CharacterState
+import com.nekobot.app.data.local.ai.LocalCharacterStateRepository
 import com.nekobot.app.data.model.RandomCharacterIdea
 import com.nekobot.app.data.model.CreateSessionRequest
 import com.nekobot.app.data.model.Hook
@@ -2401,13 +2407,53 @@ class LocalRepository(
                 sessionId = id,
                 source = if (req.companionMode) RELATIONSHIP_STATE_SOURCE_INITIAL else req.relationshipStateSource
             )
+            if (!req.initialRelationshipOverride.isNullOrEmpty()) {
+                applyRelationshipOverrides(character.id, id, req.initialRelationshipOverride)
+            }
         }
 
         // 角色会话：若角色有 firstMessage，自动插入一条 assistant 消息到数据库
-        // （agent 模式不插入，agent 会话由用户主动发起）
+        // （agent 模式不插入，agent 会话由用户主动发起）。
+        // 多开场白：把主开场白与备用开场白一并写成候选，进入会话即可左右滑动切换。
         val firstMsg = req.firstMessage ?: character?.firstMessage ?: character?.greeting
         if (!firstMsg.isNullOrBlank() && (req.companionMode || !req.sessionMode.equals("agent", ignoreCase = true))) {
             val msgId = UUID.randomUUID().toString()
+            val charStateObj = character?.state?.let {
+                runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull()
+            }
+            val greetingOptions = character?.let {
+                GreetingProfileCodec.options(it.firstMessage ?: it.greeting, LocalPromptBuilder.parseStringList(it.alternateGreetings), charStateObj)
+            }.orEmpty().filter { it.text.isNotBlank() }.distinctBy { it.text }
+            val optionByText = greetingOptions.associateBy { it.text }
+            val orderedTexts = buildList {
+                if (greetingOptions.isNotEmpty()) {
+                    if (firstMsg !in optionByText) add(firstMsg)
+                    greetingOptions.forEach { if (it.text !in this) add(it.text) }
+                } else {
+                    add(firstMsg)
+                }
+            }
+            val selectedIndex = orderedTexts.indexOf(firstMsg).coerceAtLeast(0)
+            val multiGreeting = orderedTexts.size > 1
+            val baseScene = SceneCodec.settings(entity.sceneSettings)
+            val selectedOptionScene = sceneValuesForGreeting(
+                baseScene,
+                optionByText[firstMsg]?.profile?.scene.orEmpty() + req.initialSceneOverride.orEmpty()
+            )
+            var framesJson: String? = null
+            orderedTexts.forEachIndexed { index, text ->
+                val profileScene = optionByText[text]?.profile?.scene.orEmpty()
+                val extra = profileScene + (if (index == selectedIndex) req.initialSceneOverride.orEmpty() else emptyMap())
+                if (baseScene.enabled || extra.isNotEmpty()) {
+                    val values = sceneValuesForGreeting(baseScene, extra)
+                    if (values.isNotEmpty()) framesJson = SceneCodec.put(framesJson, index, baseScene.copy(values = values))
+                }
+            }
+            val newSceneSettings = if (selectedOptionScene.isNotEmpty() && (baseScene.enabled || req.initialSceneOverride != null)) {
+                SceneCodec.encode(baseScene.copy(values = selectedOptionScene), entity.sceneSettings, initial = true)
+            } else null
+            if (newSceneSettings != null) sessionDao.setSceneSettings(id, newSceneSettings)
+
             messageDao.upsert(
                 LocalMessageEntity(
                     id = msgId,
@@ -2416,9 +2462,27 @@ class LocalRepository(
                     content = firstMsg,
                     sender = character?.name,
                     timestamp = System.currentTimeMillis().toString(),
-                    createdAt = now
+                    createdAt = now,
+                    variantIndex = selectedIndex,
+                    variantCount = if (multiGreeting) orderedTexts.size else 0,
+                    sceneFrames = framesJson
                 )
             )
+            if (multiGreeting) {
+                messageVariantDao.upsertAll(
+                    orderedTexts.mapIndexed { index, text ->
+                        LocalMessageVariantEntity(
+                            id = UUID.randomUUID().toString(),
+                            messageId = msgId,
+                            sessionId = id,
+                            variantIndex = index,
+                            content = text,
+                            model = null,
+                            createdAt = now
+                        )
+                    }
+                )
+            }
             sessionDao.touch(id, firstMsg.take(200), 1, now)
         }
 
@@ -6712,6 +6776,42 @@ class LocalRepository(
         )
     }
 
+    private fun sceneValuesForGreeting(base: RoleplayScene, extra: Map<String, String>): Map<String, String> {
+        val merged = LinkedHashMap(base.values)
+        extra.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank() && k !in base.locked) merged[k] = v }
+        return merged
+    }
+
+    private suspend fun applyRelationshipOverrides(
+        characterId: String,
+        sessionId: String,
+        overrides: Map<String, Int>
+    ) {
+        val targetId = sessionRelationshipTargetId(sessionId)
+        val now = java.time.Instant.now().toString()
+        val baseRel = db.relationshipDao().get(characterId, targetId)
+            ?.let { runCatching { RelationshipState.fromJson(it.dataJson) }.getOrNull() }
+            ?: relationshipStateFromInitial(
+                characterId,
+                targetId,
+                LocalProfileRepository(characterDao).getById(characterId)?.initialState.orEmpty(),
+                now
+            )
+        LocalRelationshipRepository(db.relationshipDao()).save(
+            baseRel.copy(
+                characterId = characterId,
+                targetId = targetId,
+                affection = overrides["affection"]?.coerceIn(0, 100) ?: baseRel.affection,
+                trust = overrides["trust"]?.coerceIn(0, 100) ?: baseRel.trust,
+                familiarity = overrides["familiarity"]?.coerceIn(0, 100) ?: baseRel.familiarity,
+                dependency = overrides["dependency"]?.coerceIn(0, 100) ?: baseRel.dependency,
+                security = overrides["security"]?.coerceIn(0, 100) ?: baseRel.security,
+                jealousy = overrides["jealousy"]?.coerceIn(0, 100) ?: baseRel.jealousy,
+                updatedAt = now
+            )
+        )
+    }
+
     /** 更新单条消息正文（编辑消息不重新生成）。 */
     suspend fun updateMessageContent(sessionId: String, messageId: String, content: String, keepMemories: Boolean? = null,
         expectation: com.nekobot.app.data.local.ai.CompanionSourceExpectation? = null) =
@@ -6723,13 +6823,17 @@ class LocalRepository(
                 if (session?.usesFusedCompanionMemory() == true) {
                     com.nekobot.app.data.local.ai.CompanionMemoryInteractions(db).mutate(session,
                         listOf(requireNotNull(messageDao.getById(messageId))), keepMemories, editedId = messageId, expectation = expectation) {
+                        // updateContent 同步清空 audio_url / audio_updated_at
                         messageDao.updateContent(messageId, content)
                     }
                 } else {
                     messageDao.updateContent(messageId, content)
-                    val entity = messageDao.getById(messageId)
-                    if (entity?.role == "assistant" && messageVariantDao.countByMessage(messageId) > 0) {
-                        messageVariantDao.getByIndex(messageId, entity.variantIndex ?: 0)?.let { variant ->
+                }
+                // 无论普通模式还是融合记忆模式，都同步当前选中候选行，避免切走再切回被旧正文覆盖。
+                val entity = messageDao.getById(messageId)
+                if (entity?.role == "assistant" && messageVariantDao.countByMessage(messageId) > 0) {
+                    messageVariantDao.getByIndex(messageId, entity.variantIndex)?.let { variant ->
+                        if (variant.content != content) {
                             messageVariantDao.upsert(variant.copy(content = content))
                         }
                     }
@@ -6913,20 +7017,38 @@ class LocalRepository(
     suspend fun selectMessageVariant(messageId: String, index: Int): Message? = withContext(Dispatchers.IO) {
         val variant = messageVariantDao.getByIndex(messageId, index) ?: return@withContext null
         val total = messageVariantDao.countByMessage(messageId)
+        val bundle = VariantStateBundle.fromJsonOrNull(variant.stateBundleJson)
         historyCopyMutationLock.withLock {
             invalidateHistoryCopy(variant.sessionId)
-            messageDao.updateVariantSelection(
-                id = messageId,
-                content = variant.content,
-                reasoningContent = variant.reasoningContent,
-                model = variant.model,
-                inputTokens = variant.inputTokens,
-                outputTokens = variant.outputTokens,
-                durationMs = variant.durationMs,
-                variantIndex = variant.variantIndex,
-                variantCount = total
-            )
-            invalidateCompactedSummaryAfterSourceChange(variant.sessionId, messageId, sourceDeleted = false)
+            db.withTransaction {
+                messageDao.updateVariantSelection(
+                    id = messageId,
+                    content = variant.content,
+                    reasoningContent = variant.reasoningContent,
+                    model = variant.model,
+                    inputTokens = variant.inputTokens,
+                    outputTokens = variant.outputTokens,
+                    durationMs = variant.durationMs,
+                    variantIndex = variant.variantIndex,
+                    variantCount = total
+                )
+                if (bundle != null) applyVariantStateBundle(variant.sessionId, messageId, variant.variantIndex, bundle)
+                val characterId = sessionDao.getById(variant.sessionId)?.characterId
+                val greetingApplied = applyGreetingInitialRelationshipOverrideIfEligible(
+                    variant.sessionId, messageId, variant.content, characterId
+                )
+                val hasBundleState = bundle?.let {
+                    it.postCharacterStateJson != null || it.postRelationshipStateJson != null
+                } == true
+                if (hasBundleState || greetingApplied) {
+                    insertVariantStateSnapshot(variant.sessionId, characterId, messageId)
+                }
+                invalidateCompactedSummaryAfterSourceChange(variant.sessionId, messageId, sourceDeleted = false)
+            }
+        }
+        // 剧情模式：活动故事节点与剧情选项切回该候选生成的版本。
+        if (bundle?.plotNodeId != null) {
+            restoreVariantPlotSelection(variant.sessionId, bundle.plotNodeId)
         }
         // 会话列表预览跟随当前选中候选，否则侧边栏可能显示另一版的开口。
         messageDao.getById(messageId)?.let { entity ->
@@ -6941,6 +7063,137 @@ class LocalRepository(
             )
         }
         messageDao.getById(messageId)?.toMessage()
+    }
+
+    private fun parseCharacterStateOrNull(json: String?): CharacterState? {
+        if (json.isNullOrBlank()) return null
+        return runCatching {
+            JsonParser.parseString(json).asJsonObject
+            CharacterState.fromJson(json)
+        }.getOrNull()
+    }
+
+    private fun parseRelationshipOrNull(json: String?): RelationshipState? {
+        if (json.isNullOrBlank()) return null
+        return runCatching {
+            JsonParser.parseString(json).asJsonObject
+            RelationshipState.fromJson(json)
+        }.getOrNull()
+    }
+
+    /** 在 Room 事务内回放候选的关系、情绪/精力状态、记忆变更与模型用量（调用方须在事务中调用）。 */
+    private suspend fun applyVariantStateBundle(sessionId: String, messageId: String, selectedIndex: Int, bundle: VariantStateBundle) {
+        val session = sessionDao.getById(sessionId) ?: return
+        val characterId = session.characterId
+        val now = java.time.Instant.now().toString()
+
+        val postState = parseCharacterStateOrNull(bundle.postCharacterStateJson)
+        if (postState != null) {
+            LocalCharacterStateRepository(db.characterStateDao()).save(
+                postState.copy(scopeId = sessionId, updatedAt = now)
+            )
+        }
+        val postRel = parseRelationshipOrNull(bundle.postRelationshipStateJson)
+        if (postRel != null && characterId != null) {
+            LocalRelationshipRepository(db.relationshipDao()).save(
+                postRel.copy(
+                    characterId = characterId,
+                    targetId = sessionRelationshipTargetId(sessionId),
+                    updatedAt = now
+                )
+            )
+        }
+        bundle.modelUsageJson?.let { messageDao.updateModelUsage(messageId, it) }
+
+        // 记忆变更回放：只处理该消息各候选触碰过的记忆行，不动无关记忆。
+        val siblingBundles = messageVariantDao.listByMessage(messageId)
+            .mapNotNull { v -> VariantStateBundle.fromJsonOrNull(v.stateBundleJson)?.let { b -> v.variantIndex to b } }
+        val changes = siblingBundles.mapNotNull { (idx, b) ->
+            b.memoryChanges.takeIf { list -> list.isNotEmpty() }?.let { list -> idx to list }
+        }
+        if (changes.isNotEmpty()) {
+            val (upserts, deletes) = VariantStateBundle.resolveMemorySwitch(changes, selectedIndex)
+            if (upserts.isNotEmpty()) db.memoryDao().upsertAll(upserts)
+            deletes.forEach { db.memoryDao().deleteById(it) }
+        }
+
+    }
+
+    /** 在 Room 事务内调用：未开始正式对话的首条开场白切换时应用其绑定的初始关系覆盖。 */
+    private suspend fun applyGreetingInitialRelationshipOverrideIfEligible(
+        sessionId: String,
+        messageId: String,
+        content: String,
+        characterId: String?
+    ): Boolean {
+        characterId ?: return false
+        if (messageDao.countUserMessagesBySession(sessionId) != 0) return false
+        val firstAssistantId = messageDao.listBySession(sessionId).firstOrNull { it.role == "assistant" }?.id
+        if (firstAssistantId != messageId) return false
+        val charEntity = characterDao.getById(characterId) ?: return false
+        val options = GreetingProfileCodec.options(
+            charEntity.firstMessage ?: charEntity.greeting,
+            LocalPromptBuilder.parseStringList(charEntity.alternateGreetings),
+            charEntity.state?.let { raw -> runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull() }
+        )
+        val matched = GreetingProfileCodec.findOptionByText(options, content)
+        val overrides = matched?.profile?.relationship.orEmpty()
+        if (overrides.isEmpty()) return false
+        applyRelationshipOverrides(characterId, sessionId, overrides)
+        return true
+    }
+
+    /** 追加一条当前生效状态的快照记录，使详情面板/首页关系快照/状态历程末点都跟随所选候选。 */
+    private suspend fun insertVariantStateSnapshot(sessionId: String, characterId: String?, messageId: String) {
+        val charState = characterId?.let { db.characterStateDao().get(it, sessionId) }
+            ?.let { row -> runCatching { CharacterState.fromJson(row.dataJson) }.getOrNull() }
+        val relState = characterId?.let { db.relationshipDao().get(it, sessionRelationshipTargetId(sessionId)) }
+            ?.let { row -> runCatching { RelationshipState.fromJson(row.dataJson) }.getOrNull() }
+        if (characterId != null && (charState != null || relState != null)) {
+            val now = java.time.Instant.now().toString()
+            val userText = messageDao.listBySession(sessionId)
+                .takeWhile { it.id != messageId }
+                .lastOrNull { it.role == "user" }?.content
+            db.stateSnapshotDao().insert(
+                LocalStateSnapshotEntity(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sessionId,
+                    characterId = characterId,
+                    targetId = sessionRelationshipTargetId(sessionId),
+                    timestamp = now,
+                    mood = charState?.mood ?: "平静",
+                    moodIntensity = charState?.moodIntensity ?: 0.5f,
+                    energy = charState?.energy ?: 70,
+                    affection = relState?.affection ?: 50,
+                    trust = relState?.trust ?: 50,
+                    familiarity = relState?.familiarity ?: 30,
+                    dependency = relState?.dependency ?: 30,
+                    security = relState?.security ?: 50,
+                    jealousy = relState?.jealousy ?: 0,
+                    triggerType = "variant_switch",
+                    userMessage = userText,
+                    assistantMessage = messageDao.getById(messageId)?.content
+                )
+            )
+        }
+    }
+
+    private fun restoreVariantPlotSelection(sessionId: String, plotNodeId: String) {
+        val context = appContext ?: return
+        mutateActivePlotGraph { manager ->
+            val node = manager.getNode(plotNodeId)
+            if (node != null && node.conversationId == sessionId) {
+                manager.setActiveNode(sessionId, plotNodeId)
+                val choices = manager.getLatestChoices(sessionId).map { it.toDict() }
+                val payload = JsonObject().apply { add("choices", gson.toJsonTree(choices)) }
+                LocalPlotStoryStore.persistGraphAndPlotChoices(
+                    context = context,
+                    databaseName = db.dbName,
+                    sessionId = sessionId,
+                    choicesJson = payload.toString()
+                )
+            }
+        }
     }
 
     /** 某条消息的候选总数（0/1 表示无候选可切换）。 */
@@ -9388,6 +9641,62 @@ class LocalRepository(
         }
         var currentPlotNode: com.nekobot.app.data.local.ai.PlotNode? = null
 
+        // 多候选状态追踪：记录本轮开始前的角色状态/关系/记忆基线；重抽候选时先恢复到基线再生成，
+        // 避免 StateMachine / AutoState / review 增量叠加上一版候选的结果。
+        val variantTrackEnabled = character != null && !session.companionMode && !session.usesFusedCompanionMemory()
+        val preTurnRelTargetId = sessionRelationshipTargetId(sessionId)
+        var preTurnCharStateJson: String? = null
+        var preTurnRelStateJson: String? = null
+        var preTurnMemories: Map<String, com.nekobot.app.data.local.db.LocalCharacterMemoryEntity> = emptyMap()
+        val isVariantRegenerateTurn = variantTargetMessageId != null
+        var regeneratePlotParentNodeId: String? = null
+        if (variantTrackEnabled && character != null) {
+            val currentTargetEntity = variantTargetMessageId?.let { messageDao.getById(it) }
+            val currentSelectedBundle = if (currentTargetEntity != null) {
+                messageVariantDao.getByIndex(currentTargetEntity.id, currentTargetEntity.variantIndex)
+                    ?.let { v -> VariantStateBundle.fromJsonOrNull(v.stateBundleJson) }
+            } else null
+            val siblingBundles = if (variantTargetMessageId != null) {
+                messageVariantDao.listByMessage(variantTargetMessageId).mapNotNull { v ->
+                    VariantStateBundle.fromJsonOrNull(v.stateBundleJson)
+                }
+            } else emptyList()
+            val baselineBundle = currentSelectedBundle?.takeIf {
+                it.preCharacterStateJson != null || it.preRelationshipStateJson != null
+            } ?: siblingBundles.firstOrNull { it.preCharacterStateJson != null || it.preRelationshipStateJson != null }
+
+            if (isVariantRegenerateTurn && baselineBundle != null &&
+                (baselineBundle.preCharacterStateJson != null || baselineBundle.preRelationshipStateJson != null)
+            ) {
+                baselineBundle.preCharacterStateJson?.let { preJson ->
+                    parseCharacterStateOrNull(preJson)?.let { st ->
+                        LocalCharacterStateRepository(db.characterStateDao()).save(st.copy(scopeId = sessionId, updatedAt = java.time.Instant.now().toString()))
+                    }
+                }
+                baselineBundle.preRelationshipStateJson?.let { preRel ->
+                    parseRelationshipOrNull(preRel)?.let { rel ->
+                        LocalRelationshipRepository(db.relationshipDao()).save(rel.copy(characterId = character.id, targetId = preTurnRelTargetId, updatedAt = java.time.Instant.now().toString()))
+                    }
+                }
+            }
+            preTurnCharStateJson = baselineBundle?.preCharacterStateJson
+                ?: db.characterStateDao().get(character.id, sessionId)?.dataJson
+            preTurnRelStateJson = baselineBundle?.preRelationshipStateJson
+                ?: db.relationshipDao().get(character.id, preTurnRelTargetId)?.dataJson
+            preTurnMemories = db.memoryDao().listByCharacter(character.id).associateBy { it.id }
+
+            if (isVariantRegenerateTurn && session.plotMode) {
+                mutateActivePlotGraph { manager ->
+                    val targetNode = currentSelectedBundle?.plotNodeId?.let(manager::getNode)
+                        ?.takeIf { it.conversationId == sessionId }
+                        ?: currentTargetEntity?.content?.let { content ->
+                            manager.findNodeByAssistantMessage(sessionId, content)
+                        }
+                    regeneratePlotParentNodeId = targetNode?.parentNodeId
+                }
+            }
+        }
+
         // 标记剧情模式（管线层使用）
         if (!session.companionMode && !session.companionMode && session.plotMode) {
             ctx.metadata["plot_mode"] = true
@@ -9572,7 +9881,12 @@ class LocalRepository(
                 ctx.finalContent.isNotBlank()
             ) {
                 mutateActivePlotGraph { manager ->
-                    val parent = manager.getLatestNode(sessionId)
+                    // 重抽同一消息时以原节点父节点为父，使各候选形成并列分支而非层层嵌套。
+                    val parent = if (isVariantRegenerateTurn) {
+                        regeneratePlotParentNodeId?.let(manager::getNode)
+                    } else {
+                        manager.getLatestNode(sessionId)
+                    }
                     val selectedChoice = parent?.selectedChoiceId?.let(manager::getChoice)
                     val turn = ctx.characterTurn
                     val node = com.nekobot.app.data.local.ai.PlotNode(
@@ -9610,8 +9924,8 @@ class LocalRepository(
                                     toNodeId = node.id
                                 )
                             )
-                            manager.setActiveNode(sessionId, node.id)
                         }
+                        manager.setActiveNode(sessionId, node.id)
                     }
                     currentPlotNode = node
                     persistPlotGraph()
@@ -9705,6 +10019,47 @@ class LocalRepository(
                     throw e
                 } catch (e: Exception) {
                     com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_repo_plot_choice_failed, e.message, throwable = e)
+                }
+            }
+
+            // 多候选状态一致性：在 afterTurn、review 增量、场景与剧情选项均落库后记录该候选的后态快照。
+            if (variantTrackEnabled && character != null &&
+                !generationController.isStopped && ctx.error == null && !ctx.stoppedPrematurely &&
+                ctx.finalContent.isNotBlank()
+            ) {
+                try {
+                    val targetId = variantTargetMessageId
+                    val savedMessage = if (targetId != null) messageDao.getById(targetId)
+                        else messageDao.listBySession(sessionId).lastOrNull { it.role == "assistant" }
+                    if (savedMessage != null) {
+                        // 首轮普通回复原本不写候选行；补一行 variant 0 仅用于挂载快照（variantCount=1 不显示切换器）。
+                        if (messageVariantDao.getByIndex(savedMessage.id, savedMessage.variantIndex) == null) {
+                            ensureVariantBaseline(savedMessage)
+                        }
+                        val afterMsg = messageDao.getById(savedMessage.id) ?: savedMessage
+                        val postStateJson = db.characterStateDao().get(character.id, sessionId)?.dataJson
+                        val postRelJson = db.relationshipDao().get(character.id, preTurnRelTargetId)?.dataJson
+                        val postMemories = db.memoryDao().listByCharacter(character.id).associateBy { it.id }
+                        val plotNodeId = currentPlotNode?.id ?: if (session.plotMode) run {
+                            var activeId: String? = null
+                            mutateActivePlotGraph { m -> activeId = m.getActiveNodeId(sessionId) }
+                            activeId
+                        } else null
+                        val bundle = VariantStateBundle(
+                            preCharacterStateJson = preTurnCharStateJson,
+                            preRelationshipStateJson = preTurnRelStateJson,
+                            postCharacterStateJson = postStateJson,
+                            postRelationshipStateJson = postRelJson,
+                            plotNodeId = plotNodeId,
+                            modelUsageJson = afterMsg.modelUsage,
+                            memoryChanges = VariantStateBundle.diffMemories(preTurnMemories, postMemories)
+                        )
+                        messageVariantDao.updateStateBundle(savedMessage.id, afterMsg.variantIndex, bundle.toJson())
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    LocalLogger.w(TAG, "候选状态快照保存失败：${e.message}")
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -10516,6 +10871,7 @@ class LocalRepository(
             }
 
             val now = nowIso()
+            val instantNow = java.time.Instant.now().toString()
             val newId = UUID.randomUUID().toString()
             val newSession = source.copy(
                 id = newId,
@@ -10527,18 +10883,199 @@ class LocalRepository(
                     ?.content?.take(200),
                 longConversationTailUntilId = null
             )
-            // 复制消息，分配新 id
-            val copied = forkMessages.map {
-                it.copy(id = UUID.randomUUID().toString(), sessionId = newId)
+
+            // 新消息 ID 映射：候选表、状态快照、记忆来源指针与剧情克隆共用同一张映射表。
+            val idMap = forkMessages.associate { it.id to UUID.randomUUID().toString() }
+            val sourceVariants = messageVariantDao.listBySession(sessionId).filter { it.messageId in idMap }
+            val variantCountByMsg = sourceVariants.groupBy { it.messageId }.mapValues { (_, list) -> list.size }
+            val copied = forkMessages.map { m ->
+                val realVariants = variantCountByMsg[m.id] ?: 0
+                val effectiveCount = if (realVariants > 0) maxOf(m.variantCount, realVariants) else m.variantCount
+                m.copy(
+                    id = idMap.getValue(m.id),
+                    sessionId = newId,
+                    variantCount = effectiveCount,
+                    variantIndex = if (effectiveCount > 0) m.variantIndex.coerceIn(0, effectiveCount - 1) else m.variantIndex
+                )
             }
+
+            // 分叉锚点：最后一条已复制的 assistant 消息；关系/情绪状态取该点选中候选的快照（或最近匹配历史快照）。
+            val anchorAssistant = forkMessages.lastOrNull { it.role == "assistant" }
+            val characterId = source.characterId
+            val sourceTargetId = sessionRelationshipTargetId(sessionId)
+            val newTargetId = sessionRelationshipTargetId(newId)
+
+            val sourceStateDao = db.characterStateDao()
+            val sourceRelDao = db.relationshipDao()
+            val anchorVariantBundle = anchorAssistant?.let { anchor ->
+                messageVariantDao.getByIndex(anchor.id, anchor.variantIndex)
+                    ?.let { v -> VariantStateBundle.fromJsonOrNull(v.stateBundleJson) }
+            }
+            var anchorState: CharacterState? = anchorVariantBundle?.postCharacterStateJson
+                ?.let { json -> parseCharacterStateOrNull(json) }
+            if (anchorState == null && characterId != null) {
+                anchorState = sourceStateDao.get(characterId, sessionId)?.dataJson?.let { parseCharacterStateOrNull(it) }
+            }
+            var anchorRel: RelationshipState? = anchorVariantBundle?.postRelationshipStateJson
+                ?.let { json -> parseRelationshipOrNull(json) }
+            if (anchorRel == null && characterId != null) {
+                anchorRel = sourceRelDao.get(characterId, sourceTargetId)?.dataJson?.let { parseRelationshipOrNull(it) }
+            }
+
+            // 若锚点缺少候选快照且分叉点在历史中（非最新回复），优先用匹配该回复文本的历史状态快照。
+            val sourceSnapshots = db.stateSnapshotDao().listBySession(sessionId)
+            val anchorSnapshot = anchorAssistant?.let { anchor ->
+                sourceSnapshots.lastOrNull { it.assistantMessage == anchor.content }
+            }
+            if (anchorSnapshot != null) {
+                val isAnchorLatestAssistant = anchorAssistant != null &&
+                    messages.filter { it.role == "assistant" }.lastOrNull()?.id == anchorAssistant.id
+                if (!isAnchorLatestAssistant) {
+                    val nowState = anchorState
+                    anchorState = (nowState ?: CharacterState(characterId = characterId.orEmpty(), scopeId = sessionId)).copy(
+                        mood = anchorSnapshot.mood,
+                        moodIntensity = anchorSnapshot.moodIntensity,
+                        energy = anchorSnapshot.energy
+                    )
+                    anchorRel = (anchorRel ?: RelationshipState(characterId = characterId.orEmpty(), targetId = sourceTargetId)).copy(
+                        affection = anchorSnapshot.affection,
+                        trust = anchorSnapshot.trust,
+                        familiarity = anchorSnapshot.familiarity,
+                        dependency = anchorSnapshot.dependency,
+                        security = anchorSnapshot.security,
+                        jealousy = anchorSnapshot.jealousy
+                    )
+                }
+            }
+
+            // 会话级角色记忆（重要事件/生活模拟/时间线）：复制到新会话并重写会话与消息指针。
+            val sessionMemories = characterId?.let { cid ->
+                db.memoryDao().listByCharacter(cid).filter { row ->
+                    row.conversationId == sessionId || row.sourceSessionId == sessionId
+                }
+            }.orEmpty()
+            val memoryIdMap = sessionMemories.associate { it.id to UUID.randomUUID().toString() }
+            val copiedMemories = sessionMemories.map { row ->
+                row.copy(
+                    id = memoryIdMap.getValue(row.id),
+                    conversationId = newId,
+                    sourceSessionId = newId,
+                    memoryPath = row.memoryPath?.replace(sessionId, newId),
+                    content = if (row.category == "timeline") row.content.replace("[conv:$sessionId]", "[conv:$newId]") else row.content,
+                    sourceStartMessageId = row.sourceStartMessageId?.let { old -> idMap[old] },
+                    sourceEndMessageId = row.sourceEndMessageId?.let { old -> idMap[old] }
+                )
+            }
+
+            // 在事务外先计算剧情分支克隆方案（纯函数，不改全局图谱），拿到旧→新节点 ID 映射。
+            var sourceAnchorPlotNodeId: String? = anchorVariantBundle?.plotNodeId
+            if (sourceAnchorPlotNodeId == null && anchorAssistant != null) {
+                mutateActivePlotGraph { manager ->
+                    sourceAnchorPlotNodeId = manager.findNodeByAssistantMessage(sessionId, anchorAssistant.content)?.id
+                }
+            }
+            var clonedBranch: com.nekobot.app.data.local.ai.PlotGraphManager.ClonedPlotBranch? = null
+            if (source.plotMode || sourceAnchorPlotNodeId != null) {
+                mutateActivePlotGraph { manager ->
+                    clonedBranch = manager.cloneBranchForConversation(sessionId, newId, sourceAnchorPlotNodeId)
+                }
+            }
+
+            val newNodeMap = clonedBranch?.nodeIdMap.orEmpty()
+            val copiedVariantEntities = sourceVariants.map { v ->
+                val newMsgId = idMap.getValue(v.messageId)
+                val rawBundle = VariantStateBundle.fromJsonOrNull(v.stateBundleJson)
+                val remappedBundle = rawBundle?.let { b ->
+                    VariantStateBundle.remapMemoryIds(b, memoryIdMap) { e ->
+                        e.copy(
+                            conversationId = newId,
+                            sourceSessionId = newId,
+                            memoryPath = e.memoryPath?.replace(sessionId, newId)
+                        )
+                    }.let { withMem ->
+                        withMem.copy(
+                            plotNodeId = withMem.plotNodeId?.let { pid -> newNodeMap[pid] }
+                        )
+                    }
+                }
+                v.copy(
+                    id = UUID.randomUUID().toString(),
+                    messageId = newMsgId,
+                    sessionId = newId,
+                    stateBundleJson = remappedBundle?.toJson() ?: v.stateBundleJson
+                )
+            }
+
             db.withTransaction {
                 sessionDao.upsert(newSession)
                 messageDao.upsertAll(copied)
+                if (copiedVariantEntities.isNotEmpty()) {
+                    messageVariantDao.upsertAll(copiedVariantEntities)
+                }
                 if (source.longConversationEnabled) {
                     prepareUnindexedHistoryBoundary(newId)?.let { (summary, retainedEndId) ->
                         messageDao.upsert(summary)
                         sessionDao.updateLongConversationTailUntilId(newId, retainedEndId)
                     }
+                }
+                if (copiedMemories.isNotEmpty()) db.memoryDao().upsertAll(copiedMemories)
+
+                // 角色关系与情绪状态：继承分叉节点状态，键改为新会话，绝不回退引用全局或其他会话的 target_id。
+                if (characterId != null) {
+                    anchorState?.let { st ->
+                        LocalCharacterStateRepository(sourceStateDao).save(
+                            st.copy(characterId = characterId, scopeId = newId, updatedAt = instantNow)
+                        )
+                    }
+                    anchorRel?.let { rel ->
+                        LocalRelationshipRepository(sourceRelDao).save(
+                            rel.copy(characterId = characterId, targetId = newTargetId, updatedAt = instantNow)
+                        )
+                    }
+                    if (anchorState != null || anchorRel != null) {
+                        db.stateSnapshotDao().insert(
+                            LocalStateSnapshotEntity(
+                                id = UUID.randomUUID().toString(),
+                                sessionId = newId,
+                                characterId = characterId,
+                                targetId = newTargetId,
+                                timestamp = instantNow,
+                                mood = anchorState?.mood ?: "平静",
+                                moodIntensity = anchorState?.moodIntensity ?: 0.5f,
+                                energy = anchorState?.energy ?: 70,
+                                affection = anchorRel?.affection ?: 50,
+                                trust = anchorRel?.trust ?: 50,
+                                familiarity = anchorRel?.familiarity ?: 30,
+                                dependency = anchorRel?.dependency ?: 30,
+                                security = anchorRel?.security ?: 50,
+                                jealousy = anchorRel?.jealousy ?: 0,
+                                triggerType = "fork",
+                                assistantMessage = anchorAssistant?.content
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 剧情图谱与当前选项克隆到分叉会话（sidecar 写入失败不影响已提交的消息与候选复制）。
+            clonedBranch?.let { branch ->
+                runCatching {
+                    val context = appContext
+                    mutateActivePlotGraph { manager ->
+                        manager.replaceConversationsFromJson(
+                            conversationIdsToReplace = setOf(newId),
+                            graphJson = branch.graphJson,
+                            allowedConversationIds = setOf(newId)
+                        )
+                        persistPlotGraph()
+                        if (context != null) {
+                            val choices = manager.getLatestChoices(newId).map { it.toDict() }
+                            val payload = JsonObject().apply { add("choices", gson.toJsonTree(choices)) }
+                            LocalPlotStoryStore.savePlotChoices(context, db.dbName, newId, payload.toString())
+                        }
+                    }
+                }.onFailure {
+                    LocalLogger.w(TAG, "分叉剧情图谱复制失败：${it.message}")
                 }
             }
             // fork 历史消息需要计入新会话统计，但不能重复算作新的模型调用。
