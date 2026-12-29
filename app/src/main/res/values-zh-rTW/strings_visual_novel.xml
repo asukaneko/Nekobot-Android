@@ -33,6 +33,15 @@
     <string name="novel_older">較早</string>
     <string name="live_actor_import">匯入 Live2D ZIP</string>
     <string name="live_actor_error">無法載入模型，請檢查 ZIP 內的模型與貼圖</string>
+    <string name="live_actor_read_error">Live2D 檔案讀寫失敗，請存到本機後重試</string>
+    <string name="live_actor_zip_error">無法解壓縮 Live2D ZIP，請檢查檔案是否完整</string>
+    <string name="live_actor_runtime_error">Live2D 引擎啟動失敗，請更新系統 WebView</string>
+    <string name="live_actor_gpu_error">WebGL 初始化失敗或繪圖環境中斷，請重試或更新 WebView</string>
+    <string name="live_actor_texture_error">Live2D 貼圖載入失敗，請嘗試較小的貼圖</string>
+    <string name="live_actor_moc_error">無法解析 Live2D 模型資料（MOC3）</string>
+    <string name="live_actor_render_error">Live2D 畫面算繪失敗</string>
+    <string name="live_actor_process_error">Live2D 算繪程序已結束，請釋放記憶體後重試</string>
+    <string name="live_actor_timeout">Live2D 載入逾時，請重試或更新系統 WebView</string>
     <string name="live_actor_clip_error">動作或表情載入失敗</string>
     <string name="live_actor_match">對白連動</string>
     <string name="live_actor_preview">預覽</string>

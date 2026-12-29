@@ -91,7 +91,7 @@ class CharacterViewModel(characterId: String) : com.nekobot.app.ui.BaseViewModel
 
     private val isNew = characterId == "new"
     internal val liveDraft = CharacterLiveDraft(characterId.takeUnless { isNew }, viewModelScope) {
-        showToast(string(R.string.live_actor_error))
+        showToast(string(it))
     }
 
     private val _character = MutableStateFlow<CharacterPreset?>(null)

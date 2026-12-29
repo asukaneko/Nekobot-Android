@@ -10,15 +10,15 @@ window.addEventListener("resize", fitActorCanvas);
 fitActorCanvas();
 
 // 使用模型的绘制顺序和剪切蒙版，输出预乘透明颜色供安卓界面叠加。
-function createRenderer(canvas, model, images) {
+async function createRenderer(canvas, model, config) {
     const gl = canvas.getContext("webgl", {alpha:true, stencil:true, antialias:false, premultipliedAlpha:true});
-    if (!gl || !gl.getContextAttributes().stencil) throw Error("WebGL");
+    if (!gl || !gl.getContextAttributes() || !gl.getContextAttributes().stencil) throw Error("gpu");
     const program = gl.createProgram();
     function shader(type, source) {
         const s = gl.createShader(type);
         gl.shaderSource(s, source);
         gl.compileShader(s);
-        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error("gpu");
         gl.attachShader(program, s);
     }
     shader(gl.VERTEX_SHADER, `
@@ -43,7 +43,7 @@ function createRenderer(canvas, model, images) {
             gl_FragColor=vec4(rgb,1.)*(c.a*opacity);
         }`);
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error("shader");
+    if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error("gpu");
     gl.useProgram(program);
     const vertex=gl.getAttribLocation(program,"position"), uv=gl.getAttribLocation(program,"uv");
     gl.enableVertexAttribArray(vertex);
@@ -51,15 +51,39 @@ function createRenderer(canvas, model, images) {
     const uniform = name => gl.getUniformLocation(program,name);
     const scale=uniform("scale"), offset=uniform("offset"), opacity=uniform("opacity");
     const multiply=uniform("multiply"), screen=uniform("screen");
-    const textures=images.map(image => {
+    // 逐张上传。驱动声明的最大尺寸不保证当前有足够显存，上传失败再降一级。
+    const maxSize=Math.min(config.textureLimit,gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    const textures=[];
+    async function upload(index,limit) {
+        const image=new Image();
+        await new Promise((resolve,reject) => {
+            image.onload=resolve;
+            image.onerror=()=>reject(Error("texture"));
+            image.src="texture/"+index+"/"+limit;
+        });
         const t=gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D,t);
         gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
-        return t;
-    });
+        try {
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
+            if (gl.getError()!==gl.NO_ERROR) throw Error("texture");
+            return t;
+        } catch (e) {
+            gl.deleteTexture(t);
+            throw Error("texture");
+        }
+    }
+    for (let i=0; i<config.textures; ++i) {
+        try {
+            textures.push(await upload(i,maxSize));
+        } catch (e) {
+            if (gl.isContextLost()) throw Error("gpu");
+            if (maxSize<=1024) throw e;
+            textures.push(await upload(i,Math.floor(maxSize/2)));
+        }
+    }
     const d=model.drawables, info=model.canvasinfo;
     const order=Array.from({length:d.count},(_,i)=>i);
     function buffer(target,data) {

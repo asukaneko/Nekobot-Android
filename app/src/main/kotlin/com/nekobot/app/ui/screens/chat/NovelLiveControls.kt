@@ -65,14 +65,12 @@ internal class NovelActor(
         } catch (e: CancellationException) {
             loading = false
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             starting = false
             loading = false
-            error()
+            Toast.makeText(context, liveImportError(e), Toast.LENGTH_LONG).show()
         }
     }
-
-    private fun error() = Toast.makeText(context, R.string.live_actor_error, Toast.LENGTH_LONG).show()
 
     fun rendered(candidate: NovelLiveModel, success: Boolean) {
         if (candidate !== model) return
@@ -90,7 +88,6 @@ internal class NovelActor(
             model = previous
             loading = previous != null
             preview = model?.let(::LivePreview)
-            error()
             if (imported) discard(candidate.id)
         }
         previous = null

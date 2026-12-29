@@ -106,7 +106,10 @@ internal fun NovelStage(
                     !characterSpeaking -> LivePerformance(listening = true)
                     else -> remember(beat, trigger, live.revision) { live.performance(beat, trigger) }
                 }
-                NovelLiveView(model, transform(liveLayer), performance, mouth) { live.rendered(model, it) }
+                NovelLiveView(model, transform(liveLayer), performance, mouth) { error ->
+                    if (error != null) Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                    live.rendered(model, error == null)
+                }
             }
         }
         if (editing) {

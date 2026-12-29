@@ -33,6 +33,15 @@
     <string name="novel_older">Older</string>
     <string name="live_actor_import">Import Live2D ZIP</string>
     <string name="live_actor_error">Cannot load model. Check the model and textures in the ZIP.</string>
+    <string name="live_actor_read_error">Cannot access Live2D files. Save the ZIP locally and retry.</string>
+    <string name="live_actor_zip_error">Cannot unpack Live2D ZIP. Check the file is complete.</string>
+    <string name="live_actor_runtime_error">Live2D engine failed to start. Update system WebView.</string>
+    <string name="live_actor_gpu_error">WebGL unavailable or interrupted. Retry or update WebView.</string>
+    <string name="live_actor_texture_error">Live2D texture failed to load. Try a smaller texture.</string>
+    <string name="live_actor_moc_error">Cannot parse Live2D model data (MOC3).</string>
+    <string name="live_actor_render_error">Live2D rendering failed.</string>
+    <string name="live_actor_process_error">Live2D renderer stopped. Free up memory and retry.</string>
+    <string name="live_actor_timeout">Live2D timed out. Retry or update system WebView.</string>
     <string name="live_actor_clip_error">Could not load motion or expression</string>
     <string name="live_actor_match">Dialogue cue</string>
     <string name="live_actor_preview">Preview</string>

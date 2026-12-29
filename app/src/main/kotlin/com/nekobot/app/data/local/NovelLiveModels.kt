@@ -5,8 +5,10 @@ import android.net.Uri
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.util.UUID
+import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -121,6 +123,7 @@ internal fun extractLiveModel(input: InputStream, folder: File, checkActive: () 
                     }
                 }
             }
+            if (count == 0) throw ZipException()
         }
         return readLiveModel(base)
     } catch (e: Exception) {
@@ -151,9 +154,9 @@ internal class NovelLiveModels(context: Context) {
         val folder = File(root, UUID.randomUUID().toString())
         try {
             return withContext(Dispatchers.IO) {
-                require(uri.scheme == "content")
+                if (uri.scheme != "content") throw FileNotFoundException()
                 root.mkdirs()
-                requireNotNull(resolver.openInputStream(uri)).use { input ->
+                (resolver.openInputStream(uri) ?: throw FileNotFoundException()).use { input ->
                     extractLiveModel(input, folder) { ensureActive() }
                 }
             }

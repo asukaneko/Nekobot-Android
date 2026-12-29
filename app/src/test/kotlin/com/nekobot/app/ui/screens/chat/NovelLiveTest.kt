@@ -57,6 +57,21 @@ class NovelLiveTest {
         }
     }
 
+    @Test fun unreadableAndInvalidArchivesGiveDifferentErrors() {
+        val base = Files.createTempDirectory("demo").toFile()
+        try {
+            val folder = base.resolve("model")
+            val invalid = assertThrows(java.util.zip.ZipException::class.java) {
+                extractLiveModel("invalid".byteInputStream(), folder)
+            }
+            assertFalse(folder.exists())
+            assertNotEquals(liveImportError(invalid), liveImportError(SecurityException()))
+            assertEquals(liveImportError(invalid), liveImportError(java.io.EOFException()))
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
     @Test fun dialogueSelectsCue() {
         assertEquals(LiveCue.NOD, novelCue("点了点头。"))
         assertEquals(LiveCue.JOY, novelCue("She smiled."))

@@ -24,6 +24,7 @@ import com.nekobot.app.data.local.NovelLiveModel
 import com.nekobot.app.ui.screens.chat.LivePreview
 import com.nekobot.app.ui.screens.chat.LivePreviewControls
 import com.nekobot.app.ui.screens.chat.NovelLiveView
+import com.nekobot.app.ui.screens.chat.liveImportError
 import com.nekobot.app.ui.screens.chat.liveModelMimeTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +34,7 @@ import kotlinx.coroutines.launch
 internal class CharacterLiveDraft(
     characterId: String?,
     private val scope: CoroutineScope,
-    private val onError: () -> Unit
+    private val onError: (Int) -> Unit
 ) {
     private val prefs = ServiceContainer.prefs
     private val store = prefs.novelLiveModels
@@ -42,6 +43,8 @@ internal class CharacterLiveDraft(
     private var staged: NovelLiveModel? = null
     private var removed = false
     var name by mutableStateOf(key?.let(store::name))
+        private set
+    var previewError by mutableStateOf<String?>(null)
         private set
     var loading by mutableStateOf(false)
         private set
@@ -53,6 +56,7 @@ internal class CharacterLiveDraft(
     fun open(uri: Uri? = null) {
         if (busy) return
         scope.launch {
+            previewError = null
             loading = true
             try {
                 preview = when {
@@ -63,8 +67,8 @@ internal class CharacterLiveDraft(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                onError()
+            } catch (e: Exception) {
+                onError(liveImportError(e))
             } finally {
                 loading = false
             }
@@ -75,13 +79,14 @@ internal class CharacterLiveDraft(
         ServiceContainer.applicationScope.launch { store.remove(id) }
     }
 
-    fun dismiss(failed: Boolean = false) {
+    fun dismiss(error: String? = null) {
+        previewError = error
         if (importing) preview?.let { discard(it.id) }
         preview = null
-        if (failed) onError()
     }
 
     fun select(model: NovelLiveModel?) {
+        previewError = null
         staged?.takeUnless { it === model }?.let { discard(it.id) }
         staged = model
         removed = model == null
@@ -93,7 +98,7 @@ internal class CharacterLiveDraft(
         if (!removed && staged == null) return
         val target = key ?: id?.takeIf { it.isNotBlank() }?.let(prefs::characterLiveKey)
         if (target == null) {
-            onError()
+            onError(R.string.live_actor_error)
             return
         }
         store.bind(target, staged)?.let(::discard)
@@ -123,6 +128,9 @@ internal fun CharacterLiveField(draft: CharacterLiveDraft, enabled: Boolean) {
             }
         }
         if (draft.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        draft.previewError?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error)
+        }
         draft.name?.let { name ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { draft.open() }, enabled = enabled && !draft.busy,
@@ -152,7 +160,7 @@ internal fun CharacterLiveField(draft: CharacterLiveDraft, enabled: Boolean) {
                             else Modifier.fillMaxWidth().fillMaxHeight(.70f)
                         Box(stage, contentAlignment = Alignment.Center) {
                             NovelLiveView(model, Modifier.fillMaxSize(), preview.performance, { -1f }) {
-                                if (it) ready = true else draft.dismiss(failed = true)
+                                if (it == null) ready = true else draft.dismiss(it)
                             }
                             if (!ready) CircularProgressIndicator()
                         }

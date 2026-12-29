@@ -34,21 +34,16 @@ function sample(points, time) {
 }
 
 async function startActor() {
+    if (typeof PurismCore === "undefined" || typeof _em === "undefined" || !_em.calledRun)
+        throw Error("runtime");
     const config = await (await resource("config")).json();
     const data = await (await resource("moc")).arrayBuffer();
     if (!PurismCore.Moc.prototype.hasMocConsistency(data)) throw Error("MOC3");
     const moc = PurismCore.Moc.fromArrayBuffer(data);
     const model = moc && PurismCore.Model.fromMoc(moc);
     if (!model) throw Error("model");
-    const images = [];
-    for (let i=0; i<config.textures; ++i) {
-        const image = new Image();
-        image.src = "texture/" + i;
-        await image.decode();
-        images.push(image);
-    }
     const canvas = document.querySelector("canvas");
-    const render = createRenderer(canvas,model,images);
+    const render = await createRenderer(canvas,model,config);
     const p = model.parameters;
     const parameter = new Map(p.ids.map((id,i)=>[id,i]));
     // 旧版模型常用 PARAM_ANGLE_X 等参数名。原名优先，仅为缺失的标准参数补别名。
@@ -114,9 +109,9 @@ async function startActor() {
                 pauseUntil = clock + hold/1000;
                 return;
             }
-            const repeat = !testing && clock - (recent.get(move) ?? -10) < 3.5;
+            const repeat = !testing && clock - (recent.has(move) ? recent.get(move) : -10) < 3.5;
             if (!testing && !pinned && action >= 0 && action === lastClip && clock-lastClipTime < 4) action = -1;
-            const safe = (type,index) => load(type,index)?.catch(()=>{
+            const safe = (type,index) => index < 0 ? null : load(type,index).catch(()=>{
                 if (id === version) document.title = "clip-"+id;
                 return null;
             });
@@ -247,7 +242,7 @@ async function startActor() {
         const step = clock < pauseUntil ? dt*.12 : dt;
         elapsed += step;
         idleTime += step;
-        if (idleTime >= (idle?.Meta.Duration || 6)) {
+        if (idleTime >= (idle && idle.Meta.Duration || 6)) {
             idleTime = 0;
             cycleIdle();
         }
@@ -286,13 +281,17 @@ async function startActor() {
             const dt = last < 0 ? .033 : Math.min(.25,(ms-last)/1000);
             last=ms;
             try { animate(dt); }
-            catch (_) { document.title="failed"; return; }
+            catch (_) { document.title="failed-render"; return; }
         }
         requestAnimationFrame(frame);
     }
-    canvas.addEventListener("webglcontextlost",()=>{document.title="failed";});
+    canvas.addEventListener("webglcontextlost",()=>{stopped=true; document.title="failed-gpu";});
     animate(.1);
     document.title="ready";
     requestAnimationFrame(frame);
 }
-startActor().catch(()=>{document.title="failed";});
+startActor().catch(error => {
+    const reason = error.message;
+    document.title = "failed-" + (["runtime","texture","gpu","asset","MOC3","model"].includes(reason)
+        ? reason : "render");
+});

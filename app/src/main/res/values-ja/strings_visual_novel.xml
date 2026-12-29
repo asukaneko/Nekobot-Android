@@ -33,6 +33,15 @@
     <string name="novel_older">過去</string>
     <string name="live_actor_import">Live2D ZIP を読み込む</string>
     <string name="live_actor_error">モデルを読み込めません。ZIP 内のモデルとテクスチャを確認してください</string>
+    <string name="live_actor_read_error">Live2D ファイルにアクセスできません。端末に保存して再試行してください</string>
+    <string name="live_actor_zip_error">Live2D ZIP を展開できません。ファイルを確認してください</string>
+    <string name="live_actor_runtime_error">Live2D を起動できません。システム WebView を更新してください</string>
+    <string name="live_actor_gpu_error">WebGL を利用できません。再試行するか WebView を更新してください</string>
+    <string name="live_actor_texture_error">Live2D テクスチャを読み込めません。小さい画像をお試しください</string>
+    <string name="live_actor_moc_error">Live2D モデルデータ（MOC3）を解析できません</string>
+    <string name="live_actor_render_error">Live2D の描画に失敗しました</string>
+    <string name="live_actor_process_error">Live2D の描画が停止しました。メモリを解放して再試行してください</string>
+    <string name="live_actor_timeout">Live2D の読み込みがタイムアウトしました。再試行するか WebView を更新してください</string>
     <string name="live_actor_clip_error">動作または表情を読み込めません</string>
     <string name="live_actor_match">台詞連動</string>
     <string name="live_actor_preview">プレビュー</string>

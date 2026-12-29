@@ -1,6 +1,9 @@
 package com.nekobot.app.ui.screens.chat
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -9,12 +12,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
 class NovelCanvasTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun textureFitsDeviceLimitWithoutReplacingTheOriginal() {
+        val file = File.createTempFile("atlas", ".png", compose.activity.cacheDir)
+        try {
+            val source = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888)
+            source.eraseColor(Color.argb(128, 255, 0, 0))
+            file.outputStream().use { source.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            source.recycle()
+            val original = file.readBytes()
+            val reduced = actorTexture(file, 32)
+            assertEquals("image/png", reduced.mimeType)
+            val bitmap = reduced.data.use { requireNotNull(BitmapFactory.decodeStream(it)) }
+            assertEquals(32, bitmap.width)
+            assertEquals(16, bitmap.height)
+            assertEquals(128, Color.alpha(bitmap.getPixel(0, 0)))
+            bitmap.recycle()
+            assertArrayEquals(original, actorTexture(file, 128).data.use { it.readBytes() })
+            assertArrayEquals(original, file.readBytes())
+        } finally {
+            file.delete()
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Test fun canvasCoversWebViewEvenWhenDocumentHasNoIntrinsicHeight() {

@@ -33,6 +33,15 @@
     <string name="novel_older">이전</string>
     <string name="live_actor_import">Live2D ZIP 가져오기</string>
     <string name="live_actor_error">모델을 불러올 수 없습니다. ZIP의 모델과 텍스처를 확인하세요</string>
+    <string name="live_actor_read_error">Live2D 파일에 접근할 수 없습니다. 기기에 저장한 후 다시 시도하세요</string>
+    <string name="live_actor_zip_error">Live2D ZIP을 풀 수 없습니다. 파일이 온전한지 확인하세요</string>
+    <string name="live_actor_runtime_error">Live2D 엔진을 시작할 수 없습니다. 시스템 WebView를 업데이트하세요</string>
+    <string name="live_actor_gpu_error">WebGL을 사용할 수 없습니다. 다시 시도하거나 WebView를 업데이트하세요</string>
+    <string name="live_actor_texture_error">Live2D 텍스처를 불러올 수 없습니다. 더 작은 텍스처를 사용해 보세요</string>
+    <string name="live_actor_moc_error">Live2D 모델 데이터(MOC3)를 분석할 수 없습니다</string>
+    <string name="live_actor_render_error">Live2D 렌더링에 실패했습니다</string>
+    <string name="live_actor_process_error">Live2D 렌더러가 종료되었습니다. 메모리를 확보하고 다시 시도하세요</string>
+    <string name="live_actor_timeout">Live2D 로딩 시간이 초과되었습니다. 다시 시도하거나 시스템 WebView를 업데이트하세요</string>
     <string name="live_actor_clip_error">동작 또는 표정을 불러올 수 없습니다</string>
     <string name="live_actor_match">대사 연동</string>
     <string name="live_actor_preview">미리보기</string>
