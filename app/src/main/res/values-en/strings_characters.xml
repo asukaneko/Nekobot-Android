@@ -101,4 +101,11 @@
     <string name="characters_session_modes_unavailable">Conversation types are currently unavailable</string>
     <string name="character_image_sources">Image paths and icons</string>
     <string name="character_dialog_settings">Dialogue and rules</string>
+    <string name="character_ai_web_search_label">Web search (ReAct)</string>
+    <string name="character_ai_web_search_hint">AI searches for reference info and reasons step by step before writing</string>
+    <string name="character_ai_react_planning">Analyzing character requirements…</string>
+    <string name="character_ai_react_searching">Searching web: %1$s</string>
+    <string name="character_ai_react_fetching">Reading page: %1$s</string>
+    <string name="character_ai_react_writing">Writing character card…</string>
+    <string name="character_ai_generate_failed_short">Failed to generate character. Please try again.</string>
 </resources>

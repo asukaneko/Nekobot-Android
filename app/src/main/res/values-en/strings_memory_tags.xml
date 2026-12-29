@@ -6,4 +6,13 @@
     <string name="memory_tags_separator_hint">Separate tags with commas or new lines. Changes affect this memory only.</string>
     <string name="memory_tags_saved">Tags saved</string>
     <string name="memory_tags_missing">This memory no longer exists. Please refresh.</string>
+    <string name="memory_selected_tags_count">%1$d tags selected</string>
+    <string name="memory_tag_all_count">All tags (%1$d)</string>
+    <string name="memory_filter_matched">%1$d matching memories</string>
+    <string name="memory_clear_filters">Clear filters</string>
+    <string name="memory_select_character">Select character</string>
+    <string name="memory_search_character_hint">Search character name</string>
+    <string name="memory_filter_tags_title">Filter tags</string>
+    <string name="memory_search_tag_hint">Search tags</string>
+    <string name="memory_clear_tags">Clear tags</string>
 </resources>

@@ -101,4 +101,11 @@
     <string name="character_translate_success">翻译完成，请点击保存</string>
     <string name="character_image_sources">图片路径与图标</string>
     <string name="character_dialog_settings">对话与规则</string>
+    <string name="character_ai_web_search_label">联网搜索（ReAct 推理）</string>
+    <string name="character_ai_web_search_hint">AI 按需搜索角色资料，推理核实后再生成</string>
+    <string name="character_ai_react_planning">正在分析设定与检索需求…</string>
+    <string name="character_ai_react_searching">联网搜索：%1$s</string>
+    <string name="character_ai_react_fetching">阅读网页：%1$s</string>
+    <string name="character_ai_react_writing">正在整理并生成角色卡…</string>
+    <string name="character_ai_generate_failed_short">AI 生成角色失败，请重试</string>
 </resources>

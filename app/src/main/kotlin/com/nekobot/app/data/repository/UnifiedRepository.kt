@@ -1012,15 +1012,30 @@ class UnifiedRepository(
      */
     suspend fun aiGenerateCharacter(
         description: String,
-        language: String = com.nekobot.app.data.local.ai.AiOutputLanguage.languageTag()
+        language: String = com.nekobot.app.data.local.ai.AiOutputLanguage.languageTag(),
+        enableWebSearch: Boolean = true,
+        onProgress: (com.nekobot.app.data.local.ai.CharacterCardReactProgress) -> Unit = {}
     ): Resource<CharacterPreset> =
         if (isLocal) {
             try {
-                Resource.Success(local.aiGenerateCharacter(description, language))
+                Resource.Success(local.aiGenerateCharacter(description, language, enableWebSearch, onProgress))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Resource.Error(e.message ?: "AI 生成失败")
             }
-        } else remote.aiGenerateCharacter(description, language)
+        } else if (enableWebSearch && local.hasLocalChatModelsForUtility()) {
+            // 服务器模式若本机也配置了聊天模型队列，仍可用客户端 ReAct 联网检索生成，角色保存时走远端 createCharacter
+            try {
+                Resource.Success(local.aiGenerateCharacter(description, language, true, onProgress))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                remote.aiGenerateCharacter(description, language)
+            }
+        } else {
+            remote.aiGenerateCharacter(description, language)
+        }
 
     /** 翻译完整角色卡，按当前运行模式使用本地 AI 或服务器 AI。 */
     suspend fun aiTranslateCharacter(

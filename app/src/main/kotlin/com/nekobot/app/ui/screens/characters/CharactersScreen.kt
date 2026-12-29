@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.nekobot.app.R
@@ -48,6 +49,7 @@ import com.nekobot.app.ServiceContainer
 import com.nekobot.app.NekobotRoleScope
 import com.nekobot.app.syncCompanionRoles
 import com.nekobot.app.data.local.LocaleHelper
+import com.nekobot.app.data.local.ai.CharacterCardReactProgress
 import com.nekobot.app.data.model.CharacterPreset
 import com.nekobot.app.data.repository.Resource
 import com.nekobot.app.ui.screens.sessions.SessionModeBadge
@@ -69,6 +71,8 @@ import com.nekobot.app.ui.screens.library.LibraryTopBarActions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -131,28 +135,83 @@ class CharactersViewModel : com.nekobot.app.ui.BaseViewModel() {
      * AI 生成角色卡：根据描述生成完整角色卡后调用 createCharacter 保存到库。
      * 保存成功后跳转到该角色编辑页（由 onSuccess 回调处理）。
      */
+    private val _aiGenerating = MutableStateFlow(false)
+    val aiGenerating: StateFlow<Boolean> = _aiGenerating.asStateFlow()
+
+    private val _aiProgressMessages = MutableStateFlow<List<String>>(emptyList())
+    val aiProgressMessages: StateFlow<List<String>> = _aiProgressMessages.asStateFlow()
+
+    private val _aiGenerateError = MutableStateFlow<String?>(null)
+    val aiGenerateError: StateFlow<String?> = _aiGenerateError.asStateFlow()
+
+    private var aiGenerateJob: Job? = null
+
+    private fun progressText(progress: CharacterCardReactProgress): String = when (progress.stage) {
+        CharacterCardReactProgress.Stage.PLANNING -> string(R.string.character_ai_react_planning)
+        CharacterCardReactProgress.Stage.SEARCHING ->
+            if (progress.detail.isBlank()) string(R.string.character_ai_react_planning)
+            else string(R.string.character_ai_react_searching, progress.detail)
+        CharacterCardReactProgress.Stage.FETCHING ->
+            string(R.string.character_ai_react_fetching, progress.detail)
+        CharacterCardReactProgress.Stage.WRITING -> string(R.string.character_ai_react_writing)
+    }
+
     fun aiGenerateCharacter(
         description: String,
         language: String,
+        enableWebSearch: Boolean,
         onSuccess: (CharacterPreset) -> Unit
     ) {
-        launchResult(
-            block = { unified.aiGenerateCharacter(description, language) },
-            onSuccess = { preset ->
-                // 持久化保存生成的角色
-                launchResult(
-                    block = {
-                        val json = com.nekobot.app.ServiceContainer.gson.toJsonTree(preset)
-                        unified.createCharacter(json)
-                    },
-                    onSuccess = { saved ->
-                        _characters.value = _characters.value + saved
-                        showToast(string(R.string.character_ai_generated, saved.displayName))
-                        onSuccess(saved)
+        if (_aiGenerating.value) return
+        _aiGenerating.value = true
+        _aiGenerateError.value = null
+        _aiProgressMessages.value = listOf(string(R.string.character_ai_react_planning))
+        aiGenerateJob = viewModelScope.launch {
+            try {
+                val generated = unified.aiGenerateCharacter(description, language, enableWebSearch) { progress ->
+                    val text = progressText(progress)
+                    if (text.isNotBlank()) {
+                        val next = _aiProgressMessages.value.toMutableList().apply {
+                            if (isEmpty() || last() != text) add(text)
+                        }
+                        _aiProgressMessages.value = next.takeLast(12)
                     }
+                }
+                if (generated !is Resource.Success) {
+                    _aiGenerateError.value = (generated as? Resource.Error)?.message
+                        ?: string(R.string.character_ai_generate_failed_short)
+                    _aiGenerating.value = false
+                    return@launch
+                }
+                val preset = generated.data
+                val savedResult = unified.createCharacter(
+                    com.nekobot.app.ServiceContainer.gson.toJsonTree(preset)
                 )
+                if (savedResult !is Resource.Success) {
+                    _aiGenerateError.value = (savedResult as? Resource.Error)?.message
+                        ?: string(R.string.character_ai_generate_failed_short)
+                    _aiGenerating.value = false
+                    return@launch
+                }
+                val saved = savedResult.data
+                _aiGenerating.value = false
+                _characters.value = _characters.value + saved
+                showToast(string(R.string.character_ai_generated, saved.displayName))
+                onSuccess(saved)
+            } catch (cancelled: CancellationException) {
+                _aiGenerating.value = false
+                throw cancelled
+            } catch (e: Exception) {
+                _aiGenerating.value = false
+                _aiGenerateError.value = e.message ?: string(R.string.character_ai_generate_failed_short)
             }
-        )
+        }
+    }
+
+    fun cancelAiGenerate() {
+        aiGenerateJob?.cancel()
+        aiGenerateJob = null
+        _aiGenerating.value = false
     }
 }
 
@@ -201,7 +260,6 @@ fun CharactersScreen(
     val widthClass = rememberWindowWidthClass()
     var showAddMenu by remember { mutableStateOf(false) }
     var showAiDialog by remember { mutableStateOf(false) }
-    var showAiGeneratingHint by remember { mutableStateOf(false) }
 
     // 模式切换或返回页面时自动刷新角色列表
     val appMode by ServiceContainer.appModeFlow.collectAsStateWithLifecycle()
@@ -454,32 +512,24 @@ fun CharactersScreen(
 
     // AI 生成角色对话框
     if (showAiDialog) {
+        val aiGenerating by viewModel.aiGenerating.collectAsStateWithLifecycle()
+        val aiProgressMessages by viewModel.aiProgressMessages.collectAsStateWithLifecycle()
+        val aiGenerateError by viewModel.aiGenerateError.collectAsStateWithLifecycle()
         AiGenerateCharacterDialog(
-            onDismiss = { showAiDialog = false },
-            onConfirm = { description, language ->
+            generating = aiGenerating,
+            progressMessages = aiProgressMessages,
+            errorMessage = aiGenerateError,
+            onDismiss = {
+                if (aiGenerating) viewModel.cancelAiGenerate()
                 showAiDialog = false
-                // 立即弹出"后台生成中"提示，AI 任务继续在后台执行
-                showAiGeneratingHint = true
-                viewModel.aiGenerateCharacter(description, language) { preset ->
-                    // 生成完成：关闭提示并跳转编辑页
-                    showAiGeneratingHint = false
+            },
+            onConfirm = { description, language, enableWebSearch ->
+                viewModel.aiGenerateCharacter(description, language, enableWebSearch) { preset ->
+                    // 生成完成：关闭输入弹窗并跳转编辑页
+                    showAiDialog = false
                     preset.id?.let { onOpenEdit(it) }
                 }
             }
-        )
-    }
-
-    // "后台生成中"提示对话框（任务已在后台执行，用户可关闭本提示）
-    if (showAiGeneratingHint) {
-        NekoDialog(
-            onDismiss = { showAiGeneratingHint = false },
-            title = stringResource(R.string.characters_generating_title),
-            message = stringResource(R.string.characters_generating_msg),
-            confirmText = stringResource(R.string.character_got_it),
-            confirmEnabled = true,
-            onConfirm = { showAiGeneratingHint = false },
-            cancelText = null,
-            onCancel = null
         )
     }
 }
@@ -698,10 +748,14 @@ private fun readUriToBytes(context: android.content.Context, uri: android.net.Ur
  */
 @Composable
 private fun AiGenerateCharacterDialog(
+    generating: Boolean,
+    progressMessages: List<String>,
+    errorMessage: String?,
     onDismiss: () -> Unit,
-    onConfirm: (description: String, language: String) -> Unit
+    onConfirm: (description: String, language: String, enableWebSearch: Boolean) -> Unit
 ) {
     var description by remember { mutableStateOf("") }
+    var enableWebSearch by remember { mutableStateOf(true) }
     val context = LocalContext.current
     val defaultLanguage = remember(context) {
         val effectiveLanguage = LocaleHelper
@@ -727,10 +781,10 @@ private fun AiGenerateCharacterDialog(
         title = stringResource(R.string.characters_ai_generate),
         confirmText = stringResource(R.string.character_ai_generate_card),
         cancelText = stringResource(R.string.common_cancel),
-        confirmEnabled = description.isNotBlank(),
+        confirmEnabled = description.isNotBlank() && !generating,
         onConfirm = {
-            if (description.isBlank()) return@NekoDialog
-            onConfirm(description.trim(), language)
+            if (description.isBlank() || generating) return@NekoDialog
+            onConfirm(description.trim(), language, enableWebSearch)
         },
         onCancel = onDismiss,
         // 内容可能超出弹窗高度上限，开启滚动避免底部选项被裁掉
@@ -746,6 +800,7 @@ private fun AiGenerateCharacterDialog(
         Box {
             OutlinedButton(
                 onClick = { languageMenuExpanded = true },
+                enabled = !generating,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
@@ -781,6 +836,7 @@ private fun AiGenerateCharacterDialog(
         OutlinedTextField(
             value = description,
             onValueChange = { description = it },
+            enabled = !generating,
             singleLine = false,
             minLines = 4,
             maxLines = 8,
@@ -809,5 +865,65 @@ private fun AiGenerateCharacterDialog(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.character_ai_web_search_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    stringResource(R.string.character_ai_web_search_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = enableWebSearch,
+                onCheckedChange = { enableWebSearch = it },
+                enabled = !generating
+            )
+        }
+        if (errorMessage != null && !generating) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        if (generating) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    val visibleSteps = if (progressMessages.isEmpty()) {
+                        listOf(stringResource(R.string.character_ai_react_planning))
+                    } else {
+                        progressMessages.takeLast(4)
+                    }
+                    visibleSteps.forEach { step ->
+                        Text(
+                            text = step,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }

@@ -86,7 +86,7 @@
     <string name="memory_export_legacy">레거시 메모리 내보내기/새로고침</string>
     <string name="memory_empty_title">아직 메모리가 없어요</string>
     <string name="memory_empty_hint">대화 중에 메모리가 자동으로 생성돼요</string>
-    <string name="memory_search_hint">메모리 제목/내용/경로 검색</string>
+    <string name="memory_search_hint">제목, 내용 또는 태그 검색</string>
     <string name="memory_filter_all">전체</string>
     <string name="memory_count_format">%1$d건</string>
     <string name="memory_long_term_legacy">장기 메모리(레거시)</string>

@@ -6,4 +6,13 @@
     <string name="memory_tags_separator_hint">쉼표나 줄 바꿈으로 태그를 구분합니다. 이 기억에만 적용됩니다.</string>
     <string name="memory_tags_saved">태그를 저장했습니다</string>
     <string name="memory_tags_missing">이 기억은 더 이상 없습니다. 새로고침해 주세요.</string>
+    <string name="memory_selected_tags_count">태그 %1$d개 선택됨</string>
+    <string name="memory_tag_all_count">모든 태그 (%1$d)</string>
+    <string name="memory_filter_matched">일치하는 기억 %1$d개</string>
+    <string name="memory_clear_filters">필터 초기화</string>
+    <string name="memory_select_character">캐릭터 선택</string>
+    <string name="memory_search_character_hint">캐릭터 이름 검색</string>
+    <string name="memory_filter_tags_title">태그 필터</string>
+    <string name="memory_search_tag_hint">태그 검색</string>
+    <string name="memory_clear_tags">태그 지우기</string>
 </resources>

@@ -11953,22 +11953,90 @@ class LocalRepository(
      * AI 生成角色卡：使用 chat 故障转移队列，按后端相同的 system prompt 生成。
      * @return 生成的 CharacterPreset（未持久化，由调用方决定 createCharacter 保存）
      */
-    suspend fun aiGenerateCharacter(description: String, language: String = AiOutputLanguage.languageTag()): CharacterPreset = withContext(Dispatchers.IO) {
+    suspend fun hasLocalChatModelsForUtility(): Boolean = withContext(Dispatchers.IO) {
+        queueFor("chat").isNotEmpty()
+    }
+
+    suspend fun aiGenerateCharacter(
+        description: String,
+        language: String = AiOutputLanguage.languageTag(),
+        enableWebSearch: Boolean = true,
+        onProgress: (com.nekobot.app.data.local.ai.CharacterCardReactProgress) -> Unit = {}
+    ): CharacterPreset = withContext(Dispatchers.IO) {
         val systemPrompt = buildCharacterSystemPromptForLanguage(language)
-        val messages = listOf(
-            mapOf("role" to "system", "content" to systemPrompt),
-            mapOf(
-                "role" to "user",
-                "content" to "请根据以下描述创建角色卡。输出语言为${characterLanguageName(language)}：\n\n${description.trim()}"
+        val runner = com.nekobot.app.data.local.ai.CharacterCardReactRunner(gson)
+
+        suspend fun generateOnceWithoutTools(): JsonObject {
+            val messages = listOf(
+                mapOf("role" to "system", "content" to systemPrompt),
+                mapOf(
+                    "role" to "user",
+                    "content" to "请根据以下描述创建角色卡。输出语言为${characterLanguageName(language)}：\n\n${description.trim()}"
+                )
             )
-        )
-        val execution = executeChatOnceViaQueue(messages)
-        val result = execution.value
-        recordFailoverTokenUsage(
-            execution, "web", TokenStatsManager.PURPOSE_UTILITY, sessionId = ""
-        )
-        val content = stripMarkdownCodeFence(result.content)
-        val obj = JsonParser.parseString(content).asJsonObject
+            val execution = executeChatOnceViaQueue(messages, requestTag = "character_card_generate")
+            recordFailoverTokenUsage(
+                execution, "utility", TokenStatsManager.PURPOSE_UTILITY, sessionId = ""
+            )
+            return runner.extractCharacterJson(execution.value.content)
+                ?: JsonParser.parseString(stripMarkdownCodeFence(execution.value.content)).asJsonObject
+        }
+
+        val obj: JsonObject = if (enableWebSearch) {
+            try {
+                val toolExecutor = LocalAgentToolExecutor(
+                    sessionId = "character_card_react",
+                    workspaceRoot = null,
+                    authorizationManager = localExecAuthorizationManager,
+                    onConfirmationRequired = {},
+                    thinkingHistoryProvider = { emptyList() }
+                )
+                val networkAllowed = ServiceContainer.prefs.agentNetworkAccessEnabled
+                runner.run(
+                    description = description,
+                    languageName = characterLanguageName(language),
+                    baseSystemPrompt = systemPrompt,
+                    executeTool = { toolName, args ->
+                        if (!networkAllowed) {
+                            mapOf("success" to false, "error" to "网络访问已在 Agent 设置中关闭，请基于已有知识直接创作角色卡。")
+                        } else {
+                            toolExecutor.execute(toolName, args)
+                        }
+                    },
+                    generate = { msgs, tools ->
+                        val extra = if (!tools.isNullOrEmpty()) mapOf<String, Any?>("tools" to tools) else emptyMap()
+                        val execution = executeChatOnceViaQueue(
+                            messages = msgs,
+                            extra = extra,
+                            requestTag = "character_card_react"
+                        )
+                        recordFailoverTokenUsage(
+                            execution, "utility", TokenStatsManager.PURPOSE_REACT, sessionId = ""
+                        )
+                        val result = execution.value
+                        com.nekobot.app.data.local.ai.CharacterCardReactReply(
+                            content = result.content,
+                            toolCalls = result.toolCalls,
+                            reasoningContent = result.thinkingContent,
+                            reasoningSignature = result.thinkingSignature
+                        )
+                    },
+                    onProgress = onProgress
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 个别模型/网关不支持 function-calling 或输出格式异常时，回退为单次无工具生成，保证可用性
+                onProgress(
+                    com.nekobot.app.data.local.ai.CharacterCardReactProgress(
+                        com.nekobot.app.data.local.ai.CharacterCardReactProgress.Stage.WRITING
+                    )
+                )
+                generateOnceWithoutTools()
+            }
+        } else {
+            generateOnceWithoutTools()
+        }
         // 填充默认值，与后端保持一致
         val defaultState = JsonObject().apply {
             addProperty("affection", 50)
@@ -13811,9 +13879,17 @@ ${AiOutputLanguage.directive()}
                 updatedAt = now
             )
         } else {
+            // characterId 兼容传入角色 ID 或角色名：统一解析为真实角色 ID，避免按角色筛选时丢失归属
+            val resolvedCharacterId = characterId?.takeIf { it.isNotBlank() }?.let { key ->
+                if (characterDao.getById(key) != null) {
+                    key
+                } else {
+                    characterDao.listAll().firstOrNull { it.name == key }?.id ?: key
+                }
+            } ?: ""
             com.nekobot.app.data.local.db.LocalCharacterMemoryEntity(
                 id = memId,
-                characterId = characterId ?: "",
+                characterId = resolvedCharacterId,
                 targetId = "local-user",
                 title = title,
                 content = content,

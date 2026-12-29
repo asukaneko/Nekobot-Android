@@ -6,4 +6,13 @@
     <string name="memory_tags_separator_hint">タグはカンマまたは改行で区切ります。この記憶だけを変更します。</string>
     <string name="memory_tags_saved">タグを保存しました</string>
     <string name="memory_tags_missing">この記憶は存在しません。更新してください。</string>
+    <string name="memory_selected_tags_count">選択中：%1$d タグ</string>
+    <string name="memory_tag_all_count">すべてのタグ (%1$d)</string>
+    <string name="memory_filter_matched">%1$d 件の一致する記憶</string>
+    <string name="memory_clear_filters">絞り込みを解除</string>
+    <string name="memory_select_character">キャラクターを選択</string>
+    <string name="memory_search_character_hint">キャラクター名を検索</string>
+    <string name="memory_filter_tags_title">タグで絞り込む</string>
+    <string name="memory_search_tag_hint">タグを検索</string>
+    <string name="memory_clear_tags">タグをクリア</string>
 </resources>

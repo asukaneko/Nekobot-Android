@@ -101,4 +101,11 @@
     <string name="characters_session_modes_unavailable">對話類型暫不可用</string>
     <string name="character_image_sources">圖片路徑與圖示</string>
     <string name="character_dialog_settings">對話與規則</string>
+    <string name="character_ai_web_search_label">聯網搜尋（ReAct 推理）</string>
+    <string name="character_ai_web_search_hint">AI 按需搜尋角色資料，推理核實後再生成</string>
+    <string name="character_ai_react_planning">正在分析設定與檢索需求…</string>
+    <string name="character_ai_react_searching">聯網搜尋：%1$s</string>
+    <string name="character_ai_react_fetching">閱讀網頁：%1$s</string>
+    <string name="character_ai_react_writing">正在整理並生成角色卡…</string>
+    <string name="character_ai_generate_failed_short">AI 生成角色失敗，請重試</string>
 </resources>

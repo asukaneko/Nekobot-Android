@@ -86,7 +86,7 @@
     <string name="memory_export_legacy">Export/Refresh legacy memories</string>
     <string name="memory_empty_title">No memories yet</string>
     <string name="memory_empty_hint">Memories will be generated automatically during conversations</string>
-    <string name="memory_search_hint">Search memory title/content/path</string>
+    <string name="memory_search_hint">Search title, content, or tags</string>
     <string name="memory_filter_all">All</string>
     <string name="memory_count_format">%1$d entries</string>
     <string name="memory_long_term_legacy">Long-term memory (legacy)</string>

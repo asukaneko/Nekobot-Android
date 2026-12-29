@@ -86,7 +86,7 @@
     <string name="memory_export_legacy">旧形式記憶のエクスポート・更新</string>
     <string name="memory_empty_title">まだ記憶がありません</string>
     <string name="memory_empty_hint">会話中に記憶が自動生成されます</string>
-    <string name="memory_search_hint">記憶のタイトル/内容/パスを検索</string>
+    <string name="memory_search_hint">タイトル・内容・タグを検索</string>
     <string name="memory_filter_all">すべて</string>
     <string name="memory_count_format">%1$d 件</string>
     <string name="memory_long_term_legacy">長期記憶 (旧形式)</string>

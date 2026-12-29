@@ -86,7 +86,7 @@
     <string name="memory_export_legacy">导出/刷新旧版记忆</string>
     <string name="memory_empty_title">暂无记忆</string>
     <string name="memory_empty_hint">记忆将在对话过程中自动生成</string>
-    <string name="memory_search_hint">搜索记忆标题/内容/路径</string>
+    <string name="memory_search_hint">搜索标题、内容或标签</string>
     <string name="memory_filter_all">全部</string>
     <string name="memory_count_format">%1$d 条</string>
     <string name="memory_long_term_legacy">长期记忆（旧版）</string>

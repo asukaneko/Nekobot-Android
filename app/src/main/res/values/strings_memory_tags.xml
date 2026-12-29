@@ -6,4 +6,13 @@
     <string name="memory_tags_separator_hint">用逗号或换行分隔标签。修改只作用于当前记忆。</string>
     <string name="memory_tags_saved">标签已保存</string>
     <string name="memory_tags_missing">这条记忆已不存在，请刷新</string>
+    <string name="memory_selected_tags_count">已选 %1$d 个标签</string>
+    <string name="memory_tag_all_count">全部标签 (%1$d)</string>
+    <string name="memory_filter_matched">匹配 %1$d 条记忆</string>
+    <string name="memory_clear_filters">清除筛选</string>
+    <string name="memory_select_character">选择角色</string>
+    <string name="memory_search_character_hint">搜索角色名</string>
+    <string name="memory_filter_tags_title">筛选标签</string>
+    <string name="memory_search_tag_hint">搜索标签</string>
+    <string name="memory_clear_tags">清空标签</string>
 </resources>

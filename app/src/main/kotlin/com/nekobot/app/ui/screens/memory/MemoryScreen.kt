@@ -10,7 +10,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,6 +57,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 
 // 记忆分类显示标签（按 categoryOrder 排序）
 private val CATEGORY_LABELS = linkedMapOf(
@@ -163,8 +165,12 @@ class MemoryViewModel : com.nekobot.app.ui.BaseViewModel() {
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _selectedTag = MutableStateFlow<String?>(null)
-    val selectedTag: StateFlow<String?> = _selectedTag.asStateFlow()
+    private val _selectedTags = MutableStateFlow<Set<String>>(emptySet())
+    val selectedTags: StateFlow<Set<String>> = _selectedTags.asStateFlow()
+
+    /** 远程模式角色 ID → 角色名映射，避免角色筛选项直接显示原始 ID。 */
+    private val _characterLabels = MutableStateFlow<Map<String, String>>(emptyMap())
+    val characterLabels: StateFlow<Map<String, String>> = _characterLabels.asStateFlow()
 
     private val _editingTags = MutableStateFlow<LegacyMemory?>(null)
     val editingTags: StateFlow<LegacyMemory?> = _editingTags.asStateFlow()
@@ -197,13 +203,16 @@ class MemoryViewModel : com.nekobot.app.ui.BaseViewModel() {
                     val all = resp?.memories
                         ?: (resp?.longTerm.orEmpty() + resp?.shortTerm.orEmpty())
                     _legacy.value = all
-                    if (_selectedTag.value != null && all.none { memory ->
-                            memory.tags.orEmpty().any { tag ->
-                                tag.equals(_selectedTag.value, ignoreCase = true)
-                            }
-                        }) {
-                        _selectedTag.value = null
+                    val unknownLabel = string(R.string.memory_unknown_character)
+                    if (_selectedCharacterId.value != null &&
+                        all.none { MemoryFilterSupport.localCharacterKey(it, unknownLabel) == _selectedCharacterId.value }
+                    ) {
+                        _selectedCharacterId.value = null
                     }
+                    _selectedTags.value = MemoryFilterSupport.pruneSelectedTags(
+                        _selectedTags.value,
+                        MemoryFilterSupport.tagCounts(all, _selectedCharacterId.value, unknownLabel, true)
+                    )
                     // 按 category 分组构建 MemoryFS 文件视图
                     _files.value = buildLocalMemoryFsFiles(all)
                 }
@@ -219,6 +228,14 @@ class MemoryViewModel : com.nekobot.app.ui.BaseViewModel() {
                 onSuccess = { resp ->
                     _legacy.value = resp?.memories
                         ?: (resp?.longTerm.orEmpty() + resp?.shortTerm.orEmpty())
+                }
+            )
+            launchResult(
+                block = { com.nekobot.app.ServiceContainer.unified.listCharacters() },
+                onSuccess = { list ->
+                    _characterLabels.value = list.orEmpty()
+                        .mapNotNull { c -> c.id?.takeIf { it.isNotBlank() }?.let { id -> id to c.displayName } }
+                        .toMap()
                 }
             )
         }
@@ -303,13 +320,40 @@ class MemoryViewModel : com.nekobot.app.ui.BaseViewModel() {
     /** 选择角色（null 表示全部） */
     fun selectCharacter(id: String?) {
         _selectedCharacterId.value = id
-        load()
+        if (isLocalMode) {
+            // 本地已加载全部记忆，直接内存筛选并清理当前角色下不存在的已选标签
+            val unknownLabel = string(R.string.memory_unknown_character)
+            _selectedTags.value = MemoryFilterSupport.pruneSelectedTags(
+                _selectedTags.value,
+                MemoryFilterSupport.tagCounts(_legacy.value, id, unknownLabel, true)
+            )
+        } else {
+            load()
+        }
     }
 
     /** 更新搜索关键词 */
     fun setSearchQuery(q: String) { _searchQuery.value = q }
 
-    fun selectTag(tag: String?) { _selectedTag.value = tag }
+    fun toggleTag(tag: String) {
+        val next = _selectedTags.value.toMutableSet()
+        val existing = next.firstOrNull { it.equals(tag, ignoreCase = true) }
+        if (existing != null) next.remove(existing) else next.add(tag)
+        _selectedTags.value = next
+    }
+
+    fun setSelectedTags(tags: Set<String>) { _selectedTags.value = tags.toCollection(LinkedHashSet()) }
+
+    fun clearTags() { _selectedTags.value = emptySet() }
+
+    fun clearFilters() {
+        _searchQuery.value = ""
+        _selectedTags.value = emptySet()
+        if (_selectedCharacterId.value != null) {
+            _selectedCharacterId.value = null
+            if (!isLocalMode) load()
+        }
+    }
 
     fun startEditTags(memory: LegacyMemory) { _editingTags.value = memory }
 
@@ -440,7 +484,8 @@ class MemoryViewModel : com.nekobot.app.ui.BaseViewModel() {
                         summary = req.summary ?: "",
                         type = req.type ?: "long",
                         priority = req.priority ?: "normal",
-                        characterId = _selectedCharacterId.value
+                        characterId = _selectedCharacterId.value?.takeIf { it != string(R.string.memory_unknown_character) }
+                            ?: req.characterName.takeIf { it.isNotBlank() }
                     )
                     com.nekobot.app.data.repository.Resource.Success(null)
                 },
@@ -502,7 +547,7 @@ class MemoryViewModel : com.nekobot.app.ui.BaseViewModel() {
 /**
  * 角色记忆页：展示 MemoryFS 文件与旧版记忆，支持按角色筛选、搜索、增删改。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MemoryScreen(
     onBack: () -> Unit,
@@ -516,88 +561,83 @@ fun MemoryScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
     val selectedChar by viewModel.selectedCharacterId.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val selectedTag by viewModel.selectedTag.collectAsStateWithLifecycle()
+    val selectedTags by viewModel.selectedTags.collectAsStateWithLifecycle()
+    val characterLabels by viewModel.characterLabels.collectAsStateWithLifecycle()
     val editingTags by viewModel.editingTags.collectAsStateWithLifecycle()
     val expandedPaths by viewModel.expandedPaths.collectAsStateWithLifecycle()
     val showAddDialog by viewModel.showAddDialog.collectAsStateWithLifecycle()
     val editingLegacy by viewModel.editingLegacy.collectAsStateWithLifecycle()
 
     var showMenu by remember { mutableStateOf(false) }
+    var showCharacterPicker by remember { mutableStateOf(false) }
+    var showTagPicker by remember { mutableStateOf(false) }
     var deleteFile by remember { mutableStateOf<MemoryFile?>(null) }
     var deleteLegacyItem by remember { mutableStateOf<LegacyMemory?>(null) }
     val isLocalMode = com.nekobot.app.ServiceContainer.prefs.isLocalMode
+    val unknownLabel = stringResource(R.string.memory_unknown_character)
 
-    // 角色选项：从 MemoryFS 文件中提取（本地模式 characterId 即角色名）
-    val characterOptions = remember(files) {
-        val map = linkedMapOf<String, String>()
-        files.forEach { f ->
-            val id = f.characterId
-            if (!id.isNullOrBlank()) {
-                // 本地模式 characterId 直接是角色名，显示更友好
-                map[id] = id
-            }
+    // 角色选项：本地按记忆归属角色统计；远程取 MemoryFS 角色 ID 并映射为可读角色名
+    val characterOptions = remember(files, legacy, isLocalMode, unknownLabel, characterLabels) {
+        if (isLocalMode) {
+            MemoryFilterSupport.localCharacterItems(legacy, unknownLabel)
+        } else {
+            files.filter { it.characterId.isNotBlank() }
+                .groupBy { it.characterId }
+                .map { (id, group) ->
+                    MemoryCharacterFilterItem(key = id, label = characterLabels[id] ?: id, count = group.size)
+                }
+                .sortedBy { it.label.lowercase(Locale.ROOT) }
         }
-        map
+    }
+    val selectedCharLabel = when {
+        selectedChar == null -> stringResource(R.string.memory_filter_all)
+        isLocalMode -> selectedChar.orEmpty()
+        else -> characterLabels[selectedChar] ?: selectedChar.orEmpty()
     }
 
-    // 搜索 + 角色筛选
-    val filteredFiles = remember(files, searchQuery, selectedChar, selectedTag) {
-        var result = if (selectedTag == null) files else emptyList()
-        if (selectedChar != null) {
-            result = result.filter { it.characterId == selectedChar }
-        }
-        if (searchQuery.isNotBlank()) {
-            result = result.filter {
-                it.title.contains(searchQuery, true) ||
-                it.summary.contains(searchQuery, true) ||
-                it.content.contains(searchQuery, true) ||
-                it.path.contains(searchQuery, true)
-            }
-        }
-        result
+    val tagOptions = remember(legacy, selectedChar, isLocalMode, unknownLabel, characterLabels) {
+        MemoryFilterSupport.tagCounts(legacy, selectedChar, unknownLabel, isLocalMode, characterLabels[selectedChar].orEmpty())
     }
-    val filteredLegacy = remember(legacy, searchQuery, selectedChar, selectedTag) {
-        var result = legacy
-        if (selectedChar != null) {
-            // 本地模式 LegacyMemory.characterName 即角色名，与 MemoryFile.characterId 对齐
-            result = result.filter { it.characterName == selectedChar }
+    // 搜索 + 角色 + 标签筛选
+    val filteredFiles = remember(files, searchQuery, selectedChar, selectedTags) {
+        files.filter { file ->
+            if (selectedChar != null && file.characterId != selectedChar) return@filter false
+            if (selectedTags.isNotEmpty() && file.tags.orEmpty().let { tags ->
+                    selectedTags.all { sel -> tags.any { it.equals(sel, true) } }
+                }.not()) return@filter false
+            if (searchQuery.isBlank()) return@filter true
+            file.title.contains(searchQuery, true) ||
+                file.summary.contains(searchQuery, true) ||
+                file.content.contains(searchQuery, true) ||
+                file.path.contains(searchQuery, true)
         }
-        if (searchQuery.isNotBlank()) {
-            result = result.filter {
-                it.title.contains(searchQuery, true) ||
-                it.content.contains(searchQuery, true) ||
-                (it.summary?.contains(searchQuery, true) == true) ||
-                it.tags.orEmpty().any { tag -> tag.contains(searchQuery, true) }
-            }
-        }
-        if (selectedTag != null) {
-            result = result.filter { memory ->
-                memory.tags.orEmpty().any { it.equals(selectedTag, ignoreCase = true) }
-            }
-        }
-        result
+    }
+    val filteredLegacy = remember(legacy, searchQuery, selectedChar, selectedTags, unknownLabel, characterLabels, isLocalMode) {
+        MemoryFilterSupport.filterLegacyMemories(
+            memories = legacy,
+            query = searchQuery,
+            selectedCharacterKey = selectedChar,
+            selectedTags = selectedTags,
+            unknownLabel = unknownLabel,
+            isLocalMode = isLocalMode,
+            selectedCharacterLabel = characterLabels[selectedChar].orEmpty()
+        )
     }
 
-    val tagOptions = remember(legacy, selectedChar) {
-        legacy.asSequence()
-            .filter { selectedChar == null || it.characterName == selectedChar }
-            .flatMap { it.tags.orEmpty().asSequence() }
-            .filter { it.isNotBlank() }
-            .distinctBy { it.lowercase() }
-            .sortedWith(String.CASE_INSENSITIVE_ORDER)
-            .toList()
+    // 本地模式直接按类别展示单条记忆（不再重复渲染聚合文件 + 全量条目），搜索/标签结果更精确
+    val localGroupedEntries = remember(filteredLegacy) {
+        filteredLegacy.groupBy { memoryCategoryKeyOf(it) }
+            .toSortedMap(compareBy { cat ->
+                val index = CATEGORY_LABELS.keys.indexOf(cat)
+                if (index < 0) 99 else index
+            })
     }
-
-    // MemoryFS 文件按 category 分组
-    val groupedFiles = remember(filteredFiles) {
-        filteredFiles.groupBy { it.category }
+    val groupedFiles = remember(filteredFiles, isLocalMode) {
+        if (isLocalMode) emptyMap() else filteredFiles.groupBy { it.category }
             .toSortedMap(compareBy { cat ->
                 filteredFiles.firstOrNull { it.category == cat }?.categoryOrder ?: 99
             })
     }
-    // 旧版记忆按 type 分组
-    // 注意：已被分类到 MemoryFS 文件视图的记忆（category=user_persona/character_persona/important_event/timeline/life_sim/recent_digest）
-    // 不在"旧版记忆"区重复展示，只显示真正的旧版（category 为空/null/"legacy"）
     val isLegacyCategory = { cat: String? -> cat.isNullOrBlank() || cat == "legacy" }
     val longTermLegacy = if (isLocalMode) emptyList() else
         filteredLegacy.filter { it.type == "long" && isLegacyCategory(it.category) }
@@ -607,84 +647,108 @@ fun MemoryScreen(
     // 列表行：渲染与搜索定位共用，保证滚动下标和真实内容一致
     val rows: List<MemoryRow> = buildList {
         if (error != null) add(MemoryRow.ErrorRow)
-        groupedFiles.forEach { (category, list) ->
-            add(
-                MemoryRow.Header(
-                    key = "header:$category",
-                    titleRes = CATEGORY_LABELS[category],
-                    fallbackTitle = category,
-                    count = list.size
-                )
-            )
-            list.forEach { add(MemoryRow.FileRow(it)) }
-        }
-        if (isLocalMode && filteredLegacy.isNotEmpty()) {
-            add(
-                MemoryRow.Header(
-                    key = "header:entries",
-                    titleRes = R.string.memory_entries_and_tags,
-                    fallbackTitle = "",
-                    count = filteredLegacy.size
-                )
-            )
-            filteredLegacy.forEach { mem ->
-                val suffix = mem.id ?: mem.hashCode().toString()
+        if (isLocalMode) {
+            localGroupedEntries.forEach { (category, list) ->
                 add(
-                    MemoryRow.EntryRow(
-                        memory = mem,
-                        key = "entry_$suffix",
-                        expandKey = "entry://$suffix",
-                        editableTags = true
+                    MemoryRow.Header(
+                        key = "header:$category",
+                        titleRes = CATEGORY_LABELS[category],
+                        fallbackTitle = category,
+                        count = list.size
                     )
                 )
+                list.forEachIndexed { index, mem ->
+                    val suffix = mem.id ?: "${mem.hashCode()}_$index"
+                    add(
+                        MemoryRow.EntryRow(
+                            memory = mem,
+                            key = "entry_${suffix}_$index",
+                            expandKey = "entry://$suffix",
+                            editableTags = true
+                        )
+                    )
+                }
             }
-        }
-        if (longTermLegacy.isNotEmpty()) {
-            add(
-                MemoryRow.Header(
-                    key = "header:long",
-                    titleRes = R.string.memory_long_term_legacy,
-                    fallbackTitle = "",
-                    count = longTermLegacy.size
-                )
-            )
-            longTermLegacy.forEach { mem ->
-                val suffix = mem.id ?: mem.hashCode().toString()
+        } else {
+            groupedFiles.forEach { (category, list) ->
                 add(
-                    MemoryRow.EntryRow(
-                        memory = mem,
-                        key = "lt_$suffix",
-                        expandKey = "legacy://$suffix",
-                        editableTags = false
+                    MemoryRow.Header(
+                        key = "header:$category",
+                        titleRes = CATEGORY_LABELS[category],
+                        fallbackTitle = category,
+                        count = list.size
                     )
                 )
+                list.forEach { add(MemoryRow.FileRow(it)) }
             }
-        }
-        if (shortTermLegacy.isNotEmpty()) {
-            add(
-                MemoryRow.Header(
-                    key = "header:short",
-                    titleRes = R.string.memory_short_term_legacy,
-                    fallbackTitle = "",
-                    count = shortTermLegacy.size
-                )
-            )
-            shortTermLegacy.forEach { mem ->
-                val suffix = mem.id ?: mem.hashCode().toString()
+            if (!isLocalMode && selectedTags.isNotEmpty() && filteredLegacy.isNotEmpty()) {
                 add(
-                    MemoryRow.EntryRow(
-                        memory = mem,
-                        key = "st_$suffix",
-                        expandKey = "legacy://$suffix",
-                        editableTags = false
+                    MemoryRow.Header(
+                        key = "header:tagged",
+                        titleRes = R.string.memory_entries_and_tags,
+                        fallbackTitle = "",
+                        count = filteredLegacy.size
                     )
                 )
+                filteredLegacy.forEachIndexed { index, mem ->
+                    val suffix = mem.id ?: "${mem.hashCode()}_$index"
+                    add(
+                        MemoryRow.EntryRow(
+                            memory = mem,
+                            key = "tagged_${suffix}_$index",
+                            expandKey = "tagged://$suffix",
+                            editableTags = false
+                        )
+                    )
+                }
+            }
+            if (selectedTags.isEmpty() && longTermLegacy.isNotEmpty()) {
+                add(
+                    MemoryRow.Header(
+                        key = "header:long",
+                        titleRes = R.string.memory_long_term_legacy,
+                        fallbackTitle = "",
+                        count = longTermLegacy.size
+                    )
+                )
+                longTermLegacy.forEach { mem ->
+                    val suffix = mem.id ?: mem.hashCode().toString()
+                    add(
+                        MemoryRow.EntryRow(
+                            memory = mem,
+                            key = "lt_$suffix",
+                            expandKey = "legacy://$suffix",
+                            editableTags = false
+                        )
+                    )
+                }
+            }
+            if (selectedTags.isEmpty() && shortTermLegacy.isNotEmpty()) {
+                add(
+                    MemoryRow.Header(
+                        key = "header:short",
+                        titleRes = R.string.memory_short_term_legacy,
+                        fallbackTitle = "",
+                        count = shortTermLegacy.size
+                    )
+                )
+                shortTermLegacy.forEach { mem ->
+                    val suffix = mem.id ?: mem.hashCode().toString()
+                    add(
+                        MemoryRow.EntryRow(
+                            memory = mem,
+                            key = "st_$suffix",
+                            expandKey = "legacy://$suffix",
+                            editableTags = false
+                        )
+                    )
+                }
             }
         }
-        if (groupedFiles.isEmpty() &&
-            (if (isLocalMode) filteredLegacy.isEmpty()
-             else longTermLegacy.isEmpty() && shortTermLegacy.isEmpty())
-        ) {
+        val hasAnyResult = if (isLocalMode) filteredLegacy.isNotEmpty()
+            else if (selectedTags.isNotEmpty()) groupedFiles.isNotEmpty() || filteredLegacy.isNotEmpty()
+            else groupedFiles.isNotEmpty() || longTermLegacy.isNotEmpty() || shortTermLegacy.isNotEmpty()
+        if (!hasAnyResult && error == null) {
             add(MemoryRow.EmptyRow)
         }
     }
@@ -697,6 +761,9 @@ fun MemoryScreen(
     val focusIndex = focusId?.let { target ->
         rows.indexOfFirst { it.focusId != null && it.focusId == target }
     } ?: -1
+    LaunchedEffect(focusId) {
+        if (!focusId.isNullOrBlank()) viewModel.clearFilters()
+    }
     LaunchedEffect(focusId, focusIndex, loading) {
         if (focusId.isNullOrBlank() || focusHandled) return@LaunchedEffect
         if (focusIndex < 0) {
@@ -770,23 +837,20 @@ fun MemoryScreen(
                 .padding(padding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // 搜索 + 角色筛选统一面板：固定在顶部，不随列表滚动
-            MemorySearchPanel(
+            // 搜索 + 角色 + 标签筛选统一面板：固定在顶部，不随列表滚动
+            MemoryFilterPanel(
                 searchQuery = searchQuery,
                 onQueryChange = { viewModel.setSearchQuery(it) },
-                selectedChar = selectedChar,
-                characterOptions = characterOptions,
-                onSelectCharacter = { viewModel.selectCharacter(it) },
+                selectedCharLabel = selectedCharLabel,
+                selectedTags = selectedTags,
+                tagOptions = tagOptions,
+                matchedCount = filteredLegacy.size,
+                hasActiveFilters = searchQuery.isNotBlank() || selectedChar != null || selectedTags.isNotEmpty(),
+                onOpenCharacterPicker = { showCharacterPicker = true },
+                onOpenTagPicker = { showTagPicker = true },
+                onClearFilters = { viewModel.clearFilters() },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)
             )
-            if (isLocalMode && tagOptions.isNotEmpty()) {
-                MemoryTagFilterRow(
-                    tags = tagOptions,
-                    selectedTag = selectedTag,
-                    onSelectTag = { viewModel.selectTag(it) },
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)
-                )
-            }
             Box(modifier = Modifier.weight(1f)) {
                 if (files.isEmpty() && legacy.isEmpty() && !loading) {
                     EmptyState(
@@ -832,10 +896,17 @@ fun MemoryScreen(
                                     memory = row.memory,
                                     expanded = expandedPaths.contains(row.expandKey),
                                     highlighted = highlightKey == row.key,
+                                    selectedTags = selectedTags,
+                                    showCharacterBadge = selectedChar == null && row.memory.characterName.isNotBlank(),
                                     onToggle = { viewModel.toggleExpand(row.expandKey) },
                                     onEdit = { viewModel.startEditLegacy(row.memory) },
                                     onDelete = { deleteLegacyItem = row.memory },
-                                    onTagClick = { if (row.editableTags) viewModel.selectTag(it) },
+                                    onTagClick = { viewModel.toggleTag(it) },
+                                    onCharacterClick = if (isLocalMode) {
+                                        ({ name: String -> viewModel.selectCharacter(name) })
+                                    } else {
+                                        null
+                                    },
                                     onEditTags = if (row.editableTags) {
                                         ({ viewModel.startEditTags(row.memory) })
                                     } else {
@@ -856,6 +927,25 @@ fun MemoryScreen(
                 LoadingOverlay(visible = loading)
             }
         }
+    }
+
+    if (showCharacterPicker) {
+        MemoryCharacterPickerDialog(
+            options = characterOptions,
+            selectedChar = selectedChar,
+            totalCount = legacy.size,
+            onSelectCharacter = { viewModel.selectCharacter(it) },
+            onDismiss = { showCharacterPicker = false }
+        )
+    }
+    if (showTagPicker) {
+        MemoryTagPickerDialog(
+            tagOptions = tagOptions,
+            selectedTags = selectedTags,
+            onToggleTag = { viewModel.toggleTag(it) },
+            onClearTags = { viewModel.clearTags() },
+            onDismiss = { showTagPicker = false }
+        )
     }
 
     // 删除 MemoryFS 文件确认
@@ -908,120 +998,329 @@ fun MemoryScreen(
     }
 }
 
-/** 统一的搜索 + 角色筛选面板：搜索行与筛选 Chip 组合在同一玻璃卡片内 */
+/** 顶部搜索 + 角色/标签筛选面板：角色与标签均通过可搜索的选择器打开，快捷标签自动换行展示。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MemorySearchPanel(
+private fun MemoryFilterPanel(
     searchQuery: String,
     onQueryChange: (String) -> Unit,
-    selectedChar: String?,
-    characterOptions: Map<String, String>,
-    onSelectCharacter: (String?) -> Unit,
+    selectedCharLabel: String,
+    selectedTags: Set<String>,
+    tagOptions: List<MemoryTagCount>,
+    matchedCount: Int,
+    hasActiveFilters: Boolean,
+    onOpenCharacterPicker: () -> Unit,
+    onOpenTagPicker: () -> Unit,
+    onClearFilters: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     GlassCard(
         modifier = modifier.fillMaxWidth(),
         cornerRadius = 16,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        // 搜索行
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                .padding(horizontal = 10.dp)
         ) {
-            Icon(
-                Icons.Filled.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(10.dp))
-            BasicTextField(
-                value = searchQuery,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.weight(1f),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                stringResource(R.string.memory_search_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(44.dp)) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { innerTextField ->
+                        Box {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    stringResource(R.string.memory_search_hint),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            innerTextField()
                         }
-                        innerTextField()
                     }
-                }
-            )
-            if (searchQuery.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.common_clear),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+                )
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.common_clear),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-        // 角色筛选 Chip 行
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterChip(
-                selected = selectedChar == null,
-                onClick = { onSelectCharacter(null) },
-                label = { Text(stringResource(R.string.memory_filter_all)) }
-            )
-            characterOptions.forEach { (id, label) ->
-                FilterChip(
-                    selected = selectedChar == id,
-                    onClick = { onSelectCharacter(id) },
-                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onOpenCharacterPicker,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Person, contentDescription = null,
+                    modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary
                 )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = selectedCharLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    Icons.Filled.ArrowDropDown, contentDescription = null,
+                    modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            OutlinedButton(
+                onClick = onOpenTagPicker,
+                enabled = tagOptions.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Label, contentDescription = null,
+                    modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (selectedTags.isEmpty()) {
+                        stringResource(R.string.memory_tag_all)
+                    } else if (selectedTags.size == 1) {
+                        selectedTags.first()
+                    } else {
+                        stringResource(R.string.memory_selected_tags_count, selectedTags.size)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    Icons.Filled.ArrowDropDown, contentDescription = null,
+                    modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (hasActiveFilters) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.memory_filter_matched, matchedCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onClearFilters,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(stringResource(R.string.memory_clear_filters), style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun MemoryTagFilterRow(
-    tags: List<String>,
-    selectedTag: String?,
-    onSelectTag: (String?) -> Unit,
-    modifier: Modifier = Modifier
+private fun MemoryCharacterPickerDialog(
+    options: List<MemoryCharacterFilterItem>,
+    selectedChar: String?,
+    totalCount: Int,
+    onSelectCharacter: (String?) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(options, query) {
+        val q = query.trim()
+        if (q.isEmpty()) options else options.filter { it.label.contains(q, ignoreCase = true) }
+    }
+    NekoDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.memory_select_character),
+        confirmText = stringResource(R.string.common_close),
+        cancelText = null,
+        onConfirm = onDismiss,
+        contentScrollable = false
     ) {
-        FilterChip(
-            selected = selectedTag == null,
-            onClick = { onSelectTag(null) },
-            label = { Text(stringResource(R.string.memory_tag_all)) }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(stringResource(R.string.memory_search_character_hint)) },
+            shape = RoundedCornerShape(12.dp),
+            colors = fieldColors()
         )
-        tags.forEach { tag ->
-            FilterChip(
-                selected = selectedTag?.equals(tag, ignoreCase = true) == true,
-                onClick = { onSelectTag(tag) },
-                label = { Text(tag) }
-            )
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (query.isBlank()) {
+                item(key = "all_characters") {
+                    MemoryCharacterOptionRow(
+                        label = stringResource(R.string.memory_filter_all),
+                        count = totalCount,
+                        selected = selectedChar == null,
+                        onClick = { onSelectCharacter(null); onDismiss() }
+                    )
+                }
+            }
+            items(filtered, key = { it.key }) { item ->
+                MemoryCharacterOptionRow(
+                    label = item.label,
+                    count = item.count,
+                    selected = selectedChar == item.key,
+                    onClick = { onSelectCharacter(item.key); onDismiss() }
+                )
+            }
+            if (filtered.isEmpty()) {
+                item(key = "empty_characters") {
+                    Text(
+                        stringResource(R.string.memory_no_match),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
         }
     }
 }
+
+@Composable
+private fun MemoryCharacterOptionRow(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            if (selected) Icons.Filled.CheckCircle else Icons.Filled.Person,
+            contentDescription = null,
+            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = stringResource(R.string.memory_count_format, count),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MemoryTagPickerDialog(
+    tagOptions: List<MemoryTagCount>,
+    selectedTags: Set<String>,
+    onToggleTag: (String) -> Unit,
+    onClearTags: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(tagOptions, query) {
+        val q = query.trim()
+        if (q.isEmpty()) tagOptions else tagOptions.filter { it.tag.contains(q, ignoreCase = true) }
+    }
+    NekoDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.memory_filter_tags_title),
+        confirmText = stringResource(R.string.common_done),
+        cancelText = null,
+        onConfirm = onDismiss,
+        extraActionText = if (selectedTags.isEmpty()) null else stringResource(R.string.memory_clear_tags),
+        onExtraAction = if (selectedTags.isEmpty()) null else ({ onClearTags() }),
+        contentScrollable = false
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(stringResource(R.string.memory_search_tag_hint)) },
+            shape = RoundedCornerShape(12.dp),
+            colors = fieldColors()
+        )
+        Spacer(Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                filtered.forEach { item ->
+                    FilterChip(
+                        selected = selectedTags.any { it.equals(item.tag, ignoreCase = true) },
+                        onClick = { onToggleTag(item.tag) },
+                        label = { Text("${item.tag} (${item.count})", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
+            }
+            if (filtered.isEmpty()) {
+                Text(
+                    stringResource(R.string.memory_no_match),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 16.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun memoryCategoryKeyOf(mem: LegacyMemory): String =
+    mem.category?.takeIf { it.isNotBlank() } ?: when (mem.type) {
+        "long" -> "important_event"
+        "short" -> "recent_digest"
+        else -> "legacy"
+    }
 
 /** MemoryFS 文件卡片：折叠态仅展示标题与元信息，点击展开查看路径、完整内容与删除操作 */
 @Composable
@@ -1170,7 +1469,8 @@ private fun InjectBadge() {
     }
 }
 
-/** 旧版记忆卡片：与 MemoryFS 卡片统一为「点击展开 → 展开区操作」的交互 */
+/** 单条记忆卡片：折叠态直接展示可点选的角色与标签，展开后可编辑正文与标签 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LegacyMemoryItem(
     memory: LegacyMemory,
@@ -1180,7 +1480,10 @@ private fun LegacyMemoryItem(
     onDelete: () -> Unit,
     onTagClick: (String) -> Unit = {},
     onEditTags: (() -> Unit)? = null,
-    highlighted: Boolean = false
+    highlighted: Boolean = false,
+    selectedTags: Set<String> = emptySet(),
+    showCharacterBadge: Boolean = false,
+    onCharacterClick: ((String) -> Unit)? = null
 ) {
     val highPriority = memory.priority == "high"
     GlassCard(
@@ -1245,6 +1548,32 @@ private fun LegacyMemoryItem(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                val cardTags = memory.tags.orEmpty().filter { it.isNotBlank() }
+                if ((showCharacterBadge && memory.characterName.isNotBlank()) || cardTags.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (showCharacterBadge && memory.characterName.isNotBlank()) {
+                            AssistChip(
+                                onClick = { onCharacterClick?.invoke(memory.characterName) ?: Unit },
+                                label = { Text(memory.characterName, style = MaterialTheme.typography.labelSmall) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(12.dp))
+                                }
+                            )
+                        }
+                        cardTags.forEach { tag ->
+                            FilterChip(
+                                selected = selectedTags.any { it.equals(tag, ignoreCase = true) },
+                                onClick = { onTagClick(tag) },
+                                label = { Text(tag, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
             }
             Spacer(Modifier.width(2.dp))
             Icon(
@@ -1270,27 +1599,11 @@ private fun LegacyMemoryItem(
                     )
                     Spacer(Modifier.height(10.dp))
                 }
-                if (memory.tags.orEmpty().isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        memory.tags.orEmpty().forEach { tag ->
-                            AssistChip(
-                                onClick = { onTagClick(tag) },
-                                label = { Text(tag, style = MaterialTheme.typography.labelSmall) },
-                                shape = RoundedCornerShape(8.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                // 元信息 Chip 行
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // 元信息 Chip 行（自动换行，避免窄屏横向溢出）
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (memory.characterName.isNotBlank()) {
                         AssistChip(

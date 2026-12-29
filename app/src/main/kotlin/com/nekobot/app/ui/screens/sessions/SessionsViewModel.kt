@@ -993,7 +993,7 @@ class SessionsViewModel : BaseViewModel() {
         onError: (String) -> Unit = {}
     ) {
         launchResult(
-            block = { unified.aiGenerateCharacter(description) },
+            block = { unified.aiGenerateCharacter(description, enableWebSearch = false) },
             onSuccess = { preset ->
                 preset ?: run {
                     showToast(string(R.string.character_ai_generate_failed))

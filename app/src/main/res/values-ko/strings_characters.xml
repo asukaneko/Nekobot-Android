@@ -92,4 +92,11 @@
     <string name="characters_session_modes_unavailable">대화 유형을 현재 사용할 수 없어요</string>
     <string name="character_image_sources">이미지 경로 및 아이콘</string>
     <string name="character_dialog_settings">대화 및 규칙</string>
+    <string name="character_ai_web_search_label">웹 검색 (ReAct 추론)</string>
+    <string name="character_ai_web_search_hint">필요한 자료를 검색하고 단계별로 추론해 카드를 생성합니다</string>
+    <string name="character_ai_react_planning">설정과 검색 필요 여부 분석 중…</string>
+    <string name="character_ai_react_searching">웹 검색: %1$s</string>
+    <string name="character_ai_react_fetching">페이지 읽는 중: %1$s</string>
+    <string name="character_ai_react_writing">캐릭터 카드 작성 중…</string>
+    <string name="character_ai_generate_failed_short">캐릭터 생성에 실패했습니다. 다시 시도해 주세요.</string>
 </resources>
