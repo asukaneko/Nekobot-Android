@@ -279,10 +279,15 @@ class ChatViewModel : BaseViewModel() {
     /** 关闭聊天中的记忆整理失败提示（临时界面状态）。 */
     fun dismissCompanionMemoryFailure() = runtime.dismissCompanionMemoryFailure()
 
-    val messages: StateFlow<List<Message>> = _runtime
-        .map { it.messages }
-        .distinctUntilChanged()
-        .flatMapLatest { it }
+    private val _session = MutableStateFlow<Session?>(null)
+    val session: StateFlow<Session?> = _session.asStateFlow()
+
+    val messages: StateFlow<List<Message>> = _runtime.flatMapLatest { state ->
+        combine(state.messages, session) { rows, current ->
+            if (current == null || current.id != state.sessionId) rows
+            else current.renderCardGreeting(rows)
+        }
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val _messages: MutableStateFlow<List<Message>> get() = runtime.messages
 
@@ -372,9 +377,6 @@ class ChatViewModel : BaseViewModel() {
             catch (_: Exception) { showToast(string(R.string.companion_examples_failed)) }
         }
     }
-
-    private val _session = MutableStateFlow<Session?>(null)
-    val session: StateFlow<Session?> = _session.asStateFlow()
 
     fun observeScene(id: String) = unified.observeScene(id)
 

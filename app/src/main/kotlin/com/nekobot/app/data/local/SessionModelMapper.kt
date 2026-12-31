@@ -35,6 +35,7 @@ internal fun LocalSessionEntity.toSession(): Session = Session(
     plotChoiceStyle = plotChoiceStyle,
     plotOutline = plotOutline,
     userPersona = userPersona,
+    personaMacros = personaMacros?.let { com.nekobot.app.data.model.CardMacros.decode(it) },
     autoStateInterval = autoStateInterval,
     autoNameInterval = autoNameInterval,
     disabledPromptKeys = disabledPromptKeys?.split(",")?.filter { it.isNotEmpty() },

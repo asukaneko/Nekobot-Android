@@ -2,6 +2,8 @@ package com.nekobot.app.ui.screens.chat
 
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.nekobot.app.data.model.CardMacros
+import com.nekobot.app.data.model.Message
 import com.nekobot.app.data.model.Session
 import com.nekobot.app.data.model.UpdateSessionRequest
 
@@ -51,3 +53,14 @@ internal fun plotModeUpdate(enabled: Boolean) = UpdateSessionRequest(
     plotMode = enabled,
     plotRealTimeSync = if (enabled) null else false
 )
+
+/** 仅渲染开场白副本。切换候选或修改称呼后从原文重算，不改存档。 */
+internal fun Session.renderCardGreeting(rows: List<Message>): List<Message> {
+    val first = rows.firstOrNull() ?: return rows
+    val text = first.content ?: return rows
+    if (type != "local" || !hasCharacterChatSettings() || characterId.isNullOrBlank() ||
+        first.role != "assistant" || "{{" !in text ||
+        (text != firstMessage && (messageCount ?: 0) > rows.size)) return rows
+    val rendered = CardMacros.forSession(characterName, personaMacros.orEmpty(), userPersona).render(text)
+    return if (rendered == text) rows else rows.toMutableList().apply { this[0] = first.copy(content = rendered) }
+}

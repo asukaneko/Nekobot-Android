@@ -119,7 +119,8 @@ internal class CharacterLifeStore(
             val dialogue = db.messageDao().listRecentRows(id, 20).map { it.message }
                 .filter { (it.role == "assistant" || it.role == "user") && !it.isLocalCommandMessage() }
                 .take(12).asReversed().map { "${it.role}: ${it.content.takeLast(300)}" }
-            val messages = LifeSimulator.messages(character, life, step, dialogue, scene?.values.orEmpty())
+            val messages = LifeSimulator.messages(character, life, step, dialogue, scene?.values.orEmpty(),
+                session.cardMacros(character.name))
             val update = try {
                 LifeSimulator.decode(generate(id, messages), life.fields)
             } catch (e: CancellationException) {

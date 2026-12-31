@@ -2,6 +2,7 @@ package com.nekobot.app.data.local.ai
 
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.nekobot.app.data.local.cardMacros
 import com.nekobot.app.data.local.isAgentContextSummary
 import com.nekobot.app.data.local.isLocalCommandMessage
 import com.nekobot.app.data.local.db.LocalCharacterEntity
@@ -46,14 +47,15 @@ object LocalPromptBuilder {
         character: LocalCharacterEntity?,
         history: List<LocalMessageEntity>,
         userInput: String,
-        worldBookEntries: List<LocalWorldBookEntryEntity> = emptyList()
+        worldBookEntries: List<LocalWorldBookEntryEntity> = emptyList(),
+        macros: com.nekobot.app.data.model.CardMacros? = session.cardMacros(character?.name ?: session.characterName)
     ): List<Map<String, Any>> {
         val messages = mutableListOf<Map<String, Any>>()
 
         // 1. system 消息
         val systemText = buildSystemText(session, character, worldBookEntries, userInput)
         if (systemText.isNotBlank()) {
-            messages.add(mapOf("role" to "system", "content" to systemText))
+            messages.add(mapOf("role" to "system", "content" to (macros?.render(systemText) ?: systemText)))
         }
 
         // 2. firstMessage 作为 assistant 首条消息（仅当历史为空时插入，避免重复）
@@ -61,7 +63,7 @@ object LocalPromptBuilder {
             ?: character?.firstMessage
             ?: character?.greeting
         if (history.isEmpty() && !firstMessage.isNullOrBlank()) {
-            messages.add(mapOf("role" to "assistant", "content" to firstMessage))
+            messages.add(mapOf("role" to "assistant", "content" to (macros?.render(firstMessage) ?: firstMessage)))
         }
 
         // 3. 历史消息
@@ -81,9 +83,10 @@ object LocalPromptBuilder {
             }
             messages.add(buildMap {
                 put("role", role)
-                put("content", if (session.sessionMode.equals("agent", ignoreCase = true)) {
+                val content = if (session.sessionMode.equals("agent", ignoreCase = true)) {
                     formatAgentHistoryMessageContent(msg)
-                } else msg.content)
+                } else msg.content
+                put("content", if (role == "assistant" && macros != null) macros.render(content) else content)
                 if (role == "assistant") {
                     decodeToolCallHistory(msg.toolCallHistory)
                         .takeIf { it.isNotEmpty() }

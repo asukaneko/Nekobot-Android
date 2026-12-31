@@ -291,6 +291,9 @@
     <string name="sessions_detail_user_persona">用戶人設 / 背景</string>
     <string name="sessions_detail_user_persona_unset">未設定</string>
     <string name="sessions_detail_user_persona_set">已設定（%1$d 字）</string>
+    <string name="persona_macros">角色卡巨集</string>
+    <string name="persona_macro_user">我的稱呼 · {{user}}</string>
+    <string name="persona_background">人設與背景</string>
     <string name="sessions_detail_edit_user_persona">編輯用戶人設 / 背景</string>
     <string name="sessions_detail_user_persona_desc">為本會話的玩家設定名稱與背景提示詞。AI 會按此名稱稱呼玩家，並依據背景理解玩家身份、偏好與處境；自動記憶也會用此名稱代替泛稱「用戶」。</string>
     <string name="sessions_detail_user_persona_hint">在此輸入玩家名稱、身份、偏好、背景故事等…</string>

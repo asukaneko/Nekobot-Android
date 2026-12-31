@@ -2798,6 +2798,7 @@ class LocalRepository(
         plotChoiceStyle: String? = null,
         plotOutline: String? = null,
         userPersona: String? = null,
+        personaMacros: Map<String, String>? = null,
         characterIds: List<String>? = null,
         autoStateInterval: Int? = null,
         autoNameInterval: Int? = null,
@@ -2834,6 +2835,8 @@ class LocalRepository(
             plotChoiceStyle = plotChoiceStyle ?: entity.plotChoiceStyle,
             plotOutline = plotOutline ?: entity.plotOutline,
             userPersona = userPersona ?: entity.userPersona,
+            personaMacros = if (personaMacros == null) entity.personaMacros
+                else if (personaMacros.isEmpty()) null else gson.toJson(personaMacros),
             characterIds = characterIds?.filter { it.isNotBlank() }?.distinct()
                 ?.let { gson.toJson(it) } ?: entity.characterIds,
             autoStateInterval = autoStateInterval ?: entity.autoStateInterval,
@@ -7521,16 +7524,13 @@ class LocalRepository(
         val targetIndex = dialogue.indexOfFirst { it.id == target.id }
         val beforeTarget = dialogue.take(targetIndex)
         val lastUserBefore = beforeTarget.lastOrNull { it.role == "user" }
-        val userName = statelessUserName()
-        val charName = characterDisplayName(session, session.characterId?.let { characterDao.getById(it) })
+        val macros = statelessCardMacros(session)
         val historyPairs = beforeTarget.map {
-            it.role to com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
-                .applyMacros(it.content.orEmpty(), userName, charName)
+            it.role to if (it.role == "assistant") macros.render(it.content.orEmpty()) else it.content.orEmpty()
         }
         val tail = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts.buildDirectedRerollTail(
             historyBefore = historyPairs,
-            previousReply = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
-                .applyMacros(target.content.orEmpty(), userName, charName),
+            previousReply = macros.render(target.content.orEmpty()),
             instruction = requirement
         )
         val queryText = lastUserBefore?.content ?: requirement
@@ -7541,8 +7541,7 @@ class LocalRepository(
                 mapOf("role" to it.role, "content" to it.content.orEmpty())
             },
             beforeMessageId = messageId,
-            userName = userName,
-            charName = charName
+            macros = macros
         )
         val promptMessages = buildStatelessPromptMessages(systemText, tail, depthInjections)
         val configuredQueue = characterChatQueue(session.characterId)
@@ -7605,16 +7604,13 @@ class LocalRepository(
         val targetIndex = dialogue.indexOfFirst { it.id == target.id }
         val beforeTarget = dialogue.take(targetIndex)
         val lastUserBefore = beforeTarget.lastOrNull { it.role == "user" }
-        val userName = statelessUserName()
-        val charName = characterDisplayName(session, session.characterId?.let { characterDao.getById(it) })
+        val macros = statelessCardMacros(session)
         val historyPairs = beforeTarget.map {
-            it.role to com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
-                .applyMacros(it.content.orEmpty(), userName, charName)
+            it.role to if (it.role == "assistant") macros.render(it.content.orEmpty()) else it.content.orEmpty()
         }
         val tail = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts.buildContinueTail(
             historyBefore = historyPairs,
-            currentReply = com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
-                .applyMacros(target.content.orEmpty(), userName, charName)
+            currentReply = macros.render(target.content.orEmpty())
         )
         val queryText = lastUserBefore?.content ?: target.content.orEmpty()
         val (systemText, depthInjections) = buildStatelessCharacterSystemPrompt(
@@ -7624,8 +7620,7 @@ class LocalRepository(
                 mapOf("role" to it.role, "content" to it.content.orEmpty())
             },
             beforeMessageId = messageId,
-            userName = userName,
-            charName = charName
+            macros = macros
         )
         val promptMessages = buildStatelessPromptMessages(systemText, tail, depthInjections)
         val configuredQueue = characterChatQueue(session.characterId)
@@ -7811,6 +7806,14 @@ class LocalRepository(
         ).collect { emit(it) }
     }.flowOn(Dispatchers.IO)
 
+    private suspend fun statelessCardMacros(session: LocalSessionEntity): com.nekobot.app.data.model.CardMacros {
+        val name = characterDisplayName(session, session.characterId?.let { characterDao.getById(it) })
+        val macros = session.cardMacros(name)
+        if (macros != null && "user" in macros.values) return macros
+        return com.nekobot.app.data.model.CardMacros(name,
+            macros?.values.orEmpty() + ("user" to statelessUserName()), macros?.persona)
+    }
+
     private fun statelessUserName(): String =
         ServiceContainer.prefs.username.trim().takeIf { it.isNotBlank() } ?: "用户"
 
@@ -7855,8 +7858,7 @@ class LocalRepository(
         queryText: String,
         recentHistory: List<Map<String, String>>,
         beforeMessageId: String?,
-        userName: String,
-        charName: String
+        macros: com.nekobot.app.data.model.CardMacros
     ): Pair<String, List<Pair<String, Int>>> {
         val character = session.characterId?.let { characterDao.getById(it) }
         val disabledKeys = session.disabledPromptKeys
@@ -7871,7 +7873,7 @@ class LocalRepository(
             put("auto_state_interval", session.autoStateInterval)
             if (disabledKeys.isNotEmpty()) put("disabled_prompt_keys", disabledKeys)
             session.senderName?.takeIf { it.isNotBlank() }?.let { put("sender_name", it) }
-            if (!session.companionMode) session.userPersona?.takeIf { it.isNotBlank() }?.let { put("user_persona", it) }
+            session.promptPersona()?.let { put("user_persona", it) }
         }
         val chatRequest = com.nekobot.app.data.local.ai.ChatRequest.forLocal(
             sessionId = session.id,
@@ -7920,7 +7922,8 @@ class LocalRepository(
                 character = character,
                 history = emptyList(),
                 userInput = queryText,
-                worldBookEntries = worldBooks
+                worldBookEntries = worldBooks,
+                macros = null // 合并后统一展开一次
             ).filter { it["role"] == "system" }
                 .joinToString("\n\n") { it["content"].toString() }
                 .takeIf { it.isNotBlank() }
@@ -7934,15 +7937,14 @@ class LocalRepository(
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
             .takeIf { it.isNotBlank() }
-        val personaText = if (!session.companionMode && !session.userPersona.isNullOrBlank()) {
-            "玩家人设／背景（据此理解玩家的身份、姓名、偏好与处境；称呼或提及玩家时，使用这份描述中给出的名字，不要使用“用户”等泛称）：\n${session.userPersona}"
-        } else null
-        val combined = listOfNotNull(sessionOverride, runtimePrompt ?: fallbackPrompt, customPromptsText, personaText)
+        val personaText = session.promptPersona()?.let {
+            "玩家人设／背景（据此理解玩家的身份、姓名、偏好与处境；称呼或提及玩家时，使用这份描述中给出的名字，不要使用“用户”等泛称）：\n$it"
+        }
+        val combined = listOfNotNull(sessionOverride, runtimePrompt ?: fallbackPrompt, customPromptsText)
             .filter { it.isNotBlank() }
             .distinct()
             .joinToString("\n\n")
-        return com.nekobot.app.data.local.ai.RoleplayGenerationPrompts
-            .applyMacros(combined, userName, charName) to depthPairs
+        return listOfNotNull(macros.render(combined), personaText).joinToString("\n\n") to depthPairs
     }
 
     /**
@@ -8545,7 +8547,7 @@ class LocalRepository(
                 put("auto_state_interval", session.autoStateInterval)
                 if (disabledKeys.isNotEmpty()) put("disabled_prompt_keys", disabledKeys)
                 session.senderName?.takeIf { it.isNotBlank() }?.let { put("sender_name", it) }
-                if (!session.companionMode) session.userPersona?.takeIf { it.isNotBlank() }?.let { put("user_persona", it) }
+                session.promptPersona()?.let { put("user_persona", it) }
             }
         )
         val ctx = com.nekobot.app.data.local.ai.PipelineContext(chatRequest)
@@ -8557,7 +8559,7 @@ class LocalRepository(
         ctx.metadata["auto_state_interval"] = session.autoStateInterval
         if (disabledKeys.isNotEmpty()) ctx.metadata["disabled_prompt_keys"] = disabledKeys
         session.senderName?.takeIf { it.isNotBlank() }?.let { ctx.metadata["sender_name"] = it }
-        if (!session.companionMode) session.userPersona?.takeIf { it.isNotBlank() }?.let { ctx.metadata["user_persona"] = it }
+        session.promptPersona()?.let { ctx.metadata["user_persona"] = it }
 
         if (!session.companionMode && session.sessionMode.equals("agent", ignoreCase = true)) {
             val promptLanguage = appContext?.let {
@@ -9386,7 +9388,7 @@ class LocalRepository(
                 // senderName 是 AI 扮演的角色名；userPersona 是本会话玩家身份描述（含姓名/背景）。
                 // 单会话通过用户画像记忆认识对方；普通会话继续使用玩家资料。
                 session.senderName?.takeIf { it.isNotBlank() }?.let { put("sender_name", it) }
-                if (!session.companionMode) session.userPersona?.takeIf { it.isNotBlank() }?.let { put("user_persona", it) }
+                session.promptPersona()?.let { put("user_persona", it) }
                 putAll(internalMetadata)
             }
         )
@@ -9547,7 +9549,7 @@ class LocalRepository(
         // senderName（角色名）/ userPersona（玩家身份描述）同步到 ctx.metadata。
         // AIPipeline 读 user_persona 注入 PromptStack；AutoMemory 读 user_persona 识别玩家姓名。
         session.senderName?.takeIf { it.isNotBlank() }?.let { ctx.metadata["sender_name"] = it }
-        if (!session.companionMode) session.userPersona?.takeIf { it.isNotBlank() }?.let { ctx.metadata["user_persona"] = it }
+        session.promptPersona()?.let { ctx.metadata["user_persona"] = it }
 
         // 单会话角色从实际相处形成习惯，不再注入旧会话自定义提示词；旧值保留。
         val customPromptsRaw = session.customPrompts
@@ -10120,7 +10122,7 @@ class LocalRepository(
                 put("reasoning_effort", reasoningEffort.wireValue)
                 if (disabledKeys.isNotEmpty()) put("disabled_prompt_keys", disabledKeys)
                 if (customPrompts.isNotEmpty()) put("custom_prompts", customPrompts)
-                if (!session.companionMode) session.userPersona?.takeIf { it.isNotBlank() }?.let { put("user_persona", it) }
+                session.promptPersona()?.let { put("user_persona", it) }
             }
             val request = com.nekobot.app.data.local.ai.ChatRequest.forLocal(
                 sessionId = session.id,
@@ -16402,6 +16404,7 @@ ${AiOutputLanguage.directive()}
         val updated = session.copy(
             characterId = req.characterId,
             characterName = character?.name ?: req.characterId,
+            personaMacros = session.personaMacros.takeIf { session.characterId == req.characterId },
             characterAvatar = character?.avatar ?: session.characterAvatar,
             portrait = character?.portrait ?: session.portrait,
             senderName = req.senderName.ifBlank { session.senderName ?: "我" },

@@ -22,6 +22,7 @@ class CharacterLifeMigrationTest {
             insert("agent", mapOf("session_mode" to "agent"))
             insert("companion", mapOf("companion_mode" to 1))
             NekobotDatabase.MIGRATION_74_75.migrate(fixture.sqliteBridge(connection))
+            NekobotDatabase.MIGRATION_75_76.migrate(fixture.sqliteBridge(connection))
             fixture.assertSchema(connection)
             assertEquals("1", fixture.scalar(connection, "SELECT COUNT(*) FROM character_life"))
             assertEquals("real", fixture.scalar(connection, "SELECT clock FROM character_life WHERE sessionId='demo' AND enabled=1"))

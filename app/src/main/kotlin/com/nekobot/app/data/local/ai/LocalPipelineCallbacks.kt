@@ -9,6 +9,7 @@ import com.nekobot.app.data.local.VISION_FAILURE_MARKER
 import com.nekobot.app.data.local.WorkspaceGitDiff
 import com.nekobot.app.data.local.agentContextWindow
 import com.nekobot.app.data.local.listAgentRowsWithBoundary
+import com.nekobot.app.data.local.cardMacros
 import com.nekobot.app.data.local.isAgentContextSummary
 import com.nekobot.app.data.local.isLocalCommandMessage
 import com.nekobot.app.data.local.shouldInjectWorldBooks
@@ -718,6 +719,9 @@ internal class LocalPipelineCallbacks(
 
     /** Load the safe history window, quote persisted summaries, and append the current request once. */
     override fun loadMessages(ctx: PipelineContext): List<Map<String, Any>> {
+        val macros = session.cardMacros(character?.name ?: session.characterName)
+        ctx.cardMacros = macros
+        macros?.values?.get("user")?.let { ctx.metadata["user_name"] = it }
         val isAgentSession = session.sessionMode.equals("agent", ignoreCase = true)
         val independent = session.usesCompanionMemory()
         if (independent) ctx.metadata[META_COMPANION_MEMORY] = true
@@ -848,7 +852,7 @@ internal class LocalPipelineCallbacks(
             }
             messages.add(buildMap {
                 put("role", msg.role)
-                put("content", historyContent)
+                put("content", if (msg.role == "assistant" && macros != null) macros.render(historyContent) else historyContent)
                 if (msg.role.equals("assistant", ignoreCase = true)) {
                     decodeToolCallHistory(msg.toolCallHistory)
                         .takeIf { it.isNotEmpty() }

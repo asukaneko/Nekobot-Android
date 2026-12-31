@@ -27,7 +27,11 @@ import java.io.File
 import java.util.UUID
 
 class CharacterLifeJournalTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    // 让数据库查询返回后的界面更新由测试时钟调度。
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>(
+        effectContext = kotlinx.coroutines.test.StandardTestDispatcher()
+    )
 
     @Test fun journalAndSettingsAreSeparateFromShortcuts() {
         assumeTrue(ServiceContainer.prefs.isLocalMode)

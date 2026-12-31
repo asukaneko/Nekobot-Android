@@ -294,6 +294,7 @@ class UnifiedRepository(
                 plotChoiceStyle = req.plotChoiceStyle,
                 plotOutline = req.plotOutline,
                 userPersona = req.userPersona,
+                personaMacros = req.personaMacros,
                 characterIds = req.characterIds,
                 autoStateInterval = req.autoStateInterval,
                 autoNameInterval = req.autoNameInterval,

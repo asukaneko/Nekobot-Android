@@ -1,6 +1,9 @@
 package com.nekobot.app.ui.screens.chat
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -90,7 +93,7 @@ internal fun CharacterChatSettingsPanel(
     val seconds = normalizeDelayReplySeconds(session.delayReplyDelaySeconds)
     var settings by remember(session.id) { mutableStateOf(false) }
 
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         CharacterShortcut(R.string.life_shortcut_persona, Icons.Outlined.PersonOutline, enabled) {
             editor = CharacterEditor.PERSONA
         }
@@ -162,8 +165,10 @@ internal fun CharacterChatSettingsPanel(
         dismiss()
     }
     when (editor) {
-        CharacterEditor.PERSONA -> UserPersonaEditorDialog(session.userPersona.orEmpty(),
-            { save(UpdateSessionRequest(userPersona = it)) }, dismiss)
+        CharacterEditor.PERSONA -> UserPersonaEditorDialog(
+            session, session.userPersona.orEmpty(), session.personaMacros,
+            { text, values -> save(UpdateSessionRequest(userPersona = text, personaMacros = values)) }, dismiss
+        )
         CharacterEditor.STYLE -> PlotStylePickerDialog(session.plotChoiceStyle.orEmpty(),
             { save(UpdateSessionRequest(plotChoiceStyle = it)) }, dismiss)
         CharacterEditor.OUTLINE -> PlotOutlineEditorDialog(session.plotOutline.orEmpty(),
@@ -208,13 +213,16 @@ internal fun CharacterChatSettingsPanel(
 @Composable
 private fun RowScope.CharacterShortcut(label: Int, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
     Column(
-        Modifier.weight(1f).clickable(enabled, role = Role.Button, onClick = onClick)
-            .padding(vertical = 8.dp),
+        Modifier.weight(1f)
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.54f else 0.26f))
+            .clickable(enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         val color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-        Icon(icon, null, Modifier.size(24.dp), tint = color)
+        Icon(icon, null, Modifier.size(22.dp), tint = if (enabled) MaterialTheme.colorScheme.primary else color)
         Text(stringResource(label), style = MaterialTheme.typography.labelMedium, color = color,
             textAlign = TextAlign.Center)
     }

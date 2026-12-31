@@ -329,7 +329,7 @@ internal class CompanionTransferService(
             characterId = job.targetCharacterId, characterName = job.targetName,
             characterAvatar = character.text("avatar"), portrait = character.text("portrait"),
             senderAvatar = sessionMedia.text("sender_avatar"),
-            firstMessage = null, archiveSessionId = null, sessionMode = "agent", companionMode = true, userPersona = null,
+            firstMessage = null, archiveSessionId = null, sessionMode = "agent", companionMode = true, userPersona = null, personaMacros = null,
             companionSpeakingPrompt = "", companionThinkingPrompt = null, companionThinkingEnabled = null,
             inheritCharacter = true, inheritCharacterGreeting = false, longConversationEnabled = true,
             longConversationTailUntilId = null, groupId = null, characterIds = null, groupConfig = null,

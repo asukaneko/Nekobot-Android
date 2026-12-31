@@ -576,6 +576,7 @@ class AIPipeline {
             val turn = runtime.beforeTurn(ctx.chatRequest, identity, recentMessages,
                 sceneTurn = ctx.sceneTurn,
                 characterLife = ctx.characterLife,
+                cardMacros = ctx.cardMacros,
                 allowSharedMemory = ctx.metadata[META_COMPANION_MEMORY] != true,
                 fusedCompanion = ctx.metadata[META_FUSED_COMPANION] == true)
             ctx.characterTurn = turn

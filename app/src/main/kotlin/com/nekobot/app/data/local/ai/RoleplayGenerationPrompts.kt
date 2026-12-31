@@ -92,13 +92,8 @@ object RoleplayGenerationPrompts {
     }
 
     /** 替换酒馆常用的 {{user}} / {{char}} 宏（大小写与花括号内空格宽容处理）。 */
-    fun applyMacros(text: String, userName: String, charName: String): String {
-        if (!text.contains("{{")) return text
-        return text
-            // 闭合花括号必须转义：Android 的 ICU 正则不接受未配对的字面量 `}}`。
-            .replace(Regex("\\{\\{\\s*char\\s*\\}\\}", RegexOption.IGNORE_CASE), charName)
-            .replace(Regex("\\{\\{\\s*user\\s*\\}\\}", RegexOption.IGNORE_CASE), userName)
-    }
+    fun applyMacros(text: String, userName: String, charName: String): String =
+        com.nekobot.app.data.model.CardMacros(charName, mapOf("user" to userName)).render(text)
 
     fun applyDepthInjections(
         history: List<Map<String, Any>>,

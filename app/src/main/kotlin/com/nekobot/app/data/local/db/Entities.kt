@@ -42,6 +42,8 @@ data class LocalSessionEntity(
     @ColumnInfo(name = "plot_outline") val plotOutline: String? = null,
     /** 本会话用户人设/背景提示词（注入到 PromptStack 的 user.persona 项） */
     @ColumnInfo(name = "user_persona") val userPersona: String? = null,
+    /** 本会话的角色卡占位符，独立于人设正文。 */
+    @ColumnInfo(name = "persona_macros") val personaMacros: String? = null,
     @ColumnInfo(name = "auto_state_interval") val autoStateInterval: Int = 2,
     /** 自动会话命名间隔（累计多少条新消息重新命名一次）；0 表示关闭自动命名。 */
     @ColumnInfo(name = "auto_name_interval", defaultValue = "10") val autoNameInterval: Int = 10,

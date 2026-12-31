@@ -131,10 +131,22 @@ class CharacterRuntime(
         allowSharedMemory: Boolean = true,
         fusedCompanion: Boolean = false,
         sceneTurn: SceneTurn? = null,
-        characterLife: com.nekobot.app.data.model.CharacterLife? = null
+        characterLife: com.nekobot.app.data.model.CharacterLife? = null,
+        cardMacros: com.nekobot.app.data.model.CardMacros? = null
     ): CharacterTurnContext {
         // 1. 读取角色卡
-        val profile = getProfile(identity)
+        val original = getProfile(identity)
+        val profile = if (cardMacros == null || fusedCompanion) original else original.copy(
+            description = cardMacros.render(original.description),
+            basicInfo = cardMacros.render(original.basicInfo),
+            personality = cardMacros.render(original.personality),
+            scenario = cardMacros.render(original.scenario),
+            firstMessage = cardMacros.render(original.firstMessage),
+            exampleDialogues = cardMacros.render(original.exampleDialogues),
+            responseFormat = cardMacros.render(original.responseFormat),
+            rules = original.rules.map(cardMacros::render),
+            systemPrompt = cardMacros.render(original.systemPrompt)
+        )
 
         // 2. 读取或创建状态
         val state = getOrCreateState(identity, profile)

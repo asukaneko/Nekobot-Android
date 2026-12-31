@@ -107,6 +107,8 @@ import com.google.gson.JsonObject
 import com.nekobot.app.R
 import com.nekobot.app.data.model.PublicShareRequest
 import com.nekobot.app.data.model.Session
+import com.nekobot.app.data.model.CardMacros
+import com.nekobot.app.ui.screens.chat.hasCharacterChatSettings
 import com.nekobot.app.data.model.UpdateSessionRequest
 import com.nekobot.app.ui.BaseViewModel
 import com.nekobot.app.ui.screens.chat.DEFAULT_DELAY_REPLY_SECONDS
@@ -169,6 +171,7 @@ class SessionDetailViewModel : BaseViewModel() {
     val plotChoiceStyle = MutableStateFlow("")
     val plotOutline = MutableStateFlow("")
     val userPersona = MutableStateFlow("")
+    val personaMacros = MutableStateFlow<Map<String, String>?>(null)
     /** Agent 会话是否继承绑定角色的完整能力（角色卡/记忆/世界书/关系/主动聊天/头像）。 */
     val inheritCharacter = MutableStateFlow(false)
     /** 继承角色能力时是否使用角色卡开场白。 */
@@ -306,6 +309,7 @@ class SessionDetailViewModel : BaseViewModel() {
                 plotChoiceStyle.value = s.plotChoiceStyle ?: ""
                 plotOutline.value = s.plotOutline ?: ""
                 userPersona.value = s.userPersona ?: ""
+                personaMacros.value = s.personaMacros
                 inheritCharacter.value = s.inheritCharacter == true
                 inheritCharacterGreeting.value = s.inheritCharacterGreeting == true
                 longConversationEnabled.value = s.longConversationEnabled == true
@@ -488,6 +492,7 @@ class SessionDetailViewModel : BaseViewModel() {
                         plotChoiceStyle = plotChoiceStyle.value,
                         plotOutline = plotOutline.value,
                         userPersona = userPersona.value,
+                        personaMacros = personaMacros.value,
                         disabledPromptKeys = _disabledPromptKeys.value.toList(),
                         proactiveChat = proactiveJson,
                         ttsConfig = ttsJson,
@@ -775,6 +780,7 @@ fun SessionDetailScreen(
     val plotChoiceStyle by vm.plotChoiceStyle.collectAsStateWithLifecycle()
     val plotOutline by vm.plotOutline.collectAsStateWithLifecycle()
     val userPersona by vm.userPersona.collectAsStateWithLifecycle()
+    val personaMacros by vm.personaMacros.collectAsStateWithLifecycle()
     val inheritCharacter by vm.inheritCharacter.collectAsStateWithLifecycle()
     val longConversationEnabled by vm.longConversationEnabled.collectAsStateWithLifecycle()
     val delayReplyEnabled by vm.delayReplyEnabled.collectAsStateWithLifecycle()
@@ -1528,17 +1534,23 @@ fun SessionDetailScreen(
                                         )
                                         OutlinedButton(onClick = { showUserPersonaDialog = true }) {
                                             Text(
-                                                text = if (userPersona.isBlank()) userPersonaUnset
-                                                       else userPersonaSetFmt.format(userPersona.length),
+                                                text = when {
+                                                    userPersona.isNotBlank() -> userPersonaSetFmt.format(userPersona.length)
+                                                    !personaMacros.isNullOrEmpty() -> stringResource(R.string.persona_macros)
+                                                    else -> userPersonaUnset
+                                                },
                                                 style = MaterialTheme.typography.labelMedium
                                             )
                                         }
                                     }
                                     if (showUserPersonaDialog) {
                                         UserPersonaEditorDialog(
+                                            session = s,
                                             currentPersona = userPersona,
-                                            onConfirm = { newText ->
+                                            currentMacros = personaMacros,
+                                            onConfirm = { newText, values ->
                                                 vm.userPersona.value = newText
+                                                if (values != null) vm.personaMacros.value = values
                                                 showUserPersonaDialog = false
                                             },
                                             onDismiss = { showUserPersonaDialog = false }
@@ -2510,27 +2522,67 @@ internal fun PlotOutlineEditorDialog(
  */
 @Composable
 internal fun UserPersonaEditorDialog(
+    session: Session,
     currentPersona: String,
-    onConfirm: (String) -> Unit,
+    currentMacros: Map<String, String>?,
+    onConfirm: (String, Map<String, String>?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var personaText by remember { mutableStateOf(currentPersona) }
+    var personaText by remember(session.id) { mutableStateOf(currentPersona) }
+    var values by remember(session.id, session.characterId) { mutableStateOf(currentMacros.orEmpty()) }
+    val cardId = session.characterId?.takeIf {
+        it.isNotBlank() && ServiceContainer.prefs.isLocalMode && session.hasCharacterChatSettings()
+    }
+    var detected by remember(cardId) { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(cardId) {
+        if (cardId == null) return@LaunchedEffect
+        val fallback = currentMacros.orEmpty().keys.toList()
+        detected = try {
+            when (val result = ServiceContainer.unified.getCharacter(cardId)) {
+                is Resource.Success -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    CardMacros.fields(result.data)
+                }
+                else -> fallback
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+    // 等角色卡读取完再打开表单，避免输入过程中插入字段、改变焦点。
+    val fields = if (cardId == null) emptyList() else detected ?: return
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sessions_detail_edit_user_persona), fontWeight = FontWeight.SemiBold) },
+        title = { Text(stringResource(R.string.life_shortcut_persona), fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    stringResource(R.string.sessions_detail_user_persona_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                if (fields.isNotEmpty()) {
+                    Text(stringResource(R.string.persona_macros), style = MaterialTheme.typography.titleSmall)
+                    fields.forEach { key ->
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = values[key].orEmpty(),
+                            onValueChange = { values = values + (key to it) },
+                            label = { Text(if (key == "user") stringResource(R.string.persona_macro_user) else "{{$key}}") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    Text(
+                        stringResource(R.string.sessions_detail_user_persona_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = personaText,
                     onValueChange = { personaText = it },
-                    label = { Text(stringResource(R.string.sessions_detail_user_persona_hint)) },
+                    label = { Text(stringResource(R.string.persona_background)) },
+                    placeholder = { Text(stringResource(R.string.sessions_detail_user_persona_hint)) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 160.dp, max = 320.dp),
@@ -2542,9 +2594,12 @@ internal fun UserPersonaEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (personaText.isNotEmpty()) {
+                    if (personaText.isNotEmpty() || fields.any { !values[it].isNullOrEmpty() }) {
                         OutlinedButton(
-                            onClick = { personaText = "" }
+                            onClick = {
+                                personaText = ""
+                                values = values - fields.toSet()
+                            }
                         ) {
                             Text(stringResource(R.string.sessions_detail_plot_outline_clear))
                         }
@@ -2559,7 +2614,10 @@ internal fun UserPersonaEditorDialog(
             }
         },
         confirmButton = {
-            androidx.compose.material3.TextButton(onClick = { onConfirm(personaText.trim()) }) {
+            androidx.compose.material3.TextButton(onClick = {
+                val edited = values.mapValues { it.value.trim() }.filterValues { it.isNotBlank() }
+                onConfirm(personaText.trim(), edited.takeIf { it != currentMacros.orEmpty() })
+            }) {
                 Text(stringResource(R.string.common_confirm))
             }
         },

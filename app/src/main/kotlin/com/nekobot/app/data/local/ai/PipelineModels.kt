@@ -64,6 +64,7 @@ class PipelineContext(
     /** 角色运行时本轮上下文 */
     var characterTurn: CharacterTurnContext? = null
     var sceneTurn: SceneTurn? = null
+    var cardMacros: com.nekobot.app.data.model.CardMacros? = null
     var characterLife: com.nekobot.app.data.model.CharacterLife? = null
 
     // === PromptStack ===
