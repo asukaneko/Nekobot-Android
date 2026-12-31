@@ -2,6 +2,46 @@
 
 本文件记录 Nekobot Android 应用的版本变更。
 
+## v0.9.7 - 2026-12-31
+
+### 新增
+
+- 新增视觉小说模式：聊天左滑进入，支持逐字显示、分页翻页、自动播放、剧情选项、语音与口型同步、背景与立绘调整，并可导入 Live2D 模型联动表情动作。
+- 视觉小说支持实时语音通话（字幕、表情与口型联动、麦克风门控、挂断重连），以及语音跨页播放与重播。
+- 新增 MOSS 平台支持：接入 TTS、语音识别、图片生成与 MOSS-Live 实时语音，并内置模型与音色预设。
+- 角色卡 AI 生成支持 ReAct 联网搜索，展示实时推理进度，异常时自动回退为普通生成。
+- 记忆筛选支持按角色筛选与多标签组合筛选，提供角色徽章、标签 Chip 与搜索词高亮。
+- 候选回复支持状态快照回放：切换或重抽候选时同步恢复角色状态、关系、剧情节点与记忆，分叉会话保留候选与剧情分支。
+- 支持多开场白绑定：可为开场白设置标题、场景与初始关系，并在角色详情或新建会话时切换、随机选择。
+- 新增定向重抽、续写与角色卡试聊，支持导出酒馆 Character Card V2/V3 JSON 与 PNG 角色卡。
+- 新增角色扮演场景栏，支持编辑、锁定、隐藏与自定义场景字段、自动评估及历史场景载入。
+- 聊天新增角色会话设置面板，集中配置用户人设、角色状态、延迟回复、剧情模式、回复风格、TTS 与主动聊天。
+
+### 修复
+
+- 修复 Live2D 在旧版 WebView 或超大贴图下的兼容性问题，细化运行时、GPU、贴图与模型加载错误提示，并处理超时与渲染进程退出。
+- 修复编辑消息或切换候选后旧语音未失效、备用开场白与角色扩展状态无法显式清空的问题。
+
+### 优化
+
+- 视觉小说首次进入增加滑入过渡动画，避免背景亮度叠加变化。
+
+### English
+
+- Added Visual Novel mode: swipe left in chat to enter, with typewriter text, paging, auto-play, story choices, voice and lip-sync, background and sprite controls, plus Live2D model import with expression and motion linking.
+- Visual Novel now supports real-time voice calls (linked subtitles, expressions, and lip-sync, microphone gating, hang-up and reconnect), as well as cross-page voice playback and replay.
+- Added MOSS platform support for TTS, speech recognition, image generation, and MOSS-Live real-time voice, with built-in model and voice presets.
+- Character card AI generation now supports ReAct web search with live reasoning progress and automatic fallback to standard generation on errors.
+- Memory filtering now supports filtering by character and multi-tag combinations, with character badges, tag chips, and search-term highlighting.
+- Reply candidates now support state snapshot replay: switching or rerolling candidates restores character state, relationships, plot nodes, and memories, while branching conversations preserves candidates and plot branches.
+- Added multi-greeting bindings: set a title, scene, and initial relationships for greetings, and switch or randomize them in character details or the new chat dialog.
+- Added directed reroll, continuation, and character card test chat, plus export to Tavern Character Card V2/V3 JSON and PNG cards.
+- Added a roleplay scene bar with editable, lockable, hidable, and custom scene fields, automatic evaluation, and saved scene history.
+- Added a character chat settings panel in chat for user persona, character runtime state, reply delay, plot mode, reply style, TTS, and proactive messaging.
+- Fixed Live2D compatibility on older WebView versions and with oversized textures, detailed runtime, GPU, texture, and model loading errors, and handled timeouts and renderer process exits.
+- Fixed stale audio remaining valid after editing a message or switching candidates, and allowed alternate greetings and character extension state to be explicitly cleared.
+- Added a slide-in transition when first entering Visual Novel mode without brightness layering changes.
+
 ## v0.9.6 - 2026-12-27
 
 ### 新增
