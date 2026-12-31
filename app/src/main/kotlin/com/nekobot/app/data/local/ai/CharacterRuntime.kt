@@ -130,7 +130,8 @@ class CharacterRuntime(
         recentMessages: List<Map<String, String>> = emptyList(),
         allowSharedMemory: Boolean = true,
         fusedCompanion: Boolean = false,
-        sceneTurn: SceneTurn? = null
+        sceneTurn: SceneTurn? = null,
+        characterLife: com.nekobot.app.data.model.CharacterLife? = null
     ): CharacterTurnContext {
         // 1. 读取角色卡
         val profile = getProfile(identity)
@@ -139,7 +140,17 @@ class CharacterRuntime(
         val state = getOrCreateState(identity, profile)
         ensureCurrentActivity(state)
         sceneTurn?.history = recentMessages.takeLast(8)
-        val projected = sceneTurn?.project(state) ?: state
+        // 旧心跳把内部计时和动作直接放进了场景。仅投影本轮有效动作，场景栏的明确设定优先。
+        val current = if (characterLife == null) state else state.copy(scene = state.scene.toMutableMap().apply {
+            keys.removeAll { it.startsWith("life_sim_") }
+            if (get("activity_source") == "heartbeat_ai") {
+                remove("current_activity")
+                remove("activity_source")
+            }
+            if (characterLife.enabled) characterLife.fields[com.nekobot.app.data.model.LifeField.ACTIVITY]
+                ?.let { put("current_activity", it) }
+        })
+        val projected = sceneTurn?.project(current) ?: current
 
         // 3. 读取或创建关系
         val relationship = getOrCreateRelationship(identity, profile)
@@ -218,13 +229,18 @@ class CharacterRuntime(
         if (afterAnText.isNotBlank()) {
             promptStack.add("world_book.after_an", afterAnText, priority = PromptStack.Priority.WORLD_BOOK + 1)
         }
+        if (characterLife?.enabled == true) {
+            promptStack.add("character.life_sim", LifeSimulator.prompt(characterLife),
+                priority = PromptStack.Priority.CHARACTER_MEMORIES, scope = "turn")
+        }
         // MemoryFS 结构化记忆注入（按类别分组：【用户人格】【角色人格】等）
         if (allowSharedMemory && memoryFS != null) {
             try {
                 val memoryContext = memoryFS.buildPromptContext(
                     characterId = identity.characterId,
                     targetId = identity.targetId,
-                    conversationId = chatRequest.conversationId
+                    conversationId = chatRequest.conversationId,
+                    includeLife = characterLife == null
                 )
                 if (memoryContext.isNotBlank()) {
                     promptStack.add("memory_fs", memoryContext, priority = PromptStack.Priority.CHARACTER_MEMORIES)

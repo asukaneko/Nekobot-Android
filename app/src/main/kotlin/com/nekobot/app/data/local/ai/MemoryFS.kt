@@ -126,7 +126,8 @@ class MemoryFS(
     suspend fun buildPromptContext(
         characterId: String,
         targetId: String,
-        conversationId: String = ""
+        conversationId: String = "",
+        includeLife: Boolean = true
     ): String {
         val parts = mutableListOf<String>()
 
@@ -164,7 +165,7 @@ class MemoryFS(
                 }
 
                 // life_sim：当前会话，倒序取最新 5 条
-                val lifeSim = memoryDao.listByCharacterCategoryAndConversation(
+                val lifeSim = if (!includeLife) emptyList() else memoryDao.listByCharacterCategoryAndConversation(
                     characterId, "life_sim", conversationId, MAX_LIFE_SIM_INJECT
                 )
                 if (lifeSim.isNotEmpty()) {

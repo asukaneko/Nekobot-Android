@@ -42,6 +42,7 @@ enum class PortableDataCategory(
         listOf(
             "local_workspace_sets",
             "local_sessions",
+            "character_life",
             "local_messages",
             "local_message_variants",
             "local_agent_runs",

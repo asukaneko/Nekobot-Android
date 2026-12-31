@@ -7,11 +7,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import com.nekobot.app.R
 import com.nekobot.app.data.model.Session
@@ -52,32 +55,36 @@ class CharacterChatSettingsUiTest {
         fun entry(id: Int) = compose.onNodeWithText(label(id))
         compose.onNodeWithContentDescription(label(R.string.chat_more_actions)).performClick()
         compose.waitUntil(5000) {
-            compose.onAllNodesWithText(label(R.string.chat_character_settings)).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText(label(R.string.life_shortcut_settings)).fetchSemanticsNodes().isNotEmpty()
         }
-        entry(R.string.sessions_detail_runtime_state).assertIsDisplayed()
-        entry(R.string.sessions_detail_user_persona).assertIsDisplayed().performClick()
+        compose.onNode(hasText(label(R.string.life_shortcut_state)) and hasClickAction()).assertIsDisplayed()
+        entry(R.string.life_journal).assertDoesNotExist()
+        entry(R.string.sessions_detail_delay_reply).assertDoesNotExist()
+        entry(R.string.chat_plot_mode).assertDoesNotExist()
+        entry(R.string.life_shortcut_persona).assertIsDisplayed().performClick()
         compose.onNodeWithText("demo").performTextReplacement("")
         entry(R.string.common_confirm).performClick()
         compose.runOnIdle { assertEquals(UpdateSessionRequest(userPersona = ""), lastChange) }
+        entry(R.string.life_shortcut_settings).performClick()
         entry(R.string.sessions_detail_delay_reply).performClick().assertIsOn()
         entry(R.string.sessions_detail_delay_reply).assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.sessions_detail_delay_reply_seconds, DEFAULT_DELAY_REPLY_SECONDS)).performClick()
         entry(R.string.common_confirm).performClick()
         compose.runOnIdle { assertEquals(UpdateSessionRequest(delayReplyDelaySeconds = DEFAULT_DELAY_REPLY_SECONDS), lastChange) }
-        entry(R.string.chat_character_tts).performClick().assertIsOn()
-        entry(R.string.chat_character_voice_options).performClick()
+        entry(R.string.chat_character_tts).performScrollTo().performClick().assertIsOn()
+        entry(R.string.chat_character_voice_options).performScrollTo().performClick()
         compose.waitUntil(5000) {
             compose.onAllNodesWithText(label(R.string.sessions_detail_voice)).fetchSemanticsNodes().isNotEmpty()
         }
         entry(R.string.common_cancel).performClick()
-        entry(R.string.chat_character_proactive).performClick().assertIsOn()
-        entry(R.string.chat_character_interval).performClick()
+        entry(R.string.chat_character_proactive).performScrollTo().performClick().assertIsOn()
+        entry(R.string.chat_character_interval).performScrollTo().performClick()
         entry(R.string.sessions_detail_duration_30m).performClick()
         entry(R.string.common_confirm).performClick()
         compose.runOnIdle { assertEquals(30, lastChange?.proactiveChat?.asJsonObject?.get("interval_minutes")?.asInt) }
-        entry(R.string.chat_plot_mode).performClick().assertIsOn()
+        entry(R.string.chat_plot_mode).performScrollTo().performClick().assertIsOn()
         entry(R.string.chat_plot_realtime_sync).assertIsDisplayed()
-        entry(R.string.chat_plot_mode).performClick()
+        entry(R.string.chat_plot_mode).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(plotModeUpdate(false), lastChange) }
     }
 }

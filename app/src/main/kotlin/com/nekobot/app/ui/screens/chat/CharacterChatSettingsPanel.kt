@@ -5,6 +5,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -12,10 +17,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -23,6 +35,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,8 +45,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.nekobot.app.R
@@ -40,6 +63,7 @@ import com.nekobot.app.ServiceContainer
 import com.nekobot.app.data.model.Session
 import com.nekobot.app.data.model.UpdateSessionRequest
 import com.nekobot.app.data.repository.Resource
+import com.nekobot.app.ui.components.NekoDetailTopBar
 import com.nekobot.app.ui.components.NekoDialog
 import com.nekobot.app.ui.screens.sessions.CharacterRuntimeState
 import com.nekobot.app.ui.screens.sessions.PlotOutlineEditorDialog
@@ -51,7 +75,7 @@ import com.nekobot.app.ui.screens.sessions.UserPersonaEditorDialog
 import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
 
-private enum class CharacterEditor { PERSONA, STATE, DELAY, STYLE, OUTLINE, TTS, INTERVAL }
+private enum class CharacterEditor { PERSONA, STATE, LIFE, LIFE_SETTINGS, DELAY, STYLE, OUTLINE, TTS, INTERVAL }
 
 @Composable
 internal fun CharacterChatSettingsPanel(
@@ -60,65 +84,73 @@ internal fun CharacterChatSettingsPanel(
     onSave: (UpdateSessionRequest) -> Unit
 ) {
     var editor by remember(session.id) { mutableStateOf<CharacterEditor?>(null) }
-    val delayAvailable = session.canConfigureDelay(ServiceContainer.prefs.isLocalMode)
+    val local = ServiceContainer.prefs.isLocalMode
+    val canReadLife = local && !session.characterId.isNullOrBlank() && session.archived != true &&
+        !com.nekobot.app.data.local.TemporarySession.isTemporary(session)
     val seconds = normalizeDelayReplySeconds(session.delayReplyDelaySeconds)
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.43f)
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
-            Row {
-                SettingsLink(stringResource(R.string.sessions_detail_user_persona), enabled, Icons.Filled.AccountCircle) {
-                    editor = CharacterEditor.PERSONA
-                }
-                SettingsLink(stringResource(R.string.sessions_detail_runtime_state), true, Icons.Filled.FavoriteBorder) {
-                    editor = CharacterEditor.STATE
-                }
+    var settings by remember(session.id) { mutableStateOf(false) }
+
+    Row(Modifier.fillMaxWidth()) {
+        CharacterShortcut(R.string.life_shortcut_persona, Icons.Outlined.PersonOutline, enabled) {
+            editor = CharacterEditor.PERSONA
+        }
+        CharacterShortcut(R.string.life_shortcut_state, Icons.Outlined.FavoriteBorder) {
+            editor = CharacterEditor.STATE
+        }
+        if (canReadLife) {
+            CharacterShortcut(R.string.life_journal, Icons.Outlined.AutoStories) {
+                editor = CharacterEditor.LIFE
             }
-            Row {
-                if (delayAvailable) {
-                    SettingsToggle(R.string.sessions_detail_delay_reply, session.delayReplyEnabled == true, enabled) {
+        }
+        CharacterShortcut(R.string.life_shortcut_settings, Icons.Outlined.Tune) { settings = true }
+    }
+
+    if (settings) {
+        CharacterDetailPage(stringResource(R.string.life_shortcut_settings), { settings = false }) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                if (canReadLife) {
+                    SettingsLink(stringResource(R.string.life_settings), enabled, Icons.Outlined.AutoStories) {
+                        editor = CharacterEditor.LIFE_SETTINGS
+                    }
+                    SettingsDivider()
+                }
+                if (session.canConfigureDelay(local)) {
+                    SettingsToggle(R.string.sessions_detail_delay_reply, Icons.Outlined.Timer,
+                        session.delayReplyEnabled == true, enabled) {
                         onSave(UpdateSessionRequest(delayReplyEnabled = it, delayReplyDelaySeconds = seconds))
                     }
+                    if (session.delayReplyEnabled == true) {
+                        SettingsLink(stringResource(R.string.sessions_detail_delay_reply_seconds, seconds), enabled) {
+                            editor = CharacterEditor.DELAY
+                        }
+                    }
+                    SettingsDivider()
                 }
-                SettingsToggle(R.string.chat_plot_mode, session.plotMode == true, enabled) {
+                SettingsToggle(R.string.chat_plot_mode, Icons.Outlined.Movie, session.plotMode == true, enabled) {
                     onSave(plotModeUpdate(it))
                 }
-            }
-            Row {
-                SettingsToggle(R.string.chat_character_tts, session.ttsOn, enabled) {
-                    onSave(UpdateSessionRequest(ttsConfig = session.ttsSettings(enabled = it)))
-                }
-                SettingsToggle(R.string.chat_character_proactive, session.proactiveOn, enabled) {
-                    onSave(UpdateSessionRequest(proactiveChat = session.proactiveSettings(enabled = it)))
-                }
-            }
-            if (delayAvailable && session.delayReplyEnabled == true) {
-                Row {
-                    SettingsLink(stringResource(R.string.sessions_detail_delay_reply_seconds, seconds), enabled) {
-                        editor = CharacterEditor.DELAY
-                    }
-                }
-            }
-            if (session.plotMode == true) {
-                Row {
-                    SettingsToggle(R.string.chat_plot_realtime_sync, session.plotRealTimeSync == true, enabled) {
+                if (session.plotMode == true) {
+                    SettingsToggle(R.string.chat_plot_realtime_sync, null, session.plotRealTimeSync == true, enabled) {
                         onSave(UpdateSessionRequest(plotRealTimeSync = it))
                     }
-                }
-                Row {
                     SettingsLink(stringResource(R.string.sessions_detail_reply_style), enabled) { editor = CharacterEditor.STYLE }
                     SettingsLink(stringResource(R.string.sessions_detail_plot_outline), enabled) { editor = CharacterEditor.OUTLINE }
                 }
-            }
-            if (session.ttsOn || session.proactiveOn) {
-                Row {
-                    if (session.ttsOn) {
-                        SettingsLink(stringResource(R.string.chat_character_voice_options), enabled) { editor = CharacterEditor.TTS }
-                    }
-                    if (session.proactiveOn) {
-                        SettingsLink(stringResource(R.string.chat_character_interval), enabled) { editor = CharacterEditor.INTERVAL }
-                    }
+                SettingsDivider()
+                SettingsToggle(R.string.chat_character_tts, Icons.Outlined.RecordVoiceOver, session.ttsOn, enabled) {
+                    onSave(UpdateSessionRequest(ttsConfig = session.ttsSettings(enabled = it)))
+                }
+                if (session.ttsOn) {
+                    SettingsLink(stringResource(R.string.chat_character_voice_options), enabled) { editor = CharacterEditor.TTS }
+                }
+                SettingsDivider()
+                SettingsToggle(R.string.chat_character_proactive, Icons.Outlined.ChatBubbleOutline, session.proactiveOn, enabled) {
+                    onSave(UpdateSessionRequest(proactiveChat = session.proactiveSettings(enabled = it)))
+                }
+                if (session.proactiveOn) {
+                    SettingsLink(stringResource(R.string.chat_character_interval), enabled) { editor = CharacterEditor.INTERVAL }
                 }
             }
         }
@@ -136,6 +168,10 @@ internal fun CharacterChatSettingsPanel(
             { save(UpdateSessionRequest(plotChoiceStyle = it)) }, dismiss)
         CharacterEditor.OUTLINE -> PlotOutlineEditorDialog(session.plotOutline.orEmpty(),
             { save(UpdateSessionRequest(plotOutline = it)) }, dismiss)
+        CharacterEditor.LIFE -> if (canReadLife) CharacterLifeJournal(session, enabled, dismiss)
+        CharacterEditor.LIFE_SETTINGS -> if (canReadLife) CharacterLifeDialog(
+            requireNotNull(session.id), onAdvanced = { editor = CharacterEditor.LIFE }, dismiss = dismiss
+        )
         CharacterEditor.STATE -> RuntimeStateDialog(requireNotNull(session.id), dismiss)
         CharacterEditor.DELAY -> {
             var value by remember { mutableIntStateOf(seconds) }
@@ -170,33 +206,91 @@ internal fun CharacterChatSettingsPanel(
 }
 
 @Composable
-private fun RowScope.SettingsToggle(label: Int, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+private fun RowScope.CharacterShortcut(label: Int, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    Column(
+        Modifier.weight(1f).clickable(enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+        Icon(icon, null, Modifier.size(24.dp), tint = color)
+        Text(stringResource(label), style = MaterialTheme.typography.labelMedium, color = color,
+            textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+internal fun CharacterDetailPage(
+    title: String,
+    dismiss: () -> Unit,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        val lightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { window ->
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = lightSurface
+                    isAppearanceLightNavigationBars = lightSurface
+                }
+            }
+        }
+        CompositionLocalProvider(LocalContext provides context, LocalConfiguration provides configuration) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                androidx.compose.foundation.layout.Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+                    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+                        NekoDetailTopBar(title, dismiss, actions = actions)
+                        content()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(Modifier.padding(start = 40.dp, top = 8.dp, bottom = 8.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+}
+
+@Composable
+private fun RowScope.SettingTitle(label: String, icon: ImageVector?, enabled: Boolean) {
+    if (icon != null) {
+        Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Text(label, Modifier.weight(1f).padding(start = if (icon == null) 40.dp else 16.dp, end = 8.dp),
+        style = if (icon == null) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+        color = if (enabled && icon != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun SettingsToggle(label: Int, icon: ImageVector?, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.weight(1f).heightIn(min = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange).padding(horizontal = 10.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+        SettingTitle(stringResource(label), icon, enabled)
         Switch(checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
 @Composable
-private fun RowScope.SettingsLink(
-    label: String, enabled: Boolean, icon: ImageVector? = null, onClick: () -> Unit
-) {
+private fun SettingsLink(label: String, enabled: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
     Row(
-        Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = color)
-        Text(label,
-            Modifier.weight(1f), color = color, style = MaterialTheme.typography.labelLarge)
-        Text("›", color = color, style = MaterialTheme.typography.titleLarge)
+        SettingTitle(label, icon, enabled)
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -259,12 +259,11 @@ class LocalMemoryService(
     }
 
     override suspend fun search(identity: CharacterIdentity, content: String, limit: Int): List<CharacterMemory> {
-        if (content.isBlank()) {
-            return memoryDao.listByCharacterAndTarget(identity.characterId, identity.targetId, limit)
-                .map { entityToMemory(it) }
-        }
-        return memoryDao.search(identity.characterId, identity.targetId, content, limit)
-            .map { entityToMemory(it) }
+        val matches = if (content.isBlank()) {
+            memoryDao.listByCharacterAndTarget(identity.characterId, identity.targetId, limit)
+        } else memoryDao.search(identity.characterId, identity.targetId, content, limit)
+        // 生活片段只通过本会话生活档案注入，不参与跨会话的反应规划。
+        return matches.filterNot { it.category == "life_sim" }.map { entityToMemory(it) }
     }
 
     override suspend fun extractIfNeeded(

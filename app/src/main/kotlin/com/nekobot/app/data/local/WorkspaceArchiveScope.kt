@@ -41,6 +41,7 @@ internal class ProjectArchiveScope(val id: String) {
     fun predicate(table: String): String = when (table) {
         "local_workspace_sets" -> "id = ?"
         "local_sessions" -> "workspace_set_id = ?"
+        "character_life" -> "sessionId IN ($sessions)"
         "local_characters" -> "id IN (SELECT character_id FROM local_sessions WHERE workspace_set_id = ?)"
         "local_subagent_messages", "local_subagent_tool_calls" ->
             "task_id IN (SELECT task_id FROM local_subagent_tasks WHERE session_id IN ($sessions))"

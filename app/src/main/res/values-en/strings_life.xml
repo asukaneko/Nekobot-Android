@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_title">Character life</string>
+    <string name="life_enable">Simulate daily life</string>
+    <string name="life_real">Real time</string>
+    <string name="life_story">Story time</string>
+    <string name="life_manual">Manual</string>
+    <string name="life_real_hint">Up to two updates while away and one when you return.</string>
+    <string name="life_story_hint">Follows scene time. Without a time set, updates every 6 turns.</string>
+    <string name="life_manual_hint">Updates only when you tap Advance, even with real-time sync on.</string>
+    <string name="life_cost">Updates use your chat model.</string>
+    <string name="life_advance">Advance</string>
+    <string name="life_hours">%1$d h</string>
+    <string name="life_day">1 day</string>
+    <string name="life_pending">Generating an update…</string>
+    <string name="life_failed">Could not advance. Check your chat model and retry.</string>
+    <string name="life_settings_failed">Could not access settings. Try again.</string>
+    <string name="life_activity">Currently</string>
+    <string name="life_routine">Routine</string>
+    <string name="life_schedule">Schedule</string>
+    <string name="life_short">Short-term goal</string>
+    <string name="life_long">Long-term goal</string>
+    <string name="life_hobbies">Hobbies</string>
+    <string name="life_relations">Relationships</string>
+    <string name="life_anticipation">Looking forward to</string>
+    <string name="life_promise">Open plans together</string>
+    <string name="life_recent">Recent experiences</string>
+    <string name="life_shortcut_persona">Persona</string>
+    <string name="life_shortcut_state">Status</string>
+    <string name="life_shortcut_settings">Settings</string>
+    <string name="life_journal">Journal</string>
+    <string name="life_settings">Life settings</string>
+    <string name="life_timeline">Timeline</string>
+    <string name="life_profile">Profile</string>
+    <string name="life_paused">Simulation off</string>
+    <string name="life_empty">No entries yet</string>
+    <string name="life_empty_profile">No profile yet</string>
+    <string name="life_empty_story">Entries start with your next chat</string>
+    <string name="life_empty_real">New entries will appear here</string>
+    <string name="life_turn">Turn %1$s</string>
+    <string name="life_elapsed">%1$s h elapsed</string>
+    <string name="life_unavailable">Could not load journal</string>
+</resources>

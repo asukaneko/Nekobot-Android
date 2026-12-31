@@ -3180,7 +3180,6 @@ private fun ModernChatActionPanel(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (characterSession != null) {
-                item { ModernSectionTitle(stringResource(R.string.chat_character_settings)) }
                 item(key = "character_settings_${characterSession.id}") {
                     CharacterChatSettingsPanel(
                         session = characterSession,

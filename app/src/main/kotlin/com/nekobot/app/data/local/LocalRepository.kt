@@ -157,6 +157,8 @@ import com.nekobot.app.data.model.BindCharacterRequest
 import com.nekobot.app.data.model.CharacterPreset
 import com.nekobot.app.data.model.GreetingOption
 import com.nekobot.app.data.model.GreetingProfileCodec
+import com.nekobot.app.data.model.CharacterLife
+import com.nekobot.app.data.model.LifeClock
 import com.nekobot.app.data.model.RoleplayScene
 import com.nekobot.app.data.local.db.LocalStateSnapshotEntity
 import com.nekobot.app.data.local.ai.CharacterState
@@ -2889,14 +2891,7 @@ class LocalRepository(
         if (proactiveChat != null) {
             scheduleProactiveSession(updated)
         }
-        // 剧情模式 / 同步现实时间 / 归档状态 / 继承角色能力变化时，
-        // 同步「角色自我生活」后台静默心跳（继承开关决定 Agent 会话是否有资格运行）
-        if (
-            plotMode != null ||
-            plotRealTimeSync != null ||
-            archived != null ||
-            inheritCharacter != null
-        ) {
+        if (archived != null || inheritCharacter != null) {
             scheduleLifeSimSession(updated)
         }
         // 开启「继承完整角色能力」时补齐角色开场白与关系状态初始化。
@@ -3314,217 +3309,57 @@ class LocalRepository(
                         }
                     }
                 LocalAutomationScheduler.TYPE_LIFE_SIM ->
-                    sessionDao.getById(targetId)?.let {
-                        if (lifeSimEligible(it)) {
-                            scheduleLifeSimSession(it, appendAfterCurrent = true)
-                        } else {
-                            automationScheduler?.cancelLifeSim(it.id)
-                        }
-                    }
+                    sessionDao.getById(targetId)?.let { scheduleLifeSimSession(it, appendAfterCurrent = true) }
             }
         }
 
-    // ==================== 同步现实时间：角色自我生活（life_sim）====================
+    // ==================== 角色生活 ====================
 
-    /**
-     * 会话是否应该运行「角色自我生活」静默心跳：
-     * 剧情模式 + 同步现实时间开启、非 Agent 会话（或 Agent 会话开启了继承完整角色能力）、
-     * 已绑定角色且未归档。
-     */
-    private fun lifeSimEligible(session: LocalSessionEntity): Boolean =
-        !session.companionMode && session.plotMode &&
-            session.plotRealTimeSync &&
-            !session.archived &&
-            (!session.sessionMode.equals("agent", ignoreCase = true) || session.inheritCharacter) &&
-            !session.characterId.isNullOrBlank()
+    private val characterLife by lazy {
+        CharacterLifeStore(db, scenes) { id, messages ->
+            val execution = executeChatOnceViaQueue(messages, requestTag = id)
+            val result = execution.value
+            val usage = resolveLocalTokenUsage(result.usage, messages, result.content)
+            appendTokenUsageRecord(
+                sessionId = id, model = execution.model.name, actualModel = execution.model.model,
+                inputTokens = usage.inputTokens, outputTokens = usage.outputTokens,
+                timestamp = nowIsoTimestamp(), source = "life_sim",
+                purpose = TokenStatsManager.PURPOSE_HEARTBEAT, estimated = usage.estimated
+            )
+            result.content
+        }
+    }
 
-    /**
-     * 「同步现实时间」后台静默心跳调度。
-     *
-     * 对齐原仓库 `_toggle_life_sim_heartbeat` + `SessionHeartbeatManager`：
-     * 开启同步现实时间的会话注册一条静默定时任务，按 [LifeSimulator.effectiveIntervalMinutes]
-     * 在后台生成角色独处时的生活片段（不向会话发送任何消息，也就不打扰用户）。
-     *
-     * 间隔随会话闲置时长按二进制指数增长（对齐原仓库退避策略），用户重新发言后回到基线，
-     * 避免长时间无人时持续消耗 token。
-     *
-     * 基线与主动聊天不同：只看上次生成时间，用户是否在场不影响节奏
-     * （用户活跃时聊天链路的懒触发会命中同一个时间戳，两边不会重复生成）。
-     */
+    fun observeLifeJournal(id: String, characterId: String) = characterLife.observeJournal(id, characterId)
+
+    suspend fun readLife(id: String): CharacterLife = withContext(Dispatchers.IO) {
+        characterLife.read(requireNotNull(sessionDao.getById(id)))
+    }
+
+    suspend fun configureLife(id: String, enabled: Boolean, clock: LifeClock) = withContext(Dispatchers.IO) {
+        characterLife.configure(id, enabled, clock)
+        scheduleLifeSimSession(requireNotNull(sessionDao.getById(id)))
+    }
+
+    suspend fun advanceLife(id: String, hours: Int): Boolean = withContext(Dispatchers.IO) {
+        characterLife.advance(id, hours = hours) != null
+    }
+
     private suspend fun scheduleLifeSimSession(
         session: LocalSessionEntity,
         replaceExisting: Boolean = true,
-        appendAfterCurrent: Boolean = false,
-        now: Instant = Instant.now()
+        appendAfterCurrent: Boolean = false
     ) {
-        if (!lifeSimEligible(session)) {
-            automationScheduler?.cancelLifeSim(session.id)
-            return
-        }
-        val characterId = session.characterId ?: return
-        val scene = try {
-            com.nekobot.app.data.local.ai.LocalCharacterStateRepository(db.characterStateDao())
-                .get(characterId, session.id)?.scene
-        } catch (e: Exception) {
-            LocalLogger.w(TAG, R.string.log_repo_scene_read_failed, e.message)
-            null
-        }
-        val lastRun = scene?.get(com.nekobot.app.data.local.ai.LifeSimulator.SCENE_KEY_LAST_RUN) as? String
-        val baseline = parseStoredInstant(lastRun)
-        val intervalMinutes = com.nekobot.app.data.local.ai.LifeSimulator
-            .effectiveIntervalMinutes(com.nekobot.app.data.local.ai.LifeSimulator.sceneBackoff(scene))
-        val dueAt = baseline?.plusSeconds(intervalMinutes * 60L)
-            ?: now
-        automationScheduler?.scheduleLifeSim(
-            sessionId = session.id,
-            dueAt = dueAt,
-            replaceExisting = replaceExisting,
-            appendAfterCurrent = appendAfterCurrent,
-            now = now
-        )
+        val due = characterLife.dueAt(session)
+        // 结束当前链时无需取消正在执行的 Worker。
+        if (due == null && appendAfterCurrent) return
+        automationScheduler?.scheduleLifeSim(session.id, due, replaceExisting, appendAfterCurrent)
     }
 
-    /**
-     * 后台静默心跳执行入口：生成一次角色生活片段。
-     * 静默（notify=false）——原仓库 life_sim 心跳同样不向会话发消息。
-     */
-    suspend fun executeLifeSim(sessionId: String): AutomationExecutionResult =
-        withContext(Dispatchers.IO) {
-            val session = sessionDao.getById(sessionId)
-                ?: return@withContext AutomationExecutionResult("角色生活", notify = false)
-            if (!lifeSimEligible(session)) {
-                return@withContext AutomationExecutionResult(session.name, notify = false)
-            }
-            val character = session.characterId?.let { characterDao.getById(it) }
-                ?: return@withContext AutomationExecutionResult(session.name, notify = false)
-            val model = aiModelDao.getActiveByPurpose("chat") ?: aiModelDao.getActive()
-            if (model == null) {
-                com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_repo_life_sim_no_model)
-                return@withContext AutomationExecutionResult(session.name, notify = false)
-            }
-            val activity = runLifeSimIfDue(session, character, model)
-            AutomationExecutionResult(
-                title = session.characterName?.takeIf(String::isNotBlank) ?: session.name,
-                content = activity,
-                sessionId = sessionId,
-                notify = false
-            )
-        }
-
-    /**
-     * 生成一次角色生活片段（life_sim）并写入 MemoryFS，更新
-     * `life_sim_last_run` / `current_activity` / 退避计数。
-     *
-     * 两条触发路径共用：
-     * 1. 聊天前懒触发——用户发消息时若已超过间隔则补生成；
-     * 2. 后台静默心跳——WorkManager 定时触发（见 [scheduleLifeSimSession]）。
-     *
-     * 间隔按二进制指数退避增长（对齐原仓库 SessionHeartbeatManager）：
-     * 用户在上次生成之后重新发言则退避归零，否则每次递增，最长 8 小时。
-     *
-     * @return 生成的活动标签；未到间隔、无角色或生成失败时为空字符串
-     */
-    private suspend fun runLifeSimIfDue(
-        session: LocalSessionEntity,
-        character: LocalCharacterEntity,
-        activeModel: LocalAiModelEntity
-    ): String {
-        val sessionId = session.id
-        if (character.id.isBlank() || sessionId.isBlank()) return ""
-
-        val stateRepo = com.nekobot.app.data.local.ai.LocalCharacterStateRepository(db.characterStateDao())
-        val state = stateRepo.get(character.id, sessionId)
-        val scene = state?.scene ?: emptyMap()
-        val lastRun = scene[com.nekobot.app.data.local.ai.LifeSimulator.SCENE_KEY_LAST_RUN] as? String
-        val backoff = com.nekobot.app.data.local.ai.LifeSimulator.sceneBackoff(scene)
-        if (!com.nekobot.app.data.local.ai.LifeSimulator.shouldTrigger(lastRun, backoff)) return ""
-
-        // 用户活跃判定：与上次生成时记录的用户活动时间比较（对齐原仓库 backoff 重置逻辑）
-        val latestUserAt = messageDao.latestUserBySession(sessionId)?.let {
-            parseStoredInstant(it.createdAt) ?: parseStoredInstant(it.timestamp)
-        }
-        val previousUserAt = parseStoredInstant(
-            scene[com.nekobot.app.data.local.ai.LifeSimulator.SCENE_KEY_LAST_USER_ACTIVITY] as? String
-        )
-        val userActiveSinceLastRun =
-            latestUserAt != null && (previousUserAt == null || latestUserAt.isAfter(previousUserAt))
-
-        // 构建角色卡文本（单字段截断，避免角色卡越长每次心跳 prompt 越大）
-        val profileText = buildString {
-            append("【角色名】${character.name}")
-            character.description?.takeIf { it.isNotBlank() }
-                ?.let { append("\n【描述】${it.take(LIFE_SIM_PROFILE_FIELD_CHARS)}") }
-            character.personality?.takeIf { it.isNotBlank() }
-                ?.let { append("\n【性格】${it.take(LIFE_SIM_PROFILE_FIELD_CHARS)}") }
-            character.scenario?.takeIf { it.isNotBlank() }
-                ?.let { append("\n【场景】${it.take(LIFE_SIM_PROFILE_FIELD_CHARS)}") }
-            character.systemPrompt?.takeIf { it.isNotBlank() }
-                ?.let { append("\n【系统提示词】${it.take(LIFE_SIM_PROFILE_FIELD_CHARS)}") }
-        }
-
-        // 收集最近用户消息（仅用于了解用户身份）
-        val recentMessages = listAiContextMessages(sessionId)
-            .filter { it.role == "user" }
-            .takeLast(5)
-            .map { it.content }
-
-        // 昼夜状态
-        val circadianState = com.nekobot.app.data.local.ai.TimeContext.buildCircadianState()
-
-        // 生成并持久化
-        val activity = com.nekobot.app.data.local.ai.LifeSimulator.generateAndPersist(
-            aiClient = aiClient,
-            activeModel = activeModel,
-            failoverExecutor = chatFailoverExecutor,
-            memoryDao = db.memoryDao(),
-            characterId = character.id,
-            conversationId = sessionId,
-            targetId = "local-user",
-            profileText = profileText,
-            circadianState = circadianState,
-            recentMessages = recentMessages
-        ) { input, output, model, actualModel, estimated ->
-            appendTokenUsageRecord(
-                sessionId = sessionId,
-                model = model,
-                actualModel = actualModel,
-                inputTokens = input,
-                outputTokens = output,
-                timestamp = nowIsoTimestamp(),
-                source = "life_sim",
-                purpose = com.nekobot.app.data.local.ai.TokenStatsManager.PURPOSE_HEARTBEAT,
-                estimated = estimated
-            )
-        }
-
-        // 更新 CharacterState.scene（life_sim_last_run + current_activity + 退避计数）
-        val currentState = state ?: com.nekobot.app.data.local.ai.CharacterState(
-            characterId = character.id,
-            scopeId = sessionId
-        )
-        val newScene = currentState.scene.toMutableMap().apply {
-            put("life_sim_last_run", java.time.LocalDateTime.now()
-                .format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME))
-            put(
-                com.nekobot.app.data.local.ai.LifeSimulator.SCENE_KEY_BACKOFF,
-                com.nekobot.app.data.local.ai.LifeSimulator.nextBackoff(backoff, userActiveSinceLastRun)
-            )
-            latestUserAt?.let {
-                put(
-                    com.nekobot.app.data.local.ai.LifeSimulator.SCENE_KEY_LAST_USER_ACTIVITY,
-                    it.toString()
-                )
-            }
-            if (activity.isNotBlank()) {
-                put("current_activity", activity)
-                put("activity_source", "heartbeat_ai")
-            }
-        }
-        currentState.scene = newScene
-        stateRepo.save(currentState)
-
-        com.nekobot.app.data.local.LocalLogger.i(TAG, R.string.log_repo_life_sim_done, activity)
-        return activity
+    suspend fun executeLifeSim(sessionId: String): AutomationExecutionResult = withContext(Dispatchers.IO) {
+        val activity = characterLife.advance(sessionId, background = true)
+        AutomationExecutionResult(ServiceContainer.getString(R.string.life_title),
+            content = activity.orEmpty(), sessionId = sessionId, notify = false)
     }
 
     private fun parseStoredInstant(raw: String?): Instant? {
@@ -8066,7 +7901,8 @@ class LocalRepository(
                     recentMessages = recentHistory,
                     allowSharedMemory = !session.usesCompanionMemory(),
                     fusedCompanion = session.companionMode,
-                    sceneTurn = sceneTurn
+                    sceneTurn = sceneTurn,
+                    characterLife = if (session.supportsLife()) characterLife.read(session) else null
                 )
             }.getOrNull()
             if (turn != null) {
@@ -8713,6 +8549,7 @@ class LocalRepository(
             }
         )
         val ctx = com.nekobot.app.data.local.ai.PipelineContext(chatRequest)
+        if (session.supportsLife()) ctx.characterLife = characterLife.read(session)
         ctx.metadata["session_mode"] = session.sessionMode
         if (session.inheritCharacter) ctx.metadata[META_INHERIT_CHARACTER] = true
         if (!session.companionMode && !session.companionMode && session.plotMode) ctx.metadata["plot_mode"] = true
@@ -9725,16 +9562,21 @@ class LocalRepository(
             }
         }
 
-        // === life_sim 懒触发（对齐原仓库静默心跳）===
-        // plot_mode + plot_realtime_sync 开启且非 agent 模式时，
-        // 检查距离上次 life_sim 生成的时间，超过阈值则补生成一次写入 MemoryFS。
-        // CharacterRuntime.beforeTurn 会从 MemoryFS 读取 life_sim 注入到 prompt。
-        // 后台定时触发（WorkManager 静默心跳）走同一个 [runLifeSimIfDue]。
-        if (lifeSimEligible(session) && character != null) {
+        if (session.supportsLife() && character != null) {
             try {
-                runLifeSimIfDue(session, character, activeModel)
+                // 重抽与主动消息只读现有生活，不能触发新的剧情轮次。
+                val life = characterLife.read(session)
+                ctx.characterLife = life
+                if (life.enabled && life.clock != LifeClock.MANUAL && !isVariantRegenerateTurn &&
+                    internalMetadata["is_heartbeat"] != true && !generationController.isStopped) {
+                    characterLife.advance(sessionId)
+                    ctx.characterLife = characterLife.read(session)
+                    if (life.clock == LifeClock.REAL) scheduleLifeSimSession(session)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_repo_life_sim_lazy_error, e.message, throwable = e)
+                LocalLogger.w(TAG, R.string.log_repo_life_sim_lazy_error, e.javaClass.simpleName)
             }
         }
 
@@ -13604,15 +13446,13 @@ ${AiOutputLanguage.directive()}
         private const val JM_REQUIRED_FREE_RESERVE = 128L * 1024L * 1024L
         private const val JM_MINIMUM_REMAINING_BYTES = 96L * 1024L * 1024L
 
-        /** life_sim 心跳 prompt 中角色卡单字段截断长度（对齐原仓库 200 字符） */
-        private const val LIFE_SIM_PROFILE_FIELD_CHARS = 200
 
         /** 首页问候引用角色记忆的条数上限（融合记忆 / 普通记忆） */
         private const val HOME_GREETING_COMPANION_LIMIT = 6
 
         /** 首页问候优先引用的普通角色记忆类别（顺序即优先级） */
         private val HOME_GREETING_MEMORY_CATEGORIES = listOf(
-            "user_persona", "recent_digest", "important_event", "character_persona", "timeline", "life_sim"
+            "user_persona", "recent_digest", "important_event", "character_persona", "timeline"
         )
 
         /** 场景开场白引用的最近对话轮数 */
@@ -13962,8 +13802,9 @@ ${AiOutputLanguage.directive()}
             // 2) 普通角色会话的记忆（按类别优先级取，避免问候里全是琐碎细节）
             runCatching {
                 val now = nowIso()
+                // 首页问候不属于特定会话，不能带出某条剧情分支的生活记录。
                 val rows = db.memoryDao().listByCharacter(characterId)
-                    .filter { it.type != "flash" }
+                    .filter { it.type != "flash" && it.category != "life_sim" }
                     .filter { it.expiresAt.isNullOrBlank() || it.expiresAt > now }
                 val picked = HOME_GREETING_MEMORY_CATEGORIES.flatMap { category ->
                     rows.filter { it.category == category }.sortedByDescending { it.importance }.take(2)

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_title">角色生活</string>
+    <string name="life_enable">開啟生活模擬</string>
+    <string name="life_real">現實時間</string>
+    <string name="life_story">劇情時間</string>
+    <string name="life_manual">手動推進</string>
+    <string name="life_real_hint">離線時最多產生兩段經歷，回來聊天時可補一段。</string>
+    <string name="life_story_hint">隨場景時間變化。未設時間時，每 6 輪對話推進一次。</string>
+    <string name="life_manual_hint">只在點按推進時產生，優先於現實時間同步。</string>
+    <string name="life_cost">產生經歷會使用聊天模型。</string>
+    <string name="life_advance">推進</string>
+    <string name="life_hours">%1$d 小時</string>
+    <string name="life_day">1 天</string>
+    <string name="life_pending">正在產生經歷…</string>
+    <string name="life_failed">無法推進，請檢查聊天模型後重試。</string>
+    <string name="life_settings_failed">無法讀寫生活設定，請重試。</string>
+    <string name="life_activity">正在做</string>
+    <string name="life_routine">日常作息</string>
+    <string name="life_schedule">近期行程</string>
+    <string name="life_short">短期目標</string>
+    <string name="life_long">長期目標</string>
+    <string name="life_hobbies">興趣愛好</string>
+    <string name="life_relations">人際關係</string>
+    <string name="life_anticipation">期待的事</string>
+    <string name="life_promise">未完成的約定</string>
+    <string name="life_recent">近期經歷</string>
+    <string name="life_shortcut_persona">我的人設</string>
+    <string name="life_shortcut_state">角色狀態</string>
+    <string name="life_shortcut_settings">對話設定</string>
+    <string name="life_journal">生活經歷</string>
+    <string name="life_settings">生活設定</string>
+    <string name="life_timeline">時間軸</string>
+    <string name="life_profile">生活檔案</string>
+    <string name="life_paused">模擬已關閉</string>
+    <string name="life_empty">還沒有生活經歷</string>
+    <string name="life_empty_profile">還沒有生活檔案</string>
+    <string name="life_empty_story">下次對話時開始記錄</string>
+    <string name="life_empty_real">產生後會顯示在這裡</string>
+    <string name="life_turn">第 %1$s 輪</string>
+    <string name="life_elapsed">累計 %1$s 小時</string>
+    <string name="life_unavailable">無法載入生活經歷</string>
+</resources>

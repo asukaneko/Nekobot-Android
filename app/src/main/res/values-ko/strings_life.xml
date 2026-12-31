@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_title">캐릭터의 일상</string>
+    <string name="life_enable">일상 시뮬레이션</string>
+    <string name="life_real">현실 시간</string>
+    <string name="life_story">스토리 시간</string>
+    <string name="life_manual">수동 진행</string>
+    <string name="life_real_hint">오프라인 중 최대 2회, 대화 재개 시 최대 1회 갱신해요.</string>
+    <string name="life_story_hint">장면 시간에 따라 진행해요. 시간이 없으면 대화 6회마다 갱신해요.</string>
+    <string name="life_manual_hint">현실 시간 동기화 중에도 진행을 누를 때만 갱신해요.</string>
+    <string name="life_cost">갱신 시 채팅 모델을 사용해요.</string>
+    <string name="life_advance">진행</string>
+    <string name="life_hours">%1$d시간</string>
+    <string name="life_day">1일</string>
+    <string name="life_pending">일상 생성 중…</string>
+    <string name="life_failed">진행하지 못했어요. 채팅 모델을 확인하고 다시 시도해 주세요.</string>
+    <string name="life_settings_failed">설정에 접근할 수 없어요. 다시 시도해 주세요.</string>
+    <string name="life_activity">현재 활동</string>
+    <string name="life_routine">생활 패턴</string>
+    <string name="life_schedule">일정</string>
+    <string name="life_short">단기 목표</string>
+    <string name="life_long">장기 목표</string>
+    <string name="life_hobbies">취미</string>
+    <string name="life_relations">인간관계</string>
+    <string name="life_anticipation">기대하는 일</string>
+    <string name="life_promise">남은 약속</string>
+    <string name="life_recent">최근 경험</string>
+    <string name="life_shortcut_persona">내 설정</string>
+    <string name="life_shortcut_state">캐릭터 상태</string>
+    <string name="life_shortcut_settings">대화 설정</string>
+    <string name="life_journal">일상 기록</string>
+    <string name="life_settings">일상 설정</string>
+    <string name="life_timeline">타임라인</string>
+    <string name="life_profile">프로필</string>
+    <string name="life_paused">시뮬레이션 꺼짐</string>
+    <string name="life_empty">아직 기록이 없어요</string>
+    <string name="life_empty_profile">아직 프로필이 없어요</string>
+    <string name="life_empty_story">다음 대화부터 기록해요</string>
+    <string name="life_empty_real">새 기록은 여기에 표시돼요</string>
+    <string name="life_turn">%1$s번째 대화</string>
+    <string name="life_elapsed">누적 %1$s시간</string>
+    <string name="life_unavailable">기록을 불러올 수 없어요</string>
+</resources>

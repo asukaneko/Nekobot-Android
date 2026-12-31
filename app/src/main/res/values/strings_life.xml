@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_title">角色生活</string>
+    <string name="life_enable">开启生活模拟</string>
+    <string name="life_real">现实时间</string>
+    <string name="life_story">剧情时间</string>
+    <string name="life_manual">手动推进</string>
+    <string name="life_real_hint">离线时最多生成两段经历，回聊时可补一段。</string>
+    <string name="life_story_hint">随场景时间变化。未设时间时，每 6 轮对话推进一次。</string>
+    <string name="life_manual_hint">只在点按推进时生成，优先于现实时间同步。</string>
+    <string name="life_cost">生成经历会使用聊天模型。</string>
+    <string name="life_advance">推进</string>
+    <string name="life_hours">%1$d 小时</string>
+    <string name="life_day">1 天</string>
+    <string name="life_pending">生成经历中…</string>
+    <string name="life_failed">未能推进，请检查聊天模型后重试。</string>
+    <string name="life_settings_failed">无法读写生活设置，请重试。</string>
+    <string name="life_activity">正在做</string>
+    <string name="life_routine">日常作息</string>
+    <string name="life_schedule">近期日程</string>
+    <string name="life_short">短期目标</string>
+    <string name="life_long">长期目标</string>
+    <string name="life_hobbies">兴趣爱好</string>
+    <string name="life_relations">人际关系</string>
+    <string name="life_anticipation">期待的事</string>
+    <string name="life_promise">未完成的约定</string>
+    <string name="life_recent">近期经历</string>
+    <string name="life_shortcut_persona">我的人设</string>
+    <string name="life_shortcut_state">角色状态</string>
+    <string name="life_shortcut_settings">会话设置</string>
+    <string name="life_journal">生活经历</string>
+    <string name="life_settings">生活设置</string>
+    <string name="life_timeline">时间线</string>
+    <string name="life_profile">生活档案</string>
+    <string name="life_paused">模拟已关闭</string>
+    <string name="life_empty">还没有生活经历</string>
+    <string name="life_empty_profile">还没有生活档案</string>
+    <string name="life_empty_story">下一次对话时开始记录</string>
+    <string name="life_empty_real">生成后会显示在这里</string>
+    <string name="life_turn">第 %1$s 轮</string>
+    <string name="life_elapsed">累计 %1$s 小时</string>
+    <string name="life_unavailable">无法加载生活经历</string>
+</resources>

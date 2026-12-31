@@ -62,6 +62,11 @@ class PortableImportSchemaCoverageTest {
                 add("workspace_set_id", fixtures.getValue("local_workspace_sets")["id"])
             }
             fixtures.getValue("companion_scopes").apply { add("sessionId", session); add("characterId", character) }
+            fixtures.getValue("character_life").apply {
+                add("characterId", character)
+                addProperty("clock", "real")
+                addProperty("enabled", 1)
+            }
             fixtures.getValue("local_character_memories").add("character_id", character)
             fixtures.filterKeys { it.startsWith("companion_") }.forEach { (_, row) ->
                 if (row.has("sessionId")) row.add("sessionId", session)
@@ -98,6 +103,9 @@ class PortableImportSchemaCoverageTest {
             connection.autoCommit = false
             assertEquals(portableTables.size, planner.apply(visitor, PortableImportChoices()))
             connection.commit()
+            val life = sql.query("SELECT * FROM character_life").single()
+            assertEquals(0, life["enabled"].asInt)
+            assertEquals("real", life["clock"].asString)
             val repeat = planner.preview(visitor, PortableImportChoices())
             assertEquals(portableTables.size, repeat.counts.same)
             assertEquals(0, planner.apply(visitor, PortableImportChoices()))

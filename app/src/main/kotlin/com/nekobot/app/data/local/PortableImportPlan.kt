@@ -426,7 +426,7 @@ internal class PortableImportPlanner(private val sql: PortableImportSql, private
     }
 
     companion object {
-        val EXECUTABLE_TABLES = setOf("local_ai_models", "local_hooks", "local_tasks", "local_workflows", "local_skills", "local_tools", "local_mcp_servers", "local_api_keys", "local_oauth_accounts")
+        val EXECUTABLE_TABLES = setOf("character_life", "local_ai_models", "local_hooks", "local_tasks", "local_workflows", "local_skills", "local_tools", "local_mcp_servers", "local_api_keys", "local_oauth_accounts")
         fun mediaColumns(table: String): Set<String> = when (table) {
             "local_sessions" -> setOf("portrait", "sender_avatar", "character_avatar")
             "local_characters" -> setOf("portrait", "avatar")

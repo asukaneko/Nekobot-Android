@@ -575,6 +575,7 @@ class AIPipeline {
 
             val turn = runtime.beforeTurn(ctx.chatRequest, identity, recentMessages,
                 sceneTurn = ctx.sceneTurn,
+                characterLife = ctx.characterLife,
                 allowSharedMemory = ctx.metadata[META_COMPANION_MEMORY] != true,
                 fusedCompanion = ctx.metadata[META_FUSED_COMPANION] == true)
             ctx.characterTurn = turn
@@ -606,6 +607,10 @@ class AIPipeline {
             val sessionMode = (ctx.metadata["session_mode"] as? String).orEmpty()
             val inheritsCharacter = ctx.metadata[com.nekobot.app.data.local.META_INHERIT_CHARACTER] == true
             if (sessionMode.equals("agent", ignoreCase = true) && !inheritsCharacter) return
+
+            // 剧情和手动模式优先于旧的现实同步选项，不能因设备时间流逝产生经历。
+            val life = ctx.characterLife
+            if (life?.enabled == true && life.clock != com.nekobot.app.data.model.LifeClock.REAL) return
 
             // === 1. real_time.continuity ===
             // 上次互动时间取自角色运行时状态 lastActiveAt（由 CharacterRuntime 维护）
@@ -642,7 +647,15 @@ class AIPipeline {
                 (ctx.chatRequest.metadata["plot_mode"] as? Boolean) == true
             val plotRealTimeSync = (ctx.metadata["plot_realtime_sync"] as? Boolean) == true ||
                 (ctx.chatRequest.metadata["plot_realtime_sync"] as? Boolean) == true
-            if (plotMode && plotRealTimeSync) {
+            if (plotMode && plotRealTimeSync && life != null) {
+                // 保留剧情时钟同步，生活事件交给会话档案，避免套用旧的固定离线剧情。
+                ctx.promptStack.add(
+                    "plot.real_time_sync",
+                    "剧情日期和时段与现实时间同步。只采用已有记录，不因现实时间流逝自行补写离线经历。",
+                    priority = PromptStack.Priority.REACTION_PLAN + 1,
+                    scope = "turn"
+                )
+            } else if (plotMode && plotRealTimeSync) {
                 val timeLevel = (realTimeContext["continuity_level"] as? String).orEmpty()
                 if (timeLevel in listOf("same_day_gap", "days", "long_absence")) {
                     val elapsedLabel = (realTimeContext["elapsed_label"] as? String).orEmpty()

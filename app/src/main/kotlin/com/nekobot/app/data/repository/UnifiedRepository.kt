@@ -1,5 +1,8 @@
 package com.nekobot.app.data.repository
 
+import com.nekobot.app.data.model.CharacterLife
+import com.nekobot.app.data.model.LifeJournal
+import com.nekobot.app.data.model.LifeClock
 import com.nekobot.app.data.model.RoleplayScene
 import com.nekobot.app.data.model.SceneView
 import app.lianxu.independent.RoleLink
@@ -144,6 +147,18 @@ class UnifiedRepository(
     private val gson = Gson()
     private val isLocal: Boolean get() = prefs.isLocalMode
     private val skillPackageDownloader = SkillPackageDownloader()
+    fun observeLifeJournal(id: String, characterId: String): Flow<LifeJournal?> =
+        if (isLocal) local.observeLifeJournal(id, characterId) else kotlinx.coroutines.flow.flowOf(null)
+
+    suspend fun readLife(id: String): CharacterLife? = if (isLocal) local.readLife(id) else null
+
+    suspend fun configureLife(id: String, enabled: Boolean, clock: LifeClock) {
+        check(isLocal)
+        local.configureLife(id, enabled, clock)
+    }
+
+    suspend fun advanceLife(id: String, hours: Int): Boolean = isLocal && local.advanceLife(id, hours)
+
     fun observeScene(id: String): Flow<SceneView?> =
         if (isLocal) local.scenes.observe(id) else kotlinx.coroutines.flow.flowOf(null)
 
