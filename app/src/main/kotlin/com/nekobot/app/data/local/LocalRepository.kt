@@ -53,6 +53,8 @@ import com.nekobot.app.data.local.ai.LocalAiResult
 import com.nekobot.app.data.local.ai.LocalAgentToolExecutor
 import com.nekobot.app.data.local.ai.LocalBrowserTool
 import com.nekobot.app.data.local.ai.LocalChatFailoverExecutor
+import com.nekobot.app.data.local.ai.isCharacterChatSessionForP0
+import com.nekobot.app.data.local.ai.sessionUtilityModelQueue
 import com.nekobot.app.data.local.ai.PlotChoiceGenerator
 import com.nekobot.app.data.local.ai.PlotNode
 import com.nekobot.app.data.local.ai.LocalContextTokenMessage
@@ -713,7 +715,8 @@ class LocalRepository(
         sessionId: String,
         prompt: String,
         attachments: List<Map<String, Any>> = emptyList(),
-        sessionModeOverride: String? = null
+        sessionModeOverride: String? = null,
+        utilitySessionId: String? = null
     ): RoutedChatPlan {
         val session = sessionId.takeIf(String::isNotBlank)?.let { sessionDao.getById(it) }
         // 辅助任务有自己的配置语义，不能借共享 currentSessionId 误用另一个角色的聊天队列。
@@ -722,6 +725,18 @@ class LocalRepository(
         }
         val models = queueFor("chat")
         val routingPrefs = ServiceContainer.prefs
+        if (sessionModeOverride == "utility" && !utilitySessionId.isNullOrBlank()) {
+            // 普通角色会话设置了会话 P0 时，剧情选项/标题/自动状态/记忆总结等辅助任务同步使用该队列。
+            // 仅认明确传入的 utilitySessionId，绝不回退 currentSessionId；Agent/群聊/长久陪伴/lianxu 不受影响。
+            val p0Session = sessionDao.getById(utilitySessionId)
+            val p0Enabled = p0Session != null &&
+                isCharacterChatSessionForP0(p0Session.sessionMode, p0Session.companionMode, p0Session.characterId) &&
+                characterChatQueue(p0Session.characterId) == null
+            if (p0Session != null && p0Enabled) {
+                val p0Order = routingPrefs.getSessionChatModelOrder(p0Session.id, db.dbName)
+                sessionUtilityModelQueue(models, p0Order, sessionP0Enabled = true)?.let { return RoutedChatPlan(it) }
+            }
+        }
         val sessionOrder = preferredChatOrder(session, models, routingPrefs.getSessionChatModelOrder(sessionId, db.dbName))
         if (sessionModeOverride != "utility" && models.any { it.id in sessionOrder }) {
             return RoutedChatPlan(
@@ -885,13 +900,16 @@ class LocalRepository(
         requestTag: String? = null,
         failoverPurpose: String = "chat",
         streamCallbacks: LocalAiStreamCallbacks? = null,
-        shouldStop: (() -> Boolean)? = null
+        shouldStop: (() -> Boolean)? = null,
+        sessionId: String? = null
     ): FailoverExecution<LocalAiResult> {
         val routingPrompt = messages.joinToString("\n") { it["content"]?.toString().orEmpty() }
+        val explicitSessionId = sessionId?.takeIf(String::isNotBlank) ?: requestTag?.takeIf(String::isNotBlank)
         val routePlan = routedChatPlan(
-            sessionId = requestTag ?: currentSessionId,
+            sessionId = explicitSessionId ?: currentSessionId,
             prompt = routingPrompt,
-            sessionModeOverride = "utility"
+            sessionModeOverride = "utility",
+            utilitySessionId = explicitSessionId
         )
         val queue = routePlan.models
         if (queue.isEmpty()) {
@@ -993,7 +1011,16 @@ class LocalRepository(
 
     /** 提供给自动状态、记忆、剧情选项等后台辅助任务的同一故障转移执行器。 */
     private val chatFailoverExecutor: LocalChatFailoverExecutor by lazy {
-        LocalChatFailoverExecutor { messages -> executeChatOnceViaQueue(messages) }
+        object : LocalChatFailoverExecutor {
+            override suspend fun execute(messages: List<Map<String, Any>>): FailoverExecution<LocalAiResult> =
+                executeChatOnceViaQueue(messages)
+
+            override suspend fun executeForSession(
+                sessionId: String?,
+                messages: List<Map<String, Any>>
+            ): FailoverExecution<LocalAiResult> =
+                executeChatOnceViaQueue(messages, sessionId = sessionId)
+        }
     }
 
     /**
@@ -10576,7 +10603,8 @@ class LocalRepository(
             realTimeSync = session.plotRealTimeSync,
             style = session.plotChoiceStyle.orEmpty(),
             outline = session.plotOutline.orEmpty(),
-            previousTexts = previous
+            previousTexts = previous,
+            sessionId = sessionId
         )
         val payload = JsonObject().apply { add("choices", gson.toJsonTree(choices.map { it.toDict() })) }
         if (node == null) return payload.takeIf { savePlotChoices(sessionId, it.toString()) }
@@ -10931,13 +10959,15 @@ class LocalRepository(
 
         val execution = executeChatOnceViaQueue(
             messages = reqMessages,
-            failoverPurpose = "compression"
+            failoverPurpose = "compression",
+            sessionId = sessionId
         )
         val result = execution.value
         recordFailoverTokenUsage(
             execution = execution,
             source = "compression",
-            purpose = TokenStatsManager.PURPOSE_UTILITY
+            purpose = TokenStatsManager.PURPOSE_UTILITY,
+            sessionId = sessionId
         )
         if (result.error != null || result.content.isBlank()) {
             return@withContext ContextCompressionResult(
@@ -11165,14 +11195,16 @@ class LocalRepository(
                         )
                     },
                     maxContextTokens = maxContextTokens,
-                    summaryPrompt = LONG_CONVERSATION_SUMMARY_PROMPT
+                    summaryPrompt = LONG_CONVERSATION_SUMMARY_PROMPT,
+                    sessionId = sessionId
                 )
             }
         } else {
             summarizeAgentHistory(
                 previousSummary = previousSummary,
                 messages = toCompress,
-                maxContextTokens = maxContextTokens
+                maxContextTokens = maxContextTokens,
+                sessionId = sessionId
             )
         } ?: return ContextCompressionResult(compressed = false, errorMessage = "压缩失败")
 
@@ -11375,6 +11407,7 @@ class LocalRepository(
                 mapOf("role" to "user", "content" to userPrompt)
             ),
             requestTag = sessionId,
+            sessionId = sessionId,
             failoverPurpose = "compression",
             streamCallbacks = streamCallbacks,
             shouldStop = { streamCallbacks != null && activeGenerations[sessionId]?.isStopped == true }
@@ -11398,7 +11431,8 @@ class LocalRepository(
         previousSummary: String,
         messages: List<LocalMessageEntity>,
         maxContextTokens: Int,
-        summaryPrompt: String = AGENT_CONTEXT_SUMMARY_PROMPT
+        summaryPrompt: String = AGENT_CONTEXT_SUMMARY_PROMPT,
+        sessionId: String? = null
     ): String? {
         val dialogText = messages.joinToString("\n") { message ->
             buildString {
@@ -11450,7 +11484,8 @@ class LocalRepository(
                         mapOf("role" to "user", "content" to material)
                     ),
                     // 长历史的分段摘要单次请求可能很大，使用压缩专用的长超时。
-                    failoverPurpose = "compression"
+                    failoverPurpose = "compression",
+                    sessionId = sessionId
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -12520,7 +12555,8 @@ ${AiOutputLanguage.directive()}
             executeChatOnceViaQueue(
                 messages = messages,
                 requestTag = sessionId?.takeIf { it.isNotBlank() } ?: "image_prompt",
-                failoverPurpose = "utility"
+                failoverPurpose = "utility",
+                sessionId = sessionId
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

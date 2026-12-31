@@ -129,6 +129,12 @@ data class FailoverExecution<T>(
  */
 fun interface LocalChatFailoverExecutor {
     suspend fun execute(messages: List<Map<String, Any>>): FailoverExecution<LocalAiResult>
+
+    /** 会话内辅助任务传入明确的 sessionId，避免依赖全局 currentSessionId 串会话；默认沿用旧行为。 */
+    suspend fun executeForSession(
+        sessionId: String?,
+        messages: List<Map<String, Any>>
+    ): FailoverExecution<LocalAiResult> = execute(messages)
 }
 
 /** 单次失败记录 */

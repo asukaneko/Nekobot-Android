@@ -394,7 +394,7 @@ class AutoMemory(
         // 3 次重试
         repeat(MAX_LLM_RETRIES) { attempt ->
             try {
-                val execution = failoverExecutor?.execute(messages)
+                val execution = failoverExecutor?.executeForSession(sessionId, messages)
                 val result = execution?.value ?: aiClient.chatOnce(fallbackModel!!, messages)
                 val usedModel = execution?.model ?: fallbackModel!!
                 // 记账二级 LLM 调用 token（与主对话区分，source=memory）

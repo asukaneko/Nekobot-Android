@@ -716,7 +716,8 @@ class PlotChoiceGenerator(
         realTimeSync: Boolean = false,
         style: String = "",
         outline: String = "",
-        previousTexts: List<String> = emptyList()
+        previousTexts: List<String> = emptyList(),
+        sessionId: String? = null
     ): List<PlotChoice> {
         val nodeId = node?.id.orEmpty()
         val previous = previousTexts.take(COUNT)
@@ -774,10 +775,13 @@ ${AiOutputLanguage.directive()}字段名和 level 枚举保持原样。"""
                     accepted.joinToString("\n") { "${it.tag} ${it.text}" }
             }
             try {
-                val execution = failoverExecutor.execute(listOf(
-                    mapOf("role" to "system", "content" to system),
-                    mapOf("role" to "user", "content" to context + request)
-                ))
+                val execution = failoverExecutor.executeForSession(
+                    sessionId,
+                    listOf(
+                        mapOf("role" to "system", "content" to system),
+                        mapOf("role" to "user", "content" to context + request)
+                    )
+                )
                 val result = execution.value
                 if (result.error != null || result.content.isBlank()) {
                     lastError = result.error ?: "LLM 返回空内容"

@@ -64,4 +64,55 @@ class SessionModelPriorityTest {
         assertEquals(listOf("c", "a", "b"), result.attempts)
         assertEquals("b", result.model.id)
     }
+
+    @Test
+    fun characterSessionP0ScopeExcludesAgentGroupAndCompanionSessions() {
+        assertEquals(true, isCharacterChatSessionForP0("character", companionMode = false))
+        assertEquals(true, isCharacterChatSessionForP0("CHARACTER", companionMode = false))
+        assertEquals(true, isCharacterChatSessionForP0("", companionMode = false, characterId = "char-1"))
+        assertEquals(false, isCharacterChatSessionForP0("agent", companionMode = false))
+        assertEquals(false, isCharacterChatSessionForP0("agent", companionMode = true))
+        assertEquals(false, isCharacterChatSessionForP0("character", companionMode = true))
+        assertEquals(false, isCharacterChatSessionForP0("group", companionMode = false))
+    }
+
+    @Test
+    fun characterUtilityQueueUsesSessionP0OnlyWhenCustomizedAndEligible() {
+        val queue = sessionUtilityModelQueue(models, listOf("b", "a", "c"), sessionP0Enabled = true)
+        assertEquals(listOf("b", "a", "c"), queue?.map { it.id })
+        assertEquals(listOf(0, 1, 2), queue?.map { it.priority })
+
+        // 未自定义 P0 或会话不适用时保持 null，由默认辅助路由接管
+        assertEquals(null, sessionUtilityModelQueue(models, emptyList(), sessionP0Enabled = true))
+        assertEquals(null, sessionUtilityModelQueue(models, listOf("missing"), sessionP0Enabled = true))
+        assertEquals(null, sessionUtilityModelQueue(models, listOf("b"), sessionP0Enabled = false))
+        assertEquals(listOf(0, 5, 9), models.map { it.priority })
+    }
+
+    @Test
+    fun sessionAwareExecutorForwardsSessionIdAndKeepsDefaultDelegation() = runBlocking {
+        val seen = mutableListOf<String?>()
+        val base = LocalChatFailoverExecutor { _ ->
+            seen += "default"
+            FailoverExecution(LocalAiResult("ok"), models.first(), listOf("a"))
+        }
+        base.executeForSession("session-x", emptyList())
+        assertEquals(listOf("default"), seen)
+
+        val delegate = LocalChatFailoverExecutor {
+            FailoverExecution(LocalAiResult("ok"), models.first(), listOf("a"))
+        }
+        val sessionAware = object : LocalChatFailoverExecutor {
+            override suspend fun execute(messages: List<Map<String, Any>>) = delegate.execute(messages)
+            override suspend fun executeForSession(
+                sessionId: String?,
+                messages: List<Map<String, Any>>
+            ): FailoverExecution<LocalAiResult> {
+                seen += sessionId
+                return delegate.execute(messages)
+            }
+        }
+        sessionAware.executeForSession("session-character", emptyList())
+        assertEquals(listOf("default", "session-character"), seen)
+    }
 }

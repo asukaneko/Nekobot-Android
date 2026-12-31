@@ -56,6 +56,30 @@ class PlotChoiceGeneratorTest {
     }
 
     @Test
+    fun generatePassesSessionIdToSessionAwareExecutor() = runBlocking {
+        val seenSessionIds = mutableListOf<String?>()
+        val executor = object : LocalChatFailoverExecutor {
+            override suspend fun execute(messages: List<Map<String, Any>>): FailoverExecution<LocalAiResult> =
+                throw AssertionError("should use executeForSession")
+            override suspend fun executeForSession(
+                sessionId: String?,
+                messages: List<Map<String, Any>>
+            ): FailoverExecution<LocalAiResult> {
+                seenSessionIds += sessionId
+                return FailoverExecution(
+                    LocalAiResult(
+                        """[{"text":"推门进去","tag":"进门","level":"normal","intent":"查看"},{"text":"出声询问","tag":"询问","level":"normal","intent":"确认"},{"text":"在门外等待","tag":"等待","level":"normal","intent":"观望"}]"""
+                    ),
+                    model,
+                    listOf("demo")
+                )
+            }
+        }
+        PlotChoiceGenerator(executor).generate(responseText = "门后传来声音。", sessionId = "session-demo")
+        assertEquals(listOf("session-demo"), seenSessionIds)
+    }
+
+    @Test
     fun refreshFiltersPreviousAndRepeatedMessagesAndOnlyRepairsMissingChoices() = runBlocking {
         val choices = generator(
             """{"choices":[null,{"text":" "},{"text":true},{"text":"开门！"},{"text":"我已读过"},

@@ -136,7 +136,7 @@ class AutoState(
 
         // 调用 LLM 评估
         val adjustment = try {
-            callStateModel(turns, profile, state, relationship, sceneTurn)
+            callStateModel(turns, profile, state, relationship, sceneTurn, sessionId)
         } catch (e: Exception) {
             com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_astate_eval_error, e.message, throwable = e)
             turnCounters[key] = 0
@@ -180,7 +180,8 @@ class AutoState(
         profile: CharacterProfile,
         state: CharacterState,
         relationship: RelationshipState,
-        sceneTurn: SceneTurn?
+        sceneTurn: SceneTurn?,
+        sessionId: String
     ): Map<String, Any> {
         val fallbackModel = if (failoverExecutor == null) aiModelProvider?.invoke() else null
         if (failoverExecutor == null && fallbackModel == null) {
@@ -204,7 +205,7 @@ class AutoState(
             mapOf("role" to "user", "content" to userPrompt)
         )
 
-        val execution = failoverExecutor?.execute(messages)
+        val execution = failoverExecutor?.executeForSession(sessionId, messages)
         val result = execution?.value ?: aiClient.chatOnce(fallbackModel!!, messages)
         val usedModel = execution?.model ?: fallbackModel!!
         com.nekobot.app.data.local.LocalLogger.i(TAG, R.string.log_astate_llm_done, usedModel.name, usedModel.model, turns.size)

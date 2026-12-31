@@ -333,6 +333,7 @@ internal class SessionNameGenerator(
 
         try {
             val newName = generateName(
+                sessionId = sessionId,
                 messages = userAssistantMsgs.takeLast(10),
                 characterName = characterName,
                 characterDescription = characterDescription,
@@ -360,6 +361,7 @@ internal class SessionNameGenerator(
 
     /** 调用 LLM 生成会话名称 */
     private suspend fun generateName(
+        sessionId: String,
         messages: List<LocalMessageEntity>,
         characterName: String,
         characterDescription: String,
@@ -402,7 +404,7 @@ internal class SessionNameGenerator(
         // 聊天主请求允许直接回退到 active 模型；会话命名也必须保持同一语义。
         // 部分旧配置只有 active 模型、没有 purpose=chat 队列，不能因此静默丢失首次命名。
         val execution = failoverExecutor?.let { executor ->
-            runCatching { executor.execute(promptMessages) }
+            runCatching { executor.executeForSession(sessionId, promptMessages) }
                 .onFailure {
                     com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_namegen_queue_fallback, it.message)
                 }
