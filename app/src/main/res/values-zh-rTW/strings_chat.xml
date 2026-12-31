@@ -276,13 +276,13 @@
     <string name="sessions_detail_style_custom">自訂</string>
     <string name="sessions_detail_style_unset">未設定</string>
     <string name="sessions_detail_edit_reply_style">編輯回覆風格</string>
-    <string name="sessions_detail_reply_style_desc">選擇劇情選項的生成風格（影響 AI 生成的 3 個分支選項的語氣與取向）</string>
+    <string name="sessions_detail_reply_style_desc">根據當前劇情產生三個不同的選擇。風格影響語氣和行動傾向。</string>
     <string name="sessions_detail_custom_style_desc">自訂風格描述</string>
     <string name="sessions_detail_plot_outline">劇情大綱</string>
     <string name="sessions_detail_plot_outline_unset">未設定</string>
     <string name="sessions_detail_plot_outline_set">已設定（%1$d 字）</string>
     <string name="sessions_detail_edit_plot_outline">編輯劇情大綱</string>
-    <string name="sessions_detail_plot_outline_desc">匯入或貼上劇情發展大綱，AI 生成分支選項時會圍繞此走向推進。每個選項仍會引入新的推進，不會直接複述大綱原文。</string>
+    <string name="sessions_detail_plot_outline_desc">匯入或貼上大綱，選項會配合目前進度，避免提前揭曉後續。</string>
     <string name="sessions_detail_plot_outline_hint">在此貼上或輸入劇情大綱…</string>
     <string name="sessions_detail_plot_outline_import">匯入 .txt 檔案</string>
     <string name="sessions_detail_plot_outline_clear">清空</string>

@@ -1669,7 +1669,8 @@ data class PlotChoiceData(
     val level: String? = null,
     val intent: String? = null,
     val selected: Boolean? = null,
-    val risk: String? = null
+    val risk: String? = null,
+    @SerializedName("tag") val tag: String? = null
 )
 
 /** 故事图边 */

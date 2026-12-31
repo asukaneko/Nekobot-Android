@@ -53,6 +53,8 @@ import com.nekobot.app.data.local.ai.LocalAiResult
 import com.nekobot.app.data.local.ai.LocalAgentToolExecutor
 import com.nekobot.app.data.local.ai.LocalBrowserTool
 import com.nekobot.app.data.local.ai.LocalChatFailoverExecutor
+import com.nekobot.app.data.local.ai.PlotChoiceGenerator
+import com.nekobot.app.data.local.ai.PlotNode
 import com.nekobot.app.data.local.ai.LocalContextTokenMessage
 import com.nekobot.app.data.local.ai.LocalDbToolExecutor
 import com.nekobot.app.data.local.ai.LocalGenerationController
@@ -9801,64 +9803,14 @@ class LocalRepository(
             // Phase 6: 剧情模式 → 生成选项
             if (!generationController.isStopped && !session.companionMode && session.plotMode) {
                 try {
-                    val plotGen = com.nekobot.app.data.local.ai.PlotChoiceGenerator(
-                        aiClient = aiClient,
-                        aiModelProvider = { aiModelDao.getActive() },
-                        failoverExecutor = chatFailoverExecutor,
-                        onTokenUsage = ::recordPlotTokenUsage
-                    )
-                    val recentHistory = listAiContextMessages(sessionId)
-                        .takeLast(6)
-                        .filter { it.role != "system" }
-                        .map { mapOf("role" to it.role, "content" to it.content) }
-                    val choices = plotGen.generate(
+                    val payload = generateAndSavePlotChoices(
+                        session = session,
+                        node = currentPlotNode,
                         responseText = ctx.finalContent,
-                        recentHistory = recentHistory,
-                        style = session.plotChoiceStyle ?: "default",
-                        outline = session.plotOutline ?: ""
+                        history = listAiContextMessages(sessionId),
+                        scene = ctx.sceneTurn?.result
                     )
-                    if (choices.isNotEmpty()) {
-                        // 为每个选项添加 id（parsePlotChoices 要求 id 非空）
-                        val choicesWithId = choices.mapIndexed { idx, c ->
-                            c.toMutableMap().apply { put("id", "plot_${System.currentTimeMillis()}_$idx") }
-                        }
-                        val payload = com.google.gson.JsonObject().apply {
-                            add("choices", gson.toJsonTree(choicesWithId))
-                        }
-                        val savedForActiveProfile = currentPlotNode?.let { node ->
-                            var saved = false
-                            val active = mutateActivePlotGraph { manager ->
-                                // 选项生成期间用户可能已回滚并删除该节点，不能写入悬空 choice。
-                                if (manager.getNode(node.id)?.conversationId != sessionId) {
-                                    return@mutateActivePlotGraph
-                                }
-                                choicesWithId.forEach { choice ->
-                                    manager.addChoice(
-                                        com.nekobot.app.data.local.ai.PlotChoice(
-                                            id = choice["id"].orEmpty(),
-                                            nodeId = node.id,
-                                            text = choice["text"].orEmpty(),
-                                            level = choice["level"] ?: "normal",
-                                            intent = choice["intent"].orEmpty()
-                                        )
-                                    )
-                                }
-                                val context = requireNotNull(appContext)
-                                saved = LocalPlotStoryStore.persistGraphAndPlotChoices(
-                                    context = context,
-                                    databaseName = db.dbName,
-                                    sessionId = sessionId,
-                                    choicesJson = payload.toString()
-                                )
-                                check(saved) { "无法保存剧情选项" }
-                            }
-                            active && saved
-                        } ?: run {
-                            // 兼容没有图节点的旧会话，但仍受 owner lease 保护。
-                            savePlotChoices(sessionId, payload.toString())
-                        }
-                        if (savedForActiveProfile) emit(RealtimeEvent.PlotChoices(payload))
-                    }
+                    if (payload != null) emit(RealtimeEvent.PlotChoices(payload))
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -10604,10 +10556,49 @@ class LocalRepository(
         return cancelled
     }
 
-    /**
-     * 本地模式：单独重新生成剧情选项（不重新跑完整 Pipeline）。
-     * 复用最近一轮的 assistant 回复 + 最近历史调用 PlotChoiceGenerator。
-     */
+    /** 自动生成和换一组共用场景、选项格式与落库逻辑。网络请求期间不持有故事图锁。 */
+    private suspend fun generateAndSavePlotChoices(
+        session: LocalSessionEntity,
+        node: PlotNode?,
+        responseText: String,
+        history: List<LocalMessageEntity>,
+        scene: RoleplayScene?,
+        regenerate: Boolean = false
+    ): JsonObject? {
+        val sessionId = session.id
+        val previous = if (regenerate) parseHomePlotChoices(getPlotChoices(sessionId)).map { it.text }
+            else emptyList()
+        val choices = PlotChoiceGenerator(chatFailoverExecutor, ::recordPlotTokenUsage).generate(
+            responseText = responseText,
+            recentHistory = history.takeLast(10).map { mapOf("role" to it.role, "content" to it.content) },
+            node = node,
+            scene = scene,
+            realTimeSync = session.plotRealTimeSync,
+            style = session.plotChoiceStyle.orEmpty(),
+            outline = session.plotOutline.orEmpty(),
+            previousTexts = previous
+        )
+        val payload = JsonObject().apply { add("choices", gson.toJsonTree(choices.map { it.toDict() })) }
+        if (node == null) return payload.takeIf { savePlotChoices(sessionId, it.toString()) }
+
+        var saved = false
+        mutateActivePlotGraph { manager ->
+            // 请求期间可能已回滚、切换候选或进入下一轮，不能覆盖新节点。
+            if (manager.getLatestNode(sessionId)?.id != node.id) return@mutateActivePlotGraph
+            if (regenerate) manager.deleteChoicesForNode(node.id)
+            choices.forEach(manager::addChoice)
+            saved = LocalPlotStoryStore.persistGraphAndPlotChoices(
+                context = requireNotNull(appContext),
+                databaseName = db.dbName,
+                sessionId = sessionId,
+                choicesJson = payload.toString()
+            )
+            check(saved) { "无法保存剧情选项" }
+        }
+        return payload.takeIf { saved }
+    }
+
+    /** 本地模式：只换剧情选项，保留当前回复。 */
     fun regeneratePlotChoicesLocal(sessionId: String): Flow<RealtimeEvent> = flow {
         try {
             val session = sessionDao.getById(sessionId)
@@ -10621,76 +10612,26 @@ class LocalRepository(
             }
             // 取最近 assistant 回复 + 历史
             val recentMsgs = listAiContextMessages(sessionId)
-                .filter { it.role != "system" }
-                .takeLast(6)
+                .filter { it.role == "user" || it.role == "assistant" }
+                .takeLast(10)
             val lastAssistant = recentMsgs.lastOrNull { it.role == "assistant" }
                 ?: run {
                     emit(RealtimeEvent.Error("没有可用的助手回复"))
                     return@flow
                 }
-            val recentHistory = recentMsgs.map { mapOf("role" to it.role, "content" to it.content) }
-
-            val plotGen = com.nekobot.app.data.local.ai.PlotChoiceGenerator(
-                aiClient = aiClient,
-                aiModelProvider = { aiModelDao.getActive() },
-                failoverExecutor = chatFailoverExecutor,
-                onTokenUsage = ::recordPlotTokenUsage
-            )
-            val choices = plotGen.generate(
+            var node: PlotNode? = null
+            if (!mutateActivePlotGraph { node = it.getLatestNode(sessionId) }) return@flow
+            val payload = generateAndSavePlotChoices(
+                session = session,
+                node = node,
                 responseText = lastAssistant.content,
-                recentHistory = recentHistory,
-                style = session.plotChoiceStyle ?: "default",
-                outline = session.plotOutline ?: ""
+                history = recentMsgs,
+                scene = scenes.beforeTurn(sessionId, null),
+                regenerate = true
             )
-            if (choices.isNotEmpty()) {
-                val choicesWithId = choices.mapIndexed { idx, c ->
-                    c.toMutableMap().apply { put("id", "plot_${System.currentTimeMillis()}_$idx") }
-                }
-                val payload = com.google.gson.JsonObject().apply {
-                    add("choices", gson.toJsonTree(choicesWithId))
-                }
-                var saved = false
-                val active = mutateActivePlotGraph { manager ->
-                    val node = manager.getLatestNode(sessionId)
-                    if (node != null) {
-                        manager.deleteChoicesForNode(node.id)
-                        choicesWithId.forEach { choice ->
-                            manager.addChoice(
-                                com.nekobot.app.data.local.ai.PlotChoice(
-                                    id = choice["id"].orEmpty(),
-                                    nodeId = node.id,
-                                    text = choice["text"].orEmpty(),
-                                    level = choice["level"] ?: "normal",
-                                    intent = choice["intent"].orEmpty()
-                                )
-                            )
-                        }
-                        saved = LocalPlotStoryStore.persistGraphAndPlotChoices(
-                            context = requireNotNull(appContext),
-                            databaseName = db.dbName,
-                            sessionId = sessionId,
-                            choicesJson = payload.toString()
-                        )
-                    } else {
-                        appContext?.let { context ->
-                            LocalPlotStoryStore.savePlotChoices(
-                                context,
-                                db.dbName,
-                                sessionId,
-                                payload.toString()
-                            )
-                            saved = true
-                        }
-                    }
-                }
-                when {
-                    !active -> return@flow
-                    saved -> emit(RealtimeEvent.PlotChoices(payload))
-                    else -> emit(RealtimeEvent.Error("无法保存剧情选项"))
-                }
-            } else {
-                emit(RealtimeEvent.Error("未能生成剧情选项"))
-            }
+            if (payload != null) emit(RealtimeEvent.PlotChoices(payload))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(RealtimeEvent.Error(e.message ?: "重新生成剧情选项失败"))
         }

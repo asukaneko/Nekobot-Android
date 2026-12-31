@@ -6715,62 +6715,7 @@ private fun PlotChoicesBar(
             onRegenerate = onRegenerate,
             onStop = onStop
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            choices.forEach { choice ->
-                val levelColor = when (choice.level) {
-                    "turning_point" -> Color(0xFFFF6B6B)
-                    "important" -> Color(0xFFFFB347)
-                    else -> MaterialTheme.colorScheme.primary
-                }
-                GlassCard(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(enabled = enabled) { onSelect(choice) },
-                    cornerRadius = 12,
-                    containerColor = if (choice.id == pendingChoiceId || choice.selected) {
-                        levelColor.copy(alpha = 0.15f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        horizontal = 8.dp,
-                        vertical = 6.dp
-                    )
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(levelColor)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = when (choice.level) {
-                                "turning_point" -> stringResource(R.string.chat_plot_turning)
-                                "important" -> stringResource(R.string.chat_plot_important)
-                                else -> stringResource(R.string.chat_plot_normal)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = levelColor,
-                            fontSize = androidx.compose.ui.unit.TextUnit(9f, androidx.compose.ui.unit.TextUnitType.Sp)
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = choice.title.ifBlank { stringResource(R.string.chat_plot_choice) },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
+        PlotChoiceCards(choices, pendingChoiceId, enabled, onSelect)
     }
 }
 
@@ -7861,7 +7806,7 @@ data class PlotChoice(
     val title: String,
     val description: String,
     val selected: Boolean = false,
-    val level: String = "normal"
+    val tag: String = ""
 )
 
 /**

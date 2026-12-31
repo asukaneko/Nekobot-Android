@@ -4759,34 +4759,17 @@ class ChatViewModel : BaseViewModel() {
     fun regeneratePlotChoices() {
         if (currentSessionId.isBlank()) return
         if (isLocalMode) {
-            // 本地模式：清除当前选项，重新触发聊天流程的最后一步生成选项
-            _plotChoicesLoading.value = true
-            _plotChoices.value = emptyList()
-            // 挂到 applicationScope：剧情选项的 AI 生成不应因退出界面而中断
+            // 固定到请求发起时的会话。失败时恢复原有选项，切换会话不串写。
+            val target = runtime
+            target.plotChoicesLoading.value = true
             ServiceContainer.applicationScope.launch {
                 try {
-                    val repo = com.nekobot.app.ServiceContainer.localRepository
-                    val session = repo.getSession(currentSessionId)
-                    if ((session?.companionMode != true && session?.plotMode == true)) {
-                        // 调用本地重新生成（复用 LocalRepository 的 regeneratePlotChoices）
-                        val flow = repo.regeneratePlotChoicesLocal(currentSessionId)
-                        flow.collect { event ->
-                            when (event) {
-                                is RealtimeEvent.PlotChoices -> {
-                                    _plotChoices.value = parsePlotChoices(event.choices)
-                                    _plotChoicesLoading.value = false
-                                }
-                                is RealtimeEvent.Error -> {
-                                    _plotChoicesLoading.value = false
-                                }
-                                else -> {}
-                            }
-                        }
-                    } else {
-                        _plotChoicesLoading.value = false
+                    val result = unified.plotRegenerateChoices(target.sessionId)
+                    if (result is Resource.Success) {
+                        target.plotChoices.value = parsePlotChoices(result.data)
                     }
-                } catch (e: Exception) {
-                    _plotChoicesLoading.value = false
+                } finally {
+                    target.plotChoicesLoading.value = false
                 }
             }
             return
@@ -4888,7 +4871,7 @@ class ChatViewModel : BaseViewModel() {
         R.string.agent_welcome_default_4
     ).map { string(it) }.filter { it.isNotBlank() }
 
-    /** 解析服务器返回的剧情选项列表。服务器字段：id, text, intent, level, selected。 */
+    /** 旧缓存和远程选项可能没有意图短标签。 */
     private fun parsePlotChoices(json: JsonElement?): List<PlotChoice> {
         if (json == null || !json.isJsonObject) return emptyList()
         val arr = json.asJsonObject.get("choices")?.takeIf { it.isJsonArray }?.asJsonArray
@@ -4896,14 +4879,15 @@ class ChatViewModel : BaseViewModel() {
         return arr.mapNotNull { el ->
             if (!el.isJsonObject) return@mapNotNull null
             val obj = el.asJsonObject
+            fun field(name: String) = obj.get(name)?.takeIf { it.isJsonPrimitive }?.asString
             PlotChoice(
-                id = obj.get("id")?.asString ?: obj.get("choice_id")?.asString ?: "",
-                title = obj.get("text")?.asString ?: obj.get("title")?.asString ?: "",
-                description = obj.get("intent")?.asString ?: obj.get("description")?.asString ?: "",
-                selected = obj.get("selected")?.asBoolean == true,
-                level = obj.get("level")?.asString ?: "normal"
+                id = field("id") ?: field("choice_id").orEmpty(),
+                title = field("text") ?: field("title").orEmpty(),
+                description = field("intent") ?: field("description").orEmpty(),
+                selected = field("selected").toBoolean(),
+                tag = field("tag").orEmpty()
             )
-        }.filter { it.id.isNotBlank() }
+        }.filter { it.id.isNotBlank() && it.title.isNotBlank() }.take(3)
     }
 }
 

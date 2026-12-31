@@ -1190,7 +1190,7 @@ private fun ChoiceItem(
     choice: PlotChoiceData,
     onCreateBranch: () -> Unit
 ) {
-    val choiceColor = nodeLevelColor(choice.level)
+    val choiceColor = if (choice.tag.isNullOrBlank()) nodeLevelColor(choice.level) else MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1219,7 +1219,7 @@ private fun ChoiceItem(
                         .padding(horizontal = 4.dp, vertical = 1.dp)
                 ) {
                     Text(
-                        levelLabel(choice.level),
+                        choice.tag?.takeIf { it.isNotBlank() } ?: levelLabel(choice.level),
                         style = MaterialTheme.typography.labelSmall,
                         color = choiceColor,
                         fontSize = 10.sp

@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -2703,7 +2704,6 @@ private fun ModernPlotChoices(
     onRegenerate: () -> Unit,
     onStop: () -> Unit
 ) {
-    var detailChoice by remember { mutableStateOf<PlotChoice?>(null) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2819,111 +2819,76 @@ private fun ModernPlotChoices(
                 }
             }
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            PlotChoiceCards(choices, selectedId, enabled, onSelect)
+        }
+    }
+}
+
+/** 两种聊天布局共用。标签只用于预览，点选时仍只填入原始台词。 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun PlotChoiceCards(
+    choices: List<PlotChoice>,
+    selectedId: String?,
+    enabled: Boolean,
+    onSelect: (PlotChoice) -> Unit
+) {
+    var detailChoice by remember(choices) { mutableStateOf<PlotChoice?>(null) }
+    Row(
+        modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        choices.take(3).forEach { choice ->
+            val selected = choice.id == selectedId || choice.selected
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .heightIn(min = 52.dp)
+                    .combinedClickable(
+                        enabled = enabled,
+                        onClick = { onSelect(choice) },
+                        onLongClick = { detailChoice = choice }
+                    ),
+                shape = RoundedCornerShape(14.dp),
+                color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceVariant
             ) {
-                choices.take(3).forEach { choice ->
-                    // 剧情等级配色：转折点红、重要琥珀、普通主题色
-                    val levelColor = when (choice.level) {
-                        "turning_point" -> MaterialTheme.colorScheme.error
-                        "important" -> com.nekobot.app.ui.theme.accentWarning()
-                        else -> MaterialTheme.colorScheme.primary
+                Column(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    if (choice.tag.isNotBlank()) {
+                        Text(
+                            text = choice.tag,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(3.dp))
                     }
-                    val selected = choice.id == selectedId || choice.selected
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .combinedClickable(
-                                enabled = enabled,
-                                onClick = { onSelect(choice) },
-                                onLongClick = { detailChoice = choice }
-                            ),
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) levelColor.copy(alpha = 0.15f)
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        border = null
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
-                            // 等级标识：色点 + 文字
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(levelColor)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = when (choice.level) {
-                                        "turning_point" -> stringResource(R.string.chat_plot_turning)
-                                        "important" -> stringResource(R.string.chat_plot_important)
-                                        else -> stringResource(R.string.chat_plot_normal)
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = levelColor
-                                )
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = choice.title.ifBlank { stringResource(R.string.chat_plot_choice) },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Text(
+                        text = choice.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurface,
+                        maxLines = if (choice.tag.isBlank()) 3 else 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
     }
-
-    // 长按查看完整内容
     detailChoice?.let { choice ->
-        val levelColor = when (choice.level) {
-            "turning_point" -> MaterialTheme.colorScheme.error
-            "important" -> com.nekobot.app.ui.theme.accentWarning()
-            else -> MaterialTheme.colorScheme.primary
-        }
         AlertDialog(
             onDismissRequest = { detailChoice = null },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(levelColor)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        when (choice.level) {
-                            "turning_point" -> stringResource(R.string.chat_plot_turning_option)
-                            "important" -> stringResource(R.string.chat_plot_important_option)
-                            else -> stringResource(R.string.chat_plot_normal_option)
-                        },
-                        color = levelColor,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            },
+            title = { Text(choice.tag.ifBlank { stringResource(R.string.chat_plot_choice) }) },
             text = {
                 Column {
-                    Text(
-                        stringResource(R.string.chat_plot_title_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        choice.title.ifBlank { stringResource(R.string.chat_plot_no_title) },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text(choice.title, style = MaterialTheme.typography.bodyLarge)
                     if (choice.description.isNotBlank()) {
                         Spacer(Modifier.height(12.dp))
                         Text(
@@ -2932,11 +2897,7 @@ private fun ModernPlotChoices(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            choice.description,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Text(choice.description, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             },
