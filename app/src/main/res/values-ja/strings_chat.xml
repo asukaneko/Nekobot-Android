@@ -475,6 +475,8 @@
     <string name="chat_send">送信</string>
     <string name="chat_voice_input">音声入力</string>
     <string name="chat_plot_choices_loading">プロット選択肢を生成中...</string>
+    <string name="chat_plot_choices_failed_toast">選択肢の生成に失敗しました。更新で再試行できます</string>
+    <string name="chat_plot_choices_timeout_toast">選択肢の生成がタイムアウトしました。更新で再試行できます</string>
     <string name="chat_draft_stats">%1$d 文字 / 約 %2$d トークン</string>
     <string name="chat_regenerate_failed">再生成に失敗しました</string>
     <string name="chat_no_ai_model">AI モデルが設定されていません、設定で追加してください</string>

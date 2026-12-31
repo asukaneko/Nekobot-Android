@@ -223,6 +223,11 @@ sealed class RealtimeEvent {
         val choices: com.google.gson.JsonElement,
         val sessionId: String? = null
     ) : RealtimeEvent()
+    /** 剧情选项后处理失败：主回复已完成，仅结束选项加载态并提示用户，不触发整轮回复错误流程。 */
+    data class PlotChoicesFailed(
+        val message: String,
+        val sessionId: String? = null
+    ) : RealtimeEvent()
     /** 错误 */
     data class Error(
         val message: String,
@@ -371,6 +376,7 @@ fun RealtimeEvent.targetSessionId(): String? = when (this) {
     is RealtimeEvent.AiResponse -> sessionId
     is RealtimeEvent.Filtered -> sessionId
     is RealtimeEvent.PlotChoices -> sessionId
+    is RealtimeEvent.PlotChoicesFailed -> sessionId
     is RealtimeEvent.Error -> sessionId
     is RealtimeEvent.ExecConfirmationRequired -> request.sessionId
     is RealtimeEvent.ExecConfirmationResolved -> sessionId

@@ -475,6 +475,8 @@
     <string name="chat_send">Send</string>
     <string name="chat_voice_input">Voice input</string>
     <string name="chat_plot_choices_loading">Plot choices generating...</string>
+    <string name="chat_plot_choices_failed_toast">Plot choices failed, tap refresh to retry</string>
+    <string name="chat_plot_choices_timeout_toast">Plot choices timed out, tap refresh to retry</string>
     <string name="chat_draft_stats">%1$d chars / ~%2$d tok</string>
     <string name="chat_regenerate_failed">Regeneration failed</string>
     <string name="chat_no_ai_model">No AI model configured, please add one in settings</string>

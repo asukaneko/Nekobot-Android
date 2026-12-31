@@ -475,6 +475,8 @@
     <string name="chat_send">전송</string>
     <string name="chat_voice_input">음성 입력</string>
     <string name="chat_plot_choices_loading">플롯 선택 생성 중...</string>
+    <string name="chat_plot_choices_failed_toast">선택지 생성에 실패했습니다. 새로고침으로 다시 시도하세요</string>
+    <string name="chat_plot_choices_timeout_toast">선택지 생성 시간이 초과되었습니다. 새로고침으로 다시 시도하세요</string>
     <string name="chat_draft_stats">%1$d자 / ~%2$d 토큰</string>
     <string name="chat_regenerate_failed">재생성 실패</string>
     <string name="chat_no_ai_model">AI 모델이 설정되지 않았어요. 설정에서 추가해 주세요</string>

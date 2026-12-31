@@ -6686,6 +6686,7 @@ private fun PlotChoicesBar(
     pendingChoiceId: String?,
     onSelect: (PlotChoice) -> Unit,
     onRegenerate: () -> Unit,
+    loading: Boolean = false,
     enabled: Boolean = true,
     layoutMode: ChatInputLayoutMode,
     inputVisible: Boolean,
@@ -6703,12 +6704,12 @@ private fun PlotChoicesBar(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         PlotChoicesHeader(
-            title = stringResource(R.string.chat_plot_choices),
+            title = stringResource(if (loading) R.string.chat_plot_choices_loading else R.string.chat_plot_choices),
             layoutMode = layoutMode,
             inputVisible = inputVisible,
             panelExpanded = panelExpanded,
             sending = sending,
-            refreshEnabled = enabled,
+            refreshEnabled = enabled && !loading,
             onToggleInput = onToggleInput,
             onTogglePanel = onTogglePanel,
             onToggleLayout = onToggleLayout,
@@ -7209,7 +7210,7 @@ private fun ChatInputBar(
             .imePadding()
     ) {
         // 剧情模式选项（输入框上方，最多展示 3 个）
-        if (plotChoicesLoading) {
+        if (plotChoicesLoading && plotChoices.isEmpty()) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                 PlotChoicesHeader(
                     title = stringResource(R.string.chat_plot_choices_loading),
@@ -7230,6 +7231,7 @@ private fun ChatInputBar(
             PlotChoicesBar(
                 choices = plotChoices.take(3),
                 pendingChoiceId = pendingPlotChoiceId,
+                loading = plotChoicesLoading,
                 onSelect = {
                     inputExpanded = true
                     onSelectPlotChoice(it)

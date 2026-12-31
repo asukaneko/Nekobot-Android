@@ -555,6 +555,9 @@ class ChatSessionState(
     /** 把 sending 状态同步到全局"生成中"集合的 Job（服务器模式依赖；会话状态回收时取消） */
     @Volatile
     var generatingSyncJob: Job? = null
+    /** 剧情选项后处理的超时/HTTP 兜底轮询 Job；新结果到达、重开新一轮或停止时取消 */
+    @Volatile
+    var plotChoicesJob: Job? = null
     /** 正文已经完成，但自动命名/剧情选项等后处理可能仍在运行。 */
     @Volatile
     private var localResponseComplete = false
@@ -722,6 +725,8 @@ object ChatSessionManager {
         state.eventsJob = null
         state.generatingSyncJob?.cancel()
         state.generatingSyncJob = null
+        state.plotChoicesJob?.cancel()
+        state.plotChoicesJob = null
         // 状态已回收，兜底撤销全局"生成中"标记（正常路径下 sending 已为 false）
         ServiceContainer.notifySessionGenerating(state.sessionId, false)
         return null
@@ -759,6 +764,7 @@ object ChatSessionManager {
             state.cancelDelayedReply(removeBubbles = false)
             state.eventsJob?.cancel()
             state.generatingSyncJob?.cancel()
+            state.plotChoicesJob?.cancel()
             state.ttsJobs.values.forEach { it.cancel() }
         }
         sessions.clear()

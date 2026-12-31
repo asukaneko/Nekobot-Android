@@ -176,13 +176,13 @@ class TokensViewModel : BaseViewModel() {
     private val _records = MutableStateFlow<List<TokenRecordUi>>(emptyList())
     internal val records: StateFlow<List<TokenRecordUi>> = _records.asStateFlow()
 
-    private val _dateRange = MutableStateFlow("today")
+    private val _dateRange = MutableStateFlow(lastDateRange)
     val dateRange: StateFlow<String> = _dateRange.asStateFlow()
 
-    private val _startDate = MutableStateFlow<String?>(null)
+    private val _startDate = MutableStateFlow<String?>(lastStartDate)
     val startDate: StateFlow<String?> = _startDate.asStateFlow()
 
-    private val _endDate = MutableStateFlow<String?>(null)
+    private val _endDate = MutableStateFlow<String?>(lastEndDate)
     val endDate: StateFlow<String?> = _endDate.asStateFlow()
 
     private val _loadedQueryKey = MutableStateFlow<String?>(null)
@@ -196,12 +196,15 @@ class TokensViewModel : BaseViewModel() {
     /**
      * 仅保留最后一次筛选请求，避免用户快速切换日期时旧响应覆盖新范围。
      * 排行榜与明细一样只反映当前所选时间范围，因此由同一批记录在本地聚合。
+     * 重进页面或切换回已查过的日期范围时先展示快照缓存，再按代次/时效决定后台静默刷新。
      */
-    fun load() {
+    fun load(forceRefresh: Boolean = false) {
         val range = _dateRange.value
         val query = resolveTokenRangeQuery(range, _startDate.value, _endDate.value)
+        val isLocal = ServiceContainer.prefs.isLocalMode
         val mode = ServiceContainer.prefs.appMode.toString()
         val dataSourceRevision = ServiceContainer.dataSourceRevision.value
+        val currentTokenRevision = ServiceContainer.tokenUsageRevision.value
         val queryKey = tokenUsageQueryKey(
             mode = mode,
             dataSourceRevision = dataSourceRevision,
@@ -209,12 +212,39 @@ class TokensViewModel : BaseViewModel() {
             startDate = _startDate.value,
             endDate = _endDate.value
         )
+
+        lastDateRange = range
+        lastStartDate = _startDate.value
+        lastEndDate = _endDate.value
+
+        val cached = usageSnapshots.get(queryKey)
+        var appliedCached = false
+        if (cached != null && (_stats.value == null || _loadedQueryKey.value != queryKey)) {
+            _stats.value = cached.stats
+            _records.value = cached.records
+            _rankings.value = cached.rankings
+            _loadedQueryKey.value = queryKey
+            appliedCached = true
+        }
+        if (!forceRefresh && cached != null &&
+            usageSnapshots.isFresh(cached, currentTokenRevision, isLocal, System.currentTimeMillis())
+        ) {
+            return
+        }
+
+        val hadActiveJob = loadJob?.isActive == true
         val requestId = ++loadRequestId
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             setLoading(true)
             clearError()
             try {
+                // 已有内容时的后台刷新做短暂防抖合并，避免长任务连续追加用量时反复全量重算
+                if (!forceRefresh && (appliedCached || hadActiveJob)) {
+                    kotlinx.coroutines.delay(350)
+                    if (requestId != loadRequestId) return@launch
+                }
+                val revisionAtFetchStart = ServiceContainer.tokenUsageRevision.value
                 val statsResult = unified.tokenStats(query.range, query.startDate, query.endDate)
                 if (requestId != loadRequestId) return@launch
                 when (statsResult) {
@@ -235,6 +265,16 @@ class TokensViewModel : BaseViewModel() {
                         _records.value = parsedRecords
                         _rankings.value = computedRankings
                         _loadedQueryKey.value = queryKey
+                        usageSnapshots.put(
+                            queryKey,
+                            TokenUsageSnapshot(
+                                stats = value,
+                                rankings = computedRankings,
+                                records = parsedRecords,
+                                tokenUsageRevision = revisionAtFetchStart,
+                                cachedAtMs = System.currentTimeMillis()
+                            )
+                        )
                     }
                     is Resource.Error -> showError(statsResult.message)
                     is Resource.Loading -> Unit
@@ -249,6 +289,13 @@ class TokensViewModel : BaseViewModel() {
                 if (requestId == loadRequestId) setLoading(false)
             }
         }
+    }
+
+    companion object {
+        private val usageSnapshots = TokenUsageSnapshotCache()
+        private var lastDateRange: String = "today"
+        private var lastStartDate: String? = null
+        private var lastEndDate: String? = null
     }
 
     /** 导出当前时间范围的明细记录为 CSV 到下载目录。 */
@@ -446,7 +493,7 @@ fun TokensScreen(onNavigate: (String) -> Unit = {}, onBack: (() -> Unit)? = null
                         }
                     )
                     IconButton(
-                        onClick = { vm.load() },
+                        onClick = { vm.load(forceRefresh = true) },
                         enabled = !loading
                     ) {
                         if (loading && stats != null) {

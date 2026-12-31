@@ -2792,7 +2792,7 @@ private fun ModernPlotChoices(
             }
         }
 
-        if (loading) {
+        if (loading && choices.isEmpty()) {
             // 骨架微光动画：等待剧情选项生成
             val transition = rememberInfiniteTransition(label = "plot_skeleton")
             val alpha by transition.animateFloat(

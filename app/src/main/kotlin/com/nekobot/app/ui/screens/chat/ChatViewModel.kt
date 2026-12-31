@@ -259,6 +259,13 @@ class ChatViewModel : BaseViewModel() {
          * AI 上下文/导出等路径不受影响，仍读取完整历史。
          */
         const val MESSAGE_PAGE_SIZE = 80
+
+        /** 本地剧情选项在 StreamEnd 后异步生成（含模型队列与最多 3 次重试），超时兜底保护时长 */
+        private const val PLOT_CHOICES_LOCAL_TIMEOUT_MS = 90_000L
+        /** 服务器剧情选项优先等 Socket 推送，首次 HTTP 兜底查询前的等待时间 */
+        private const val PLOT_CHOICES_REMOTE_FIRST_CHECK_MS = 10_000L
+        private const val PLOT_CHOICES_REMOTE_POLL_INTERVAL_MS = 5_000L
+        private const val PLOT_CHOICES_REMOTE_TIMEOUT_MS = 75_000L
     }
 
     private val socket = ServiceContainer.socket
@@ -1439,34 +1446,32 @@ class ChatViewModel : BaseViewModel() {
                 }
                 // 检查是否需要发送通知（用户不在聊天界面时）
                 trySendNotification(streamingContent.toString())
-                // 如果剧情模式开启，显示骨架并加载新剧情选项
+                // 如果剧情模式开启：保留上一轮选项展示，进入生成中状态并启动超时/轮询兜底
                 if ((_session.value?.companionMode != true && _session.value?.plotMode == true)) {
-                    _plotChoices.value = emptyList()
-                    _plotChoicesLoading.value = true
-                    if (isLocalMode) {
-                        // 本地模式：等待 PlotChoices 事件到达（chatWithPipeline 在 StreamEnd 后生成）
-                        // 15 秒超时保护：生成失败时自动关闭骨架（Phase 6 含 AI 调用，需充足时间）
-                        ServiceContainer.applicationScope.launch {
-                            kotlinx.coroutines.delay(15000)
-                            if (_plotChoicesLoading.value) {
-                                _plotChoicesLoading.value = false
-                            }
-                        }
-                    } else {
-                        // 服务器模式：延迟 8 秒后通过 HTTP 加载（兜底：若 plot_choices socket 事件先到则覆盖）
-                        // 延迟足够长以避免拉到上一轮的旧选项（服务端生成新选项需要时间）
-                        ServiceContainer.applicationScope.launch {
-                            kotlinx.coroutines.delay(8000)
-                            if (_plotChoicesLoading.value) loadPlotChoices()
-                        }
-                    }
+                    startPlotChoicesPostProcessing(runtime)
                 }
                 if (event.completesForeground) completeLocalForeground()
             }
             is RealtimeEvent.PlotChoices -> {
                 // 服务端推送新剧情选项，直接解析更新
-                _plotChoices.value = parsePlotChoices(event.choices)
-                _plotChoicesLoading.value = false
+                if (event.sessionId.isNullOrBlank() || event.sessionId == currentSessionId) {
+                    val target = runtime
+                    target.plotChoicesJob?.cancel()
+                    target.plotChoicesJob = null
+                    val parsed = parsePlotChoices(event.choices)
+                    if (parsed.isNotEmpty()) target.plotChoices.value = parsed
+                    target.plotChoicesLoading.value = false
+                }
+            }
+            is RealtimeEvent.PlotChoicesFailed -> {
+                // 剧情选项后处理失败：不影响已完成的正文回复，保留旧选项并 Toast 告知用户
+                if (event.sessionId.isNullOrBlank() || event.sessionId == currentSessionId) {
+                    val target = runtime
+                    target.plotChoicesJob?.cancel()
+                    target.plotChoicesJob = null
+                    target.plotChoicesLoading.value = false
+                    showToast(event.message.ifBlank { string(R.string.chat_plot_choices_failed_toast) })
+                }
             }
             is RealtimeEvent.AiResponse -> {
                 if (!isLocalMode) _sending.value = false
@@ -1499,12 +1504,7 @@ class ChatViewModel : BaseViewModel() {
                 finishVariantRegenerate(alreadyReloaded = false)
                 // 非流式回复也需刷新剧情选项
                 if ((_session.value?.companionMode != true && _session.value?.plotMode == true)) {
-                    _plotChoices.value = emptyList()
-                    _plotChoicesLoading.value = true
-                    ServiceContainer.applicationScope.launch {
-                        kotlinx.coroutines.delay(1000)
-                        if (_plotChoicesLoading.value) loadPlotChoices()
-                    }
+                    startPlotChoicesPostProcessing(runtime)
                 }
                 if (event.completesForeground) completeLocalForeground()
             }
@@ -3651,9 +3651,8 @@ class ChatViewModel : BaseViewModel() {
         clearParentProgressCards(messageId)
         generationStopRequested = false
         _sending.value = true
-        // 如果剧情模式开启，清除旧选项并显示骨架（仅服务器模式）
+        // 如果剧情模式开启，标记生成中（保留旧选项展示，StreamEnd 后统一走兜底轮询）
         if (!isLocalMode && (_session.value?.companionMode != true && _session.value?.plotMode == true)) {
-            _plotChoices.value = emptyList()
             _plotChoicesLoading.value = true
         }
         if (isLocalMode) {
@@ -3940,6 +3939,8 @@ class ChatViewModel : BaseViewModel() {
         }
         _pluginInstallConfirmation.value = null
         _sending.value = false
+        runtime.plotChoicesJob?.cancel()
+        runtime.plotChoicesJob = null
         _plotChoicesLoading.value = false
         streamingContent.setLength(0)
         streamingReasoning.setLength(0)
@@ -4687,33 +4688,99 @@ class ChatViewModel : BaseViewModel() {
     /** 加载最新剧情选项（仅服务器模式 + plot_mode 开启时调用）。 */
     fun loadPlotChoices() {
         if (isLocalMode || currentSessionId.isBlank()) return
-        _plotChoicesLoading.value = true
+        val target = runtime
+        val sessionId = target.sessionId
+        target.plotChoicesLoading.value = true
         launchResult(
-            block = { repo.getLatestPlotChoices(currentSessionId) },
+            block = { repo.getLatestPlotChoices(sessionId) },
             onSuccess = { json ->
-                _plotChoices.value = parsePlotChoices(json)
-                _plotChoicesLoading.value = false
+                val parsed = parsePlotChoices(json)
+                if (parsed.isNotEmpty() || target.plotChoices.value.isEmpty()) {
+                    target.plotChoices.value = parsed
+                }
+                target.plotChoicesLoading.value = false
             },
-            onError = { _plotChoicesLoading.value = false }
+            onError = { message ->
+                target.plotChoicesLoading.value = false
+                showToast(message.ifBlank { string(R.string.chat_plot_choices_failed_toast) })
+            }
         )
     }
 
     /** 本地模式：从 SharedPreferences 加载已保存的剧情选项 */
     fun loadLocalPlotChoices() {
         if (currentSessionId.isBlank()) return
+        val target = runtime
+        val sessionId = target.sessionId
         viewModelScope.launch {
-            val json = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.nekobot.app.ServiceContainer.localRepository.getPlotChoices(currentSessionId)
-            }
-            if (json != null) {
-                try {
-                    val element = com.google.gson.JsonParser.parseString(json)
-                    _plotChoices.value = parsePlotChoices(element)
-                } catch (_: Exception) { }
+            readLocalPlotChoicesInto(target, sessionId)
+            target.plotChoicesLoading.value = false
+        }
+    }
+
+    /** 从本地持久化读取指定会话已保存的剧情选项并写入对应会话状态（不串写其他会话）。 */
+    private suspend fun readLocalPlotChoicesInto(target: ChatSessionState, sessionId: String) {
+        val json = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { ServiceContainer.localRepository.getPlotChoices(sessionId) }.getOrNull()
+        } ?: return
+        runCatching { parsePlotChoices(com.google.gson.JsonParser.parseString(json)) }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { target.plotChoices.value = it }
+    }
+
+    /**
+     * 新一轮回复正文完成后的剧情选项收尾：
+     * 保留上一轮选项卡片原地展示（不先清空再显示骨架），后台等待新选项事件或执行兜底拉取；
+     * 超时仍未拿到新选项时结束加载态并 Toast 提示，旧选项保留且可手动刷新重试。
+     */
+    private fun startPlotChoicesPostProcessing(target: ChatSessionState) {
+        val sessionId = target.sessionId
+        if (sessionId.isBlank()) return
+        target.plotChoicesJob?.cancel()
+        target.plotChoicesLoading.value = true
+        target.plotChoicesJob = ServiceContainer.applicationScope.launch {
+            if (isLocalMode) {
+                // 本地模式 Phase 6 在 StreamEnd 后继续生成（含模型队列与最多 3 次重试），给足后处理时间
+                kotlinx.coroutines.delay(PLOT_CHOICES_LOCAL_TIMEOUT_MS)
+                if (target.plotChoicesLoading.value) {
+                    readLocalPlotChoicesInto(target, sessionId)
+                    target.plotChoicesLoading.value = false
+                    if (currentSessionId == sessionId) {
+                        showToast(string(R.string.chat_plot_choices_timeout_toast))
+                    }
+                }
             } else {
-                _plotChoices.value = emptyList()
+                // 服务器模式优先等 Socket 推送 plot_choices；未收到时延迟轮询 HTTP 新选项兜底
+                val previousTitles = target.plotChoices.value.map { it.title }
+                val startAt = System.currentTimeMillis()
+                var firstCheck = true
+                while (target.plotChoicesLoading.value &&
+                    System.currentTimeMillis() - startAt < PLOT_CHOICES_REMOTE_TIMEOUT_MS
+                ) {
+                    kotlinx.coroutines.delay(
+                        if (firstCheck) PLOT_CHOICES_REMOTE_FIRST_CHECK_MS
+                        else PLOT_CHOICES_REMOTE_POLL_INTERVAL_MS
+                    )
+                    firstCheck = false
+                    if (!target.plotChoicesLoading.value) break
+                    val result = runCatching { repo.getLatestPlotChoices(sessionId) }.getOrNull()
+                    if (result is Resource.Success) {
+                        val parsed = parsePlotChoices(result.data)
+                        // 只有拿到非空且不同于上一轮的新选项才替换，避免兜底把旧选项/空列表盖回去
+                        if (parsed.isNotEmpty() && parsed.map { it.title } != previousTitles) {
+                            target.plotChoices.value = parsed
+                            target.plotChoicesLoading.value = false
+                        }
+                    }
+                }
+                if (target.plotChoicesLoading.value) {
+                    target.plotChoicesLoading.value = false
+                    if (currentSessionId == sessionId) {
+                        showToast(string(R.string.chat_plot_choices_timeout_toast))
+                    }
+                }
             }
-            _plotChoicesLoading.value = false
         }
     }
 
@@ -4757,16 +4824,37 @@ class ChatViewModel : BaseViewModel() {
 
     /** 重新生成剧情选项。 */
     fun regeneratePlotChoices() {
-        if (currentSessionId.isBlank()) return
+        val target = runtime
+        val sessionId = target.sessionId
+        if (sessionId.isBlank()) return
+        target.plotChoicesJob?.cancel()
+        target.plotChoicesJob = null
+        target.plotChoicesLoading.value = true
         if (isLocalMode) {
-            // 固定到请求发起时的会话。失败时恢复原有选项，切换会话不串写。
-            val target = runtime
-            target.plotChoicesLoading.value = true
+            // 固定到请求发起时的会话；旧选项保留展示，失败时明确 Toast 提示，不静默失败。
             ServiceContainer.applicationScope.launch {
                 try {
-                    val result = unified.plotRegenerateChoices(target.sessionId)
-                    if (result is Resource.Success) {
-                        target.plotChoices.value = parsePlotChoices(result.data)
+                    when (val result = unified.plotRegenerateChoices(sessionId)) {
+                        is Resource.Success -> {
+                            val parsed = parsePlotChoices(result.data)
+                            if (parsed.isNotEmpty()) {
+                                target.plotChoices.value = parsed
+                            } else if (sessionId == currentSessionId) {
+                                showToast(string(R.string.chat_plot_choices_failed_toast))
+                            }
+                        }
+                        is Resource.Error -> {
+                            if (sessionId == currentSessionId) {
+                                showToast(result.message.ifBlank { string(R.string.chat_plot_choices_failed_toast) })
+                            }
+                        }
+                        is Resource.Loading -> Unit
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (sessionId == currentSessionId) {
+                        showToast(e.message ?: string(R.string.chat_plot_choices_failed_toast))
                     }
                 } finally {
                     target.plotChoicesLoading.value = false
@@ -4774,15 +4862,21 @@ class ChatViewModel : BaseViewModel() {
             }
             return
         }
-        _plotChoicesLoading.value = true
-        _plotChoices.value = emptyList()
         launchResult(
-            block = { repo.regeneratePlotChoices(currentSessionId) },
+            block = { repo.regeneratePlotChoices(sessionId) },
             onSuccess = { json ->
-                _plotChoices.value = parsePlotChoices(json)
-                _plotChoicesLoading.value = false
+                val parsed = parsePlotChoices(json)
+                if (parsed.isNotEmpty()) {
+                    target.plotChoices.value = parsed
+                } else {
+                    showToast(string(R.string.chat_plot_choices_failed_toast))
+                }
+                target.plotChoicesLoading.value = false
             },
-            onError = { _plotChoicesLoading.value = false }
+            onError = { message ->
+                target.plotChoicesLoading.value = false
+                showToast(message.ifBlank { string(R.string.chat_plot_choices_failed_toast) })
+            }
         )
     }
 

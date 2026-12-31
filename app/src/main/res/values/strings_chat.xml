@@ -481,6 +481,8 @@
     <string name="chat_send">发送</string>
     <string name="chat_voice_input">语音输入</string>
     <string name="chat_plot_choices_loading">剧情选项生成中...</string>
+    <string name="chat_plot_choices_failed_toast">剧情选项生成失败，可点刷新重试</string>
+    <string name="chat_plot_choices_timeout_toast">剧情选项生成超时，可点刷新重试</string>
     <string name="chat_draft_stats">%1$d 字 / ~%2$d tok</string>
     <string name="chat_regenerate_failed">重新生成失败</string>
     <string name="chat_no_ai_model">未配置 AI 模型，请在设置中添加</string>

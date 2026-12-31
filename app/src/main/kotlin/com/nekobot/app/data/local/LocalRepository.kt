@@ -6323,6 +6323,11 @@ class LocalRepository(
         context.getSharedPreferences(prefsName, android.content.Context.MODE_PRIVATE)
     }
 
+    /** 原始记录串未变化时复用解析结果，避免每次统计都重解析整份 MB 级 JSON。 */
+    private val tokenUsageRecordsCache = com.nekobot.app.data.local.ai.TokenUsageRecordsCache(
+        parser = ::parseTokenUsageRecords
+    )
+
     /**
      * 读取原始记录串。
      *
@@ -6525,10 +6530,10 @@ class LocalRepository(
         if (tokenUsagePrefs == null) return emptyList()
         return synchronized(tokenUsageLock) {
             val raw = readTokenUsageRaw() ?: "[]"
-            val stored = runCatching { parseTokenUsageRecords(raw) }.getOrDefault(emptyList())
+            val stored = runCatching { tokenUsageRecordsCache.getOrParse(raw) }.getOrDefault(emptyList())
             // 刚产生的记录还在待写队列里：统计与排行榜必须立刻看到它们，
             // 否则"刚花了钱却查不到"会让人以为记账失败。
-            stored + tokenUsagePending.toList()
+            if (tokenUsagePending.isEmpty()) stored else stored + tokenUsagePending.toList()
         }
     }
 
@@ -6567,8 +6572,9 @@ class LocalRepository(
         return synchronized(tokenUsageLock) {
             val raw = readTokenUsageRaw() ?: "[]"
             if (tokenUsageReconciled) {
-                return@synchronized runCatching { parseTokenUsageRecords(raw) }.getOrDefault(emptyList()) +
-                    tokenUsagePending.toList()
+                val stored = runCatching { tokenUsageRecordsCache.getOrParse(raw) }.getOrDefault(emptyList())
+                return@synchronized if (tokenUsagePending.isEmpty()) stored
+                    else stored + tokenUsagePending.toList()
             }
 
             val parsed = runCatching { parseTokenUsageRecords(raw) }
@@ -9837,11 +9843,28 @@ class LocalRepository(
                         history = listAiContextMessages(sessionId),
                         scene = ctx.sceneTurn?.result
                     )
-                    if (payload != null) emit(RealtimeEvent.PlotChoices(payload))
+                    if (payload != null) {
+                        emit(RealtimeEvent.PlotChoices(payload, sessionId))
+                    } else {
+                        // 保存失败或节点已被更新轮次取代：不静默吞掉，通知界面结束加载态并提示
+                        emit(
+                            RealtimeEvent.PlotChoicesFailed(
+                                message = ServiceContainer.getString(R.string.chat_plot_choices_failed_toast),
+                                sessionId = sessionId
+                            )
+                        )
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     com.nekobot.app.data.local.LocalLogger.w(TAG, R.string.log_repo_plot_choice_failed, e.message, throwable = e)
+                    emit(
+                        RealtimeEvent.PlotChoicesFailed(
+                            message = e.message?.takeIf { it.isNotBlank() }
+                                ?: ServiceContainer.getString(R.string.chat_plot_choices_failed_toast),
+                            sessionId = sessionId
+                        )
+                    )
                 }
             }
 
@@ -10648,7 +10671,15 @@ class LocalRepository(
                     return@flow
                 }
             var node: PlotNode? = null
-            if (!mutateActivePlotGraph { node = it.getLatestNode(sessionId) }) return@flow
+            if (!mutateActivePlotGraph { node = it.getLatestNode(sessionId) }) {
+                emit(
+                    RealtimeEvent.Error(
+                        ServiceContainer.getString(R.string.chat_plot_choices_failed_toast),
+                        sessionId
+                    )
+                )
+                return@flow
+            }
             val payload = generateAndSavePlotChoices(
                 session = session,
                 node = node,
@@ -10657,7 +10688,16 @@ class LocalRepository(
                 scene = scenes.beforeTurn(sessionId, null),
                 regenerate = true
             )
-            if (payload != null) emit(RealtimeEvent.PlotChoices(payload))
+            if (payload != null) {
+                emit(RealtimeEvent.PlotChoices(payload, sessionId))
+            } else {
+                emit(
+                    RealtimeEvent.Error(
+                        ServiceContainer.getString(R.string.chat_plot_choices_failed_toast),
+                        sessionId
+                    )
+                )
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -12861,7 +12901,10 @@ ${AiOutputLanguage.directive()}
 
         // records 返回范围内完整明细；recentRecords 仅保留最近 50 条用于兼容旧调用方。
         val details = filtered.asReversed().mapIndexed { index, rec ->
-            rec.deepCopy().apply {
+            // 缓存中的记录默认只读；字段已齐全时直接复用引用，省掉大列表逐条 deepCopy 的开销
+            val defaultsComplete = rec.has("id") && rec.has("total_tokens") &&
+                rec.has("source") && rec.has("purpose")
+            (if (defaultsComplete) rec else rec.deepCopy()).apply {
                 val input = get("input_tokens")?.asLong ?: 0L
                 val output = get("output_tokens")?.asLong ?: 0L
                 if (!has("id")) {
