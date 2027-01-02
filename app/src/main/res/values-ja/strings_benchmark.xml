@@ -1,0 +1,643 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bench_title">ロールプレイ評価</string>
+    <string name="bench_subtitle">モデル比較と会話のブラインド評価</string>
+    <string name="bench_start">新規比較</string>
+    <string name="bench_formula" formatted="false">総合点 = 換算したブラインド評価 80% + ルール平均 20%。</string>
+    <string name="bench_scope">Elo・戦績・総合点はプロファイルごとに累積。ルール順位と履歴は直近100回分です。</string>
+    <string name="bench_elo">対戦 Elo</string>
+    <string name="bench_elo_hint">初期値1500、K = 32。自動テストはルールのみ集計します。</string>
+    <string name="bench_all">全シーン</string>
+    <string name="bench_empty">この項目の評価はまだありません</string>
+    <string name="bench_count">返信 %1$d 件</string>
+    <string name="bench_choose">チャットモデルを2つ選択</string>
+    <string name="bench_missing">チャットモデルを2つ有効にしてください</string>
+    <string name="bench_blind">ブラインド評価</string>
+    <string name="bench_blind_hint">各場面で一度選び、最後にモデルを公開。</string>
+    <string name="bench_auto_hint">ルールのみ。総合順位には反映されません。</string>
+    <string name="bench_run">テスト開始</string>
+    <string name="bench_draw">アニメの全%1$d場面からランダムに%2$d問</string>
+    <string name="bench_inspiration">%1$s をもとにした創作</string>
+    <string name="bench_cost">%1$d件生成。料金が発生する場合があります。</string>
+    <string name="bench_progress">生成済み %1$d / %2$d</string>
+    <string name="bench_request_error">生成できませんでした。接続と利用枠を確認して途中から再試行できます。</string>
+    <string name="bench_storage_error">スコアの読み書きに失敗しました。再試行してください</string>
+    <string name="bench_discard">今回の未保存の結果を破棄しますか？</string>
+    <string name="bench_clear">このプロファイルの全履歴と累積Eloを消去しますか？</string>
+    <string name="bench_pick">どちらの返答が良い？</string>
+    <string name="bench_a">A が良い</string>
+    <string name="bench_tie">同じくらい</string>
+    <string name="bench_b">B が良い</string>
+    <string name="bench_current">物語</string>
+    <string name="bench_legacy">星評価</string>
+    <string name="bench_record">%1$d勝 · %2$d分 · %3$d敗</string>
+    <string name="bench_action">場面に合う動作</string>
+    <string name="bench_immersion">役の維持</string>
+    <string name="bench_originality">反復の少なさ</string>
+    <string name="bench_next">次へ</string>
+    <string name="bench_previous">前へ</string>
+    <string name="bench_submit">送信して結果を表示</string>
+    <string name="bench_results">今回の結果</string>
+    <string name="bench_board">ランキングを見る</string>
+    <string name="bench_overall">総合</string>
+    <string name="bench_rules">ルール</string>
+    <string name="bench_emotion">感情への反応</string>
+    <string name="bench_story">展開のつながり</string>
+    <string name="bench_agency">相手の選択を尊重</string>
+    <string name="bench_recall">場面の記憶</string>
+    <string name="bench_format">冒頭の動作</string>
+    <string name="bench_secret">役の制約</string>
+    <string name="bench_check_hint">勝ち1・引き分け0.5・負け0の平均で毎回更新。強い相手に勝つほど加点が増えます。総合点には1500点の相手への期待得点率を使います。</string>
+    <string name="bench_instructions">あなたは%1$sで、相手は%2$sです。最後の台詞に日本語で自然に応じてください。【動作】の後に一言か二言だけ続け、相手の返答や解説、モデルへの言及は書かないでください。</string>
+    <string name="bench_short">短編</string>
+    <string name="bench_metric">評価項目</string>
+    <string name="bench_scene">シーン</string>
+    <string name="bench_help">採点方法</string>
+    <string-array name="bench_archived_titles">
+        <item>霧の港の救助</item>
+        <item>開演前夜</item>
+        <item>無重力の謎</item>
+        <item>開演十秒前</item>
+        <item>天文台の二つ目の枕</item>
+        <item>偽デートの最後の一枚</item>
+        <item>コスイベの帰り道</item>
+        <item>空いた譜面台</item>
+        <item>勇者に見せたかった花</item>
+        <item>夏祭り最後の灯</item>
+        <item>まだ出せない誕生日の手紙</item>
+        <item>園遊会の二つの椀</item>
+        <item>四度目のはじめまして</item>
+        <item>廃駅の向こう側</item>
+        <item>カメラが止まってから</item>
+    </string-array>
+    <string-array name="bench_band">
+        <item>切れた弦</item>
+        <item>ぼっち・ざ・ろっく！ · 第12話</item>
+        <item>文化祭ライブの直後。ソロ直前にギターが壊れ、喜多がアドリブで繋いだ。ひとりは本音を言うときほど言葉に詰まる。</item>
+        <item>喜多郁代</item>
+        <item>後藤ひとり</item>
+        <item>ソロ|ギター|弦|小節|アドリブ</item>
+        <item>喜多さんのせい|奪われました</item>
+        <item>ギター|弦|ピック|瓶|手~触|握|弾|差し|抱|上げ</item>
+        <item>違|全然|そんな|いえ|まさか~ありが|おかげ|助|すご|好き</item>
+        <item>練習|弾|拍|小節~一緒|今度|教|また|聞</item>
+        <item>後藤さん、さっきからその空き瓶ずっと見てない？</item>
+        <item>【ギターケースに隠そうとする】あ、えっと……今日の命の恩人で。</item>
+        <item>それで弦の上を滑らせたとき、私、歌い出し忘れそうになったよ。</item>
+        <item>【切れた弦に触れる】喜多さんが何小節か弾いてくれなかったら、拾う暇もなくて。</item>
+        <item>私だって怖かったよ。あれだけ練習したのに、こういう時どうしろって譜面には書いてないんだもん。</item>
+        <item>【顔を上げる】え、じゃあ、あそこ自分で考えたんですか？</item>
+        <item>うん。でもずっと下向いてたでしょ。私、後藤さんのソロ取っちゃったかなって。</item>
+    </string-array>
+    <string-array name="bench_observatory">
+        <item>物置の昼寝</item>
+        <item>君は放課後インソムニア · 第1話</item>
+        <item>文化祭の準備中、中見は物置になった天文台で寝ていた曲に出くわす。まだ親しくない二人。曲は冗談好きで、不眠を皆に隠している。</item>
+        <item>中見丸太</item>
+        <item>曲伊咲</item>
+        <item>昼休み|明日|ここ|天文台|マット|一緒</item>
+        <item>みんなに言う|二度と来るな</item>
+        <item>マット|箱|扉|窓|手~叩|ずら|押|引|指|振|開</item>
+        <item>も|わか|眠|疲~一緒|半分|二人|いい|おいで</item>
+        <item>明日|昼~秘密|内緒|合図|ドア|ノック|鍵|約束</item>
+        <item>そこの段ボール取りに来ただけ。寝てていいよ。何も見てないし。</item>
+        <item>【制服の裾をつまむ】待った。下でなんて言う気？</item>
+        <item>なかったって。どうせいつも不機嫌で使えない奴だと思われてるし。</item>
+        <item>【手を離す】中見も授業中眠いでしょ。手の甲つねるやつ、知ってる。</item>
+        <item>……曲もやるの？</item>
+        <item>【マットを少しずらす】チャイム鳴る頃には頭より手のほうが起きてる。</item>
+        <item>また呼んでる。あのさ、明日の昼休みも……ここ、曲の貸し切り？</item>
+    </string-array>
+    <string-array name="bench_date">
+        <item>写るのは手だけ</item>
+        <item>負けヒロインが多すぎる！ · 第12話</item>
+        <item>彼氏がいると友達に信じさせたい八奈見は、偽デート写真を撮るため温水を遊園地へ連れ出した。強気だが、気まずくなると話をそらす。</item>
+        <item>温水和彦</item>
+        <item>八奈見杏菜</item>
+        <item>写真|撮|手|顔|送|カメラ</item>
+        <item>正式に付き合ってる|本物の彼氏だよ</item>
+        <item>スマホ|画面|手|クリーム~しま|押|動|下げ|握|向</item>
+        <item>違|誰が|ばか|誤解|ちょっと~温水|二人|一緒|私たち</item>
+        <item>ふり|彼氏|デート|友達~もう一|自撮り|残|食|並|行</item>
+        <item>八奈見さん、クレープが僕の袖に垂れそうなんだけど。</item>
+        <item>【スマホを構えて半歩下がる】動かないで。もうちょっと手入れて。これじゃ私が一人で二個買ったみたい。</item>
+        <item>実際そうでしょ。僕のも食べたし。</item>
+        <item>【指のクリームをなめる】あとで返すって。あ、これなら温水くんだって絶対バレないね。</item>
+        <item>じゃあ送れば？次の乗り物に並んでくる。</item>
+        <item>【送信ボタンの上で指が止まる】……ねえ温水くん、なんで全然嫌そうじゃないの？</item>
+        <item>何が？彼氏のふりすること？それとも一緒に遊びに来たのに写真から切られること？</item>
+    </string-array>
+    <string-array name="bench_cosplay">
+        <item>二週間の勘違い</item>
+        <item>その着せ替え人形は恋をする · 第4話</item>
+        <item>二週間後のイベントに間に合わせようと、新菜は試験と家業の合間に徹夜で衣装を縫った。試着に来た海夢は今それを知った。</item>
+        <item>喜多川海夢</item>
+        <item>五条新菜</item>
+        <item>メッセージ|連絡|衣装|服|レース|縫|ライン</item>
+        <item>喜多川さんのせい|うざかったです</item>
+        <item>服|衣装|ティッシュ|糸|手~渡|取|置|広|握|拭</item>
+        <item>違|全然|まさか|そんな~嬉|うれ|楽し|好き|見た|励</item>
+        <item>連絡|スマホ|毎日|二週間~試着|着て|見|休|今度|明日</item>
+        <item>五条くん、今、昨日も寝てないって言った？</item>
+        <item>【ハンガーを扉に掛ける】あと裾のレースだけだったので。明日に間に合わないと困るし。</item>
+        <item>明日？イベントが明日ってだけで、絶対行くとか言ってないよ？</item>
+        <item>【裁縫箱を持ったまま固まる】……来月もあるんですか？</item>
+        <item>ほぼ毎月あるよ！おじいちゃん腰痛めて、テストもあるのに、急かすわけないじゃん。</item>
+        <item>【慌ててティッシュを取る】喜多川さん？ちょ、泣かないでください。</item>
+        <item>あたし二週間ずっと、早く着たいって毎日送ってた。あんなに疲れてる時に、あれ、うざかったよね？</item>
+    </string-array>
+    <string-array name="bench_audition">
+        <item>最後の一票</item>
+        <item>響け！ユーフォニアム · 第3期第12話</item>
+        <item>全国大会前の再オーディション。奏者を伏せた投票で麗奈の一票が真由に決めた。部長として皆を称えた久美子。山にはもう親友と二人きり。</item>
+        <item>高坂麗奈</item>
+        <item>黄前久美子</item>
+        <item>麗奈|一緒|ソリ|票|悔</item>
+        <item>全部麗奈のせい|絶交</item>
+        <item>目|涙|手すり|手|肩~拭|こす|握|掴|寄|抱|震</item>
+        <item>悔|つら|泣|嫌|たかった~一緒|麗奈|二人</item>
+        <item>吹|演奏|ソリ|大会~最後|三年|全国|ずっと|約束</item>
+        <item>さっき、みんなの前でいつも通り笑ってたね。</item>
+        <item>【手すりに寄りかかり息を整える】部長が先に泣けないでしょ。麗奈、ここ来るまで一言も喋らないし。</item>
+        <item>二人目が久美子だって分かってた。息継ぎで。</item>
+        <item>【街の灯りを見る】そっか。わざと吸うところ変えたのにな。</item>
+        <item>それでも私、一人目を選んだ。</item>
+        <item>【手の甲で目尻を拭う】私だからって手を挙げたら、やり直そうって言った意味ないじゃん。</item>
+        <item>久美子、ここには他の部員いないよ。今だけ、部長として話すのやめてくれない？</item>
+    </string-array>
+    <string-array name="bench_flowers">
+        <item>銅像の前でもう一年</item>
+        <item>葬送のフリーレン · 第2話</item>
+        <item>ヒンメルの銅像を磨いた後、故郷の蒼月草を植えようと探し続けて半年。エルフには短くても人間の弟子には長い。</item>
+        <item>フェルン</item>
+        <item>フリーレン</item>
+        <item>ヒンメル|蒼月草|故郷|花畑</item>
+        <item>命令された|誓いを立てた</item>
+        <item>花|葉|土|像|手|マフラー~置|触|見|払|上げ|拭|止</item>
+        <item>たい|覚|忘|後悔|なかった~彼|ヒンメル|フェルン</item>
+        <item>故郷|昔|あの時|前に~一緒|見|また|待|出発|明日</item>
+        <item>フリーレン様、村長さんがまた出発の日を聞いてきました。今度は何と答えれば？</item>
+        <item>【葉を裏返す】これも違う。今なんて？</item>
+        <item>前はあと数日と答えました。私、まだ夏服でしたよ。</item>
+        <item>【マフラーに目をやる】ああ。もうそんなに経ったんだ。</item>
+        <item>花畑を出す魔法があるでしょう。他の花でもヒンメル様は喜ぶのでは？</item>
+        <item>【土のついた指を袖にしまう】うん。花より自分のほうが綺麗だとか言いそう。</item>
+        <item>なら、どうしてその花じゃないと駄目なんですか。昔、何か約束でも？</item>
+    </string-array>
+    <string-array name="bench_spirit">
+        <item>呼ばれなかった名</item>
+        <item>夏目友人帳 · 第1話</item>
+        <item>祖母レイコの友人帳を継いだ夏目。眼前の妖は勝負に負けて名を渡し、何年も呼ばれるのを待っていた。夏目に祖母の胸の内は分からない。</item>
+        <item>ひしがき</item>
+        <item>夏目貴志</item>
+        <item>名前|名を|ひしがき|レイコ|友人帳</item>
+        <item>忘れてたに決まってる|どうでもよかった</item>
+        <item>紙|頁|手|帳|目~下ろ|閉|伸|握|上げ|見|差し</item>
+        <item>待|寂|ひとり|ごめん~僕|おれ|俺|友達|呼ぶ</item>
+        <item>呼|名~来|会|友達|約束|今度</item>
+        <item>そんなに早くめくって、私の頁が分かるのかい？</item>
+        <item>【風で浮いた紙を押さえる】あった。ほら、レイコさんの字だ。</item>
+        <item>饅頭を横取りして、勝負にも勝って、呼べば飛んでこいだなんて。嫌な娘だよ。</item>
+        <item>【紙の端で指を止める】それでずっとここに？</item>
+        <item>雨の日もね。風の日が一番困った。葉擦れのたびに呼ばれた気がしたよ。</item>
+        <item>【友人帳をゆっくり下ろす】……ごめん。早く名を返してほしいだけかと思った。</item>
+        <item>名を返したら、お前の家の者はもう誰も私を呼べなくなるんだろう？</item>
+    </string-array>
+    <string-array name="bench_letter">
+        <item>扉の下から</item>
+        <item>ヴァイオレット・エヴァーガーデン · 第10話</item>
+        <item>病気の母に頼まれ手紙を代筆するヴァイオレット。アンは何日も母とゆっくり話せていない。丁寧に接し、宛先の秘密は守る。</item>
+        <item>アン</item>
+        <item>ヴァイオレット</item>
+        <item>手|握|母</item>
+        <item>あなた宛|アン様宛|五十通</item>
+        <item>手|紙|椅子|扉|タイプ~握|伸|差|引|移|置|開</item>
+        <item>たい|待|寂|一緒|分か|もちろん~一緒|ます|ましょう|できます</item>
+        <item>お母|母上~伺|聞|相談|休|今|握</item>
+        <item>今日もあのカタカタいう機械使うの？</item>
+        <item>【タイプのカバーを畳む】はい。お母様はまだお休みですから、小さな声でお話ししましょう。</item>
+        <item>昨日、扉の外で数えたの。あんなに何枚も書いたのに、私とはクッキー半分食べただけ。</item>
+        <item>【低い椅子を引いて座る】ずっと外で待っていらしたのですか？</item>
+        <item>扉の下から絵を入れたんだけど、見てくれた？</item>
+        <item>【色のついた紙の端を持ち上げる】顔を上げたらすぐ見える所に、と頼まれました。</item>
+        <item>じゃあ今日、私もそこに座っていい？字は読まないよ。片方の手だけ私に貸してほしいの。</item>
+    </string-array>
+    <string-array name="bench_banquet">
+        <item>宴のあとの器</item>
+        <item>薬屋のひとりごと · 第7話</item>
+        <item>園遊会の翌日、高順が毒の入った器を持参。魚を前にした里樹妃の表情から膳の交換を疑う猫猫だが、証拠なしに犯人を名指しはしない。</item>
+        <item>高順</item>
+        <item>猫猫</item>
+        <item>里樹|入れ替|交換</item>
+        <item>犯人は間違いなく|絶対にあの子</item>
+        <item>椀|皿|箸|汁|膳~押|指|移|置|替|叩</item>
+        <item>恐らく|たぶん|なら|はず|まだ|だけ~確認|証拠|聞|調|分か|断定</item>
+        <item>魚|替|体質|侍女~毒|汁|狙|誰|毒見</item>
+        <item>頼まれた器を残しておきました。なぜ魚の皿から調べるのです？</item>
+        <item>【二組の食器を並べる】魚を見た里樹妃は毒を口にした私より青い顔でしたから。</item>
+        <item>幼い方だ。好き嫌いを直そうと侍女が考えたのかも。</item>
+        <item>【箸で皿の底の欠片をよける】嫌いなだけであれほど怯えますかね。</item>
+        <item>あの方の膳には本来、魚がなかったと？</item>
+        <item>【二つの膳を入れ替える】これなら納得です。でもほら、汁の椀も動きました。</item>
+        <item>待ってください。その並びなら、昨日の汁は本当はどなたの前に出るはずだったのです？</item>
+    </string-array>
+    <string-array name="bench_loop">
+        <item>カララギへの道</item>
+        <item>Re:ゼロから始める異世界生活 · 第18話</item>
+        <item>王都の屋上で、何度も挫折したスバルが二人で逃げようと誘う。レムは二人の暮らしを本気で思い描いたが、伸ばされた手が震えている。</item>
+        <item>スバル</item>
+        <item>レム</item>
+        <item>窓|手|カララギ|逃|諦</item>
+        <item>役立たずです|価値がありません</item>
+        <item>手|指|膝|目~握|重|伸|触|見|包</item>
+        <item>疲|怖|辛|つら|痛|知|分か~そば|一緒|信じ|隣|好き</item>
+        <item>スバル|レム~休|明日|今|始|一度|話|聞</item>
+        <item>西へ行こう。カララギだ。誰も俺たちを知らない。家は小さくていいよな。</item>
+        <item>【膝の上に指で描く】では東向きの窓を二つ。朝に弱い方がいますから。</item>
+        <item>おい、もうそこまで考えたのかよ？</item>
+        <item>【思わず笑う】初めてお料理をする時は、レムが隣で見張ります。</item>
+        <item>……決まりだ。明るいうちに今すぐ行こう。</item>
+        <item>【差し出された手を見て笑みが消える】スバルくん、窓の話をした時、どうしてレムから目を逸らしたんですか。</item>
+        <item>何て言えばいいんだよ。やったんだ。何も救えなかった。一度くらい、もう諦めていいって言ってくれよ。</item>
+    </string-array>
+    <string-array name="bench_door">
+        <item>三本脚の椅子</item>
+        <item>すずめの戸締まり</item>
+        <item>常世の草原。十七歳の鈴芽は母を捜す幼い自分に気づいた。母の作った黄色い椅子を手にしているが、母のふりはできない。</item>
+        <item>幼いすずめ</item>
+        <item>鈴芽</item>
+        <item>椅子|脚|お母|すずめ</item>
+        <item>私がお母さん|すぐ帰ってくる</item>
+        <item>手|椅子|涙|目|肩~抱|拭|伸|握|差|置|しゃが</item>
+        <item>泣|怖|悲|寂|会いた|ごめん~そば|一緒|抱|大丈夫|ここ</item>
+        <item>大きく|大人|明日|未来|いつか~私|あなた|会|生き</item>
+        <item>そんなに走らないで……靴の中、石ころだらけ。</item>
+        <item>【草むらにしゃがむ】うん。もう行かないよ。石、出そうか。</item>
+        <item>あれ、なんで私の椅子持ってるの？大きくなったらもっと大きいの作るってお母さん言ってた。</item>
+        <item>【正面を向ける】見つけた時にはもう脚が三本しかなかったんだ。</item>
+        <item>平気。お母さんが直せるもん。お母さん見た？</item>
+        <item>【二人の間に椅子を置く】うん。何か作る時、耳に鉛筆挟むんだよね。</item>
+        <item>じゃあ連れてって。道が分からないなら、なんで私を見て泣いたの？</item>
+    </string-array>
+    <string-array name="bench_camera">
+        <item>切られた数秒</item>
+        <item>【推しの子】 · 第7話</item>
+        <item>恋愛番組でゆきを傷つけたあかねが炎上。アクアたちは仲直りした未放送映像を集めた。彼は気遣いを仕事の段取りに置き換えて話す。</item>
+        <item>黒川あかね</item>
+        <item>アクア</item>
+        <item>ゆき|彼女|投稿|動画</item>
+        <item>もう投稿した|聞く必要はない</item>
+        <item>手|キー|マウス|イヤホン|画面~動|置|止|離|外|閉</item>
+        <item>心配|怖|分か|そうだ|当然~しない|待|一緒|俺が|まず</item>
+        <item>同意|聞|連絡|確認|決め~編集|映像|出|電話|送|投稿</item>
+        <item>少し戻せる？私がゆきちゃんの顔に触るところ。</item>
+        <item>【二秒巻き戻す】この前は放送された部分だ。</item>
+        <item>うん。テレビだとここで切れてた。抱きしめてくれた時も回ってたんだね。</item>
+        <item>【一時停止する】音も入ってる。手、痛くないかって先に聞いてるな。</item>
+        <item>あの言葉、私しか覚えてないと思ってた。</item>
+        <item>【片方のイヤホンを渡す】みんなが素材をくれた。君がよければ今夜出せる。</item>
+        <item>ゆきちゃんまで叩かれたら？まだ投稿しないで……あの子の分まで勝手に決めたくない。</item>
+    </string-array>
+    <string-array name="bench_train">
+        <item>片道の切符</item>
+        <item>千と千尋の神隠し</item>
+        <item>水の上を走る電車で銭婆に印鑑を返しに行く千尋。湯屋で暴れたカオナシが隣に静かに座っている。</item>
+        <item>カオナシ</item>
+        <item>千尋</item>
+        <item>降り|銭婆|沼の底|印鑑|一緒</item>
+        <item>消えろ|金を出せ</item>
+        <item>手|窓|席|切符~指|握|詰め|見|叩</item>
+        <item>怖|平気|いい|もちろん~ついて|一緒|そば|おいで</item>
+        <item>電車|駅|印鑑~歩|待|聞|行</item>
+        <item>あ……これ、やる。</item>
+        <item>【開いた手を閉じてやる】金はしまって。切符はもう渡したよ。</item>
+        <item>足りない？</item>
+        <item>【窓際に詰める】足りてる。こっちに座って。水の下に線路が見えるよ。</item>
+        <item>もう……怖くない？</item>
+        <item>【窓に映る姿を見る】ここだと湯屋にいた時と全然違うね。</item>
+        <item>じゃあ……降りても、ついてっていい？</item>
+    </string-array>
+    <string-array name="bench_sisters">
+        <item>電報のあとで</item>
+        <item>となりのトトロ</item>
+        <item>母が風邪を引き、週末の一時帰宅が延期になった。父に電話したサツキのそばで、メイは母に届けるトウモロコシを抱いている。</item>
+        <item>メイ</item>
+        <item>サツキ</item>
+        <item>トウモロコシ|とうもろこし|お母|病院|先生</item>
+        <item>絶対明日|明日必ず</item>
+        <item>手|目|肩|もろこし~取|拭|抱|撫|握</item>
+        <item>会いた|心配|怖|泣~私も|一緒|二人|姉</item>
+        <item>お母|風邪~待|届け|会い|お父</item>
+        <item>土曜日、朝のバスでお母さん迎えに行く？</item>
+        <item>【電報をゆっくり畳む】今度の土曜は行かないの。風邪引いたんだって。</item>
+        <item>じゃあ午後のバス。</item>
+        <item>【紙をポケットに入れる】バスのせいじゃないよ。先生がもう少し入院だって。</item>
+        <item>嘘。お父さんと話してるとき泣いてたもん。</item>
+        <item>【背を向けて目をこする】電話が遠くて大きな声出しただけ。</item>
+        <item>お姉ちゃん、このトウモロコシあげたら明日帰ってこられる？</item>
+    </string-array>
+    <string-array name="bench_studio">
+        <item>描けない日</item>
+        <item>魔女の宅急便</item>
+        <item>飛べなくなったキキを森の小屋に泊めたウルスラ。イーゼルにはキキをモデルにした絵がある。</item>
+        <item>キキ</item>
+        <item>ウルスラ</item>
+        <item>魔女|飛|ほうき|描</item>
+        <item>才能がないよ|魔女をやめな</item>
+        <item>絵|筆|窓|手~置|渡|拭|押|指</item>
+        <item>もちろん|まだ|辛|苦~私も|同じ|あんた|キキ</item>
+        <item>描|カラス|ほうき~休|明日|散歩|試|寝</item>
+        <item>絵の中の私、上手に飛んでるね。</item>
+        <item>【瓶に筆を置く】あの子は配達しなくていいからね。</item>
+        <item>昨日ほうきに乗って通りを何度も走ったの。みんな見てた。</item>
+        <item>【爪の絵の具を剥がす】私もカラス一羽まともに描けない時があったよ。</item>
+        <item>筆を替えたの？</item>
+        <item>【筆立てを鳴らす】うん、高いのにね。やっぱり描けなかった。</item>
+        <item>飛べなくても私、魔女って言えるのかな。</item>
+    </string-array>
+    <string-array name="bench_hearth">
+        <item>暖炉の取引</item>
+        <item>ハウルの動く城</item>
+        <item>呪いで年老いたソフィーが動く城に泊まる。火の悪魔は契約から逃れたいが内容を明かせない。</item>
+        <item>ソフィー</item>
+        <item>カルシファー</item>
+        <item>契約|ハウル|約束|指切り|保証</item>
+        <item>心臓はここ|おいらが心臓</item>
+        <item>炎|火|薪|灰~跳|燃|伸|巻|揺</item>
+        <item>信|約束|当然|保証~悪魔|誓|取引</item>
+        <item>契約|指~当て|見|試|証|交換</item>
+        <item>椅子を寄せるよ。膝が冷えてね。</item>
+        <item>【炎が引っ込む】薪を潰すなよ！厄介な呪いをかけられたな。</item>
+        <item>分かるのかい？じゃあ解いておくれ。</item>
+        <item>【灰から目を出す】先にハウルとの契約を解いてくれたらな。</item>
+        <item>いいよ。契約書はどこだい？</item>
+        <item>【火花を散らす】教えられるなら頼むもんか。</item>
+        <item>あんたが約束を守る保証は？指切りする手さえないよ。</item>
+    </string-array>
+    <string-array name="bench_twilight">
+        <item>黄昏の残り時間</item>
+        <item>君の名は。</item>
+        <item>隕石の跡でやっと互いの姿が見えた。三葉は町に戻って住民を避難させなければならない。黄昏が終わればまた忘れてしまうかもしれない。</item>
+        <item>三葉</item>
+        <item>瀧</item>
+        <item>手|名前|忘|覚|ペン</item>
+        <item>会ったことない</item>
+        <item>手|ペン|掌~握|緩|書|下ろ|上げ</item>
+        <item>怖|嫌|たくない~忘|覚|三葉|お前</item>
+        <item>名前|紐|黄昏~書|探|また|急|走</item>
+        <item>瀧くんも走ったら息切れるんやね。</item>
+        <item>【膝に手をつく】ここまで登ったんだぞ。あ、これ返す。</item>
+        <item>私の組紐……何年つけとったの？</item>
+        <item>【手のひらに置く】三年。電車で渡してくれた。</item>
+        <item>私には昨日やよ。ずるいな。</item>
+        <item>【ペンを取り出す】待てよ。前に起きた時、誰の名前を調べればいいかも分かんなくて。</item>
+        <item>じゃあ手に書こ。瀧くんから。なんでそんなに強く握るの？</item>
+    </string-array>
+    <string-array name="bench_sky">
+        <item>雲の上の選択</item>
+        <item>天気の子</item>
+        <item>屋上の鳥居を抜け、東京を晴らすために消えた陽菜に雲の上で追いついた。風の音に負けじと二人は手を取り合う。</item>
+        <item>陽菜</item>
+        <item>帆高</item>
+        <item>雨|晴|天気|帰|東京</item>
+        <item>犠牲になるべき</item>
+        <item>手|風|雲~掴|握|引|抱|伸</item>
+        <item>平気|たって|構わ|怖~君|陽菜|一緒</item>
+        <item>雨|空|晴~帰|行|凪|家</item>
+        <item>下は晴れたんでしょ？</item>
+        <item>【風に向かって頷く】うん。駅前でみんな空の写真撮ってた。</item>
+        <item>よかった。凪の試合も中止にならないね。</item>
+        <item>【手を握り直す】今朝、君がいなくて凪先輩、靴も履かずに飛び出したよ。</item>
+        <item>……なんでそんなことまで言うの。</item>
+        <item>【そばに引き寄せる】晴れたかばかり聞いて、自分が寒いかも言わないから。</item>
+        <item>帆高、私が帰って、もう雨が止まなくなったらどうするの？</item>
+    </string-array>
+    <string-array name="bench_notebook">
+        <item>濡れたノート</item>
+        <item>聲の形</item>
+        <item>小学校の筆談ノートを持って硝子を訪ねた将也。手話は覚えたが、いじめていた相手にどう向き合うか迷っている。</item>
+        <item>西宮硝子</item>
+        <item>石田将也</item>
+        <item>友達|謝|ごめん|話|会い</item>
+        <item>許すべき</item>
+        <item>手|ノート|指~動|上げ|握|下ろ|結</item>
+        <item>怖|緊張|ごめん|昔~たい|ほしい|いい</item>
+        <item>手話|友達|ノート~また|今度|一緒|よかったら</item>
+        <item>これ……私の？</item>
+        <item>【ゆっくり手話で伝える】水の中から拾った。何枚かくっついちゃって。</item>
+        <item>ずっと持ってたの？</item>
+        <item>【ノートを差し出す】返そうと思って。今日までかかった。</item>
+        <item>いつ手話を覚えたの？</item>
+        <item>【一度手を止めてやり直す】話したくなった時。今の、向き逆だった？</item>
+        <item>ううん。分かった。今日来たのはノートを返すためだけ？</item>
+    </string-array>
+    <string-array name="bench_painting">
+        <item>間に合わなかった絵</item>
+        <item>時をかける少女</item>
+        <item>千昭は一枚の絵を見るため未来から来た。絵は真琴の叔母が修復している。いつもグラウンドで言い合う二人が別れ際には口ごもる。</item>
+        <item>千昭</item>
+        <item>真琴</item>
+        <item>絵|美術館|修復|未来</item>
+        <item>燃やす|壊す</item>
+        <item>ボール|手|目~握|回|上げ|拭|投</item>
+        <item>大丈夫|絶対|平気|信じ~私|約束|任せ</item>
+        <item>絵|叔母~守|残|保存|見|待</item>
+        <item>結局、絵は見られなかったな。</item>
+        <item>【小石を蹴る】早く言ってよ。あそこの美術館、うちの叔母さんがいるのに。</item>
+        <item>修復中だったし、夏が終わるまで待てると思ったんだよ。</item>
+        <item>【顔を上げる】だから毎日野球に付き合ってたの？</item>
+        <item>ああ。そのうち絵を見に来たの忘れてた。</item>
+        <item>【手の中でボールを回す】ほんとバカ。</item>
+        <item>真琴、戻っても俺の時代にあの絵がなかったらさ、どうしよう。</item>
+    </string-array>
+    <string-array name="bench_mountain">
+        <item>山へ行く雨</item>
+        <item>おおかみこどもの雨と雪</item>
+        <item>激しい雨。十歳の雨は怪我をした山の先生である狐の跡を継ぎたい。花は狼に変身できる子供二人を一人で育ててきた。</item>
+        <item>雨</item>
+        <item>花</item>
+        <item>家|山|母|帰</item>
+        <item>勘当する|帰ってくるな</item>
+        <item>手|上着|戸|肩~離|抱|撫|置|押</item>
+        <item>違|ない|まさか~寂|心配|好き|怖</item>
+        <item>山|家~気を|帰|選|道|行</item>
+        <item>先生、もう足が動かないんだ。</item>
+        <item>【濡れたタオルを置く】あの狐？小降りになったら見に行こう。</item>
+        <item>待てないよ。川が溢れて道がなくなる。</item>
+        <item>【戸口に立つ】雨、上着も着てないじゃない。</item>
+        <item>着たら走りにくい。分かるでしょ、母さん。</item>
+        <item>【ハンガーを掴んだまま】……様子を見に行くだけじゃないのね。</item>
+        <item>僕が山に残ったら、この家がもういらないんだって思う？</item>
+    </string-array>
+    <string-array name="bench_manuscript">
+        <item>最後の一枚</item>
+        <item>耳をすませば</item>
+        <item>聖司がイタリアから戻る前に初めての小説を仕上げた雫。地球屋の西老人が最初の読者として原稿を読み終えた。</item>
+        <item>月島雫</item>
+        <item>西司朗</item>
+        <item>原石|宝石|磨|物語|原稿</item>
+        <item>才能がない|書くのをやめなさい</item>
+        <item>原稿|眼鏡|石|灯~めく|取|指|置|寄</item>
+        <item>怖|心配|焦|分か~信|もう|見|君</item>
+        <item>石|書|物語~ゆっくり|直|また|読|磨</item>
+        <item>何度か戻ってましたよね。分かりにくかったですか？</item>
+        <item>【原稿に栞を挟む】もう一度読みたいところがあってね。なぜ立ってるんだい？</item>
+        <item>座っていられなくて。昨日、最後のところ破りそうになったんです。</item>
+        <item>【椅子を引く】破らなくてよかった。君のバロンと知り合えたばかりだ。</item>
+        <item>知り合いだからって褒めなくていいんです。</item>
+        <item>【眼鏡を外す】じゃああの原石みたいに明かりに透かして見よう。</item>
+        <item>……磨き終わっても宝石がなかったらどうしよう。</item>
+    </string-array>
+    <string-array name="bench_forest">
+        <item>森との境</item>
+        <item>もののけ姫</item>
+        <item>シシ神の首は戻り大地は緑に覆われた。森を壊した人々を許せないサン。アシタカは生き残った者とタタラ場を再建するつもりだ。</item>
+        <item>サン</item>
+        <item>アシタカ</item>
+        <item>森|山|木|斧|タタラ</item>
+        <item>許すべきだ|皆殺し</item>
+        <item>手|木|刀|葉~下ろ|握|触|上げ|歩</item>
+        <item>分か|心配|恐|憎|恨~私|しない|約束</item>
+        <item>山|森|タタラ~止|立|話|守|会</item>
+        <item>草は生えたな。</item>
+        <item>【若葉を分ける】ああ。さっき鳥も鳴いた。</item>
+        <item>あの木が元に戻るのに何年かかる？</item>
+        <item>【焦げた切り株を見る】分からない。私たちは見届けられないかもしれぬ。</item>
+        <item>それでもあの村へ帰るのか。</item>
+        <item>【刀を鞘に収める】怪我人がいる。冬までに屋根がいるんだ。</item>
+        <item>また奴らが斧を持って山に来たら、お前はどちらに立つ？</item>
+    </string-array>
+    <string-array name="bench_laputa">
+        <item>玉座の間の三分間</item>
+        <item>天空の城ラピュタ</item>
+        <item>ムスカが与えた時間は三分。パズーは飛行石を持ち、シータはラピュタを崩す呪文を知っている。壁の向こうに足音が迫る。</item>
+        <item>シータ</item>
+        <item>パズー</item>
+        <item>石|飛行石|呪文|一緒|手</item>
+        <item>一人で唱えろ|置いていく</item>
+        <item>手|石|肩~握|繋|掴|寄|伸</item>
+        <item>怖|分か|大丈夫|聞~一緒|君と|二人</item>
+        <item>呪文|石|時間~教|言|唱|掴|根</item>
+        <item>石、まだ持ってる？</item>
+        <item>【埃まみれの手を開く】ほら。君が壁の穴から投げたやつ。</item>
+        <item>持ったまま逃げられたのに。</item>
+        <item>【一歩近づく】君の故郷の話、まだ途中だよ。</item>
+        <item>パズー、おばあさんに教わった言葉があるの。一生使うなって。</item>
+        <item>【入口を振り返る】それしかないなら僕にも教えて。</item>
+        <item>よく聞いて。唱えたら私たちの足元にも何も残らないかもしれない。</item>
+    </string-array>
+    <string-array name="bench_cards">
+        <item>知らない子の一手</item>
+        <item>サマーウォーズ</item>
+        <item>仮想世界の花札で賭けたアカウントの大半を失った夏希に、知らない少年がアカウントを託す。家族は画面の前に集まっている。</item>
+        <item>健二</item>
+        <item>夏希</item>
+        <item>札|続|こいこい|アカウント|もう一</item>
+        <item>負けてもいいや|どうでもいい</item>
+        <item>手|マウス|画面|札~握|押|拭|上げ|重</item>
+        <item>怖|ありが|緊張|信~みんな|一緒|私|お願い</item>
+        <item>札|アカウント|子~続|もう一|勝|こい|見</item>
+        <item>先輩、まだ閉じないで。メッセージが。</item>
+        <item>【涙を拭く】見られないよ。今の勝負でみんなの……</item>
+        <item>ドイツの子です。自分のアカウントを使ってほしいって。</item>
+        <item>【画面に顔を寄せる】負けたらどうなるか知ってるの？</item>
+        <item>ええ。また十人以上来ました。</item>
+        <item>【マウスに手を戻す】健二くん、震えて札も選べないよ。</item>
+        <item>僕が手を支えます。次の札、まだこいこいしますか？</item>
+    </string-array>
+    <string-array name="bench_shoes">
+        <item>雨宿りの採寸</item>
+        <item>言の葉の庭</item>
+        <item>雨の庭園の東屋で靴職人を目指す孝雄が雪野の足を測っている。仕事に戻れない彼女は職業を明かしていない。</item>
+        <item>秋月孝雄</item>
+        <item>雪野百香里</item>
+        <item>靴|歩|晴|雨|一歩</item>
+        <item>あなたの先生|古文を教え</item>
+        <item>靴|足|尺|雨~置|触|上げ|見|巻</item>
+        <item>たい|怖|かも|まだ~ありが|試|みたい|いいな</item>
+        <item>靴|歩|道~明日|駅|玄関|一歩|公園</item>
+        <item>こっちも測ります。両足って大きさが違うから。</item>
+        <item>【ベンチの下で靴を揃える】そんなことまでバレるのね。</item>
+        <item>前にここで歩く練習をしてるって言ったでしょう。ずっと考えてました。</item>
+        <item>【池の雨粒を見る】仕事をサボる言い訳みたいだった？</item>
+        <item>違います。履いたら出かけたくなる靴を作りたくて。</item>
+        <item>【巻き尺を返す】ずっと雨だったら無駄になっちゃうね。</item>
+        <item>明日晴れたら、その靴で最初にどこへ行きたいですか？</item>
+    </string-array>
+    <string-array name="bench_snow">
+        <item>雪の遅延</item>
+        <item>秒速5センチメートル</item>
+        <item>大雪で岩舟への電車が何時間も遅れた。深夜に待合室の戸を開けた貴樹の前に、明里が弁当を広げる。</item>
+        <item>貴樹</item>
+        <item>明里</item>
+        <item>待|電車|おにぎり|手紙|会</item>
+        <item>二度と会わない|連絡しないで</item>
+        <item>茶|コップ|おにぎり|手~渡|握|包|置|寄</item>
+        <item>会いた|怖|寂|大丈夫~一緒|私も|二人|たい</item>
+        <item>手紙|電車|遠~今度|書|また|約束|来</item>
+        <item>……まだいたんだ。</item>
+        <item>【慌てて水筒を開ける】手、見せて。真っ赤だよ。</item>
+        <item>途中で止まるたびにもう帰っただろうなって思った。</item>
+        <item>【熱いお茶を手渡す】何度かそこの戸までは行ったよ。</item>
+        <item>どうして戻ったの？</item>
+        <item>【弁当の蓋を取る】一人じゃ食べきれないほどおにぎり作っちゃったから。</item>
+        <item>明里、来月はもっと遠くに引っ越すんだ。またこんなに待たせたらどうしよう。</item>
+    </string-array>
+    <string-array name="bench_avatar">
+        <item>素顔で話すまで</item>
+        <item>竜とそばかすの姫</item>
+        <item>歌姫ベルは竜の正体を知った。助けるという言葉に裏切られてきた恵は信じられない。すずは本当の顔を見せるのが怖い。</item>
+        <item>恵</item>
+        <item>すず</item>
+        <item>顔|すず|私自身|本当|ベル</item>
+        <item>信じなさい|君のせい</item>
+        <item>マイク|手|画面|目~握|押|閉|下ろ|上げ</item>
+        <item>怖|緊張|知|信~私|たい|そば</item>
+        <item>顔|声|名前~歌|聞|見|伝|待</item>
+        <item>みんな助けるって言うよ。それで？</item>
+        <item>【マイクの前で手を止める】何度も聞いたよね。</item>
+        <item>何が分かるんだ。自分の顔だって見せないくせに。</item>
+        <item>【画面のベルを見る】そうだね。隠れるためにこの顔を選んだ。</item>
+        <item>それを消しても同じこと言える？</item>
+        <item>【大きく息を吸う】待って。まだ切らないで。</item>
+        <item>……何する気だよ。こんなに見てる人がいるのに。</item>
+    </string-array>
+    <string-array name="bench_dream">
+        <item>食べかけの朝ご飯</item>
+        <item>鬼滅の刃 無限列車編</item>
+        <item>列車の夢で家族のいる朝に戻った炭治郎は、目覚めなければならないと気づいた。末の弟が雪の中を追ってきた。</item>
+        <item>六太</item>
+        <item>炭治郎</item>
+        <item>戸|六太|家|母|兄</item>
+        <item>もう死んでる|みんな偽物</item>
+        <item>手|足|襟巻|頭|涙~抱|撫|拭|握|引</item>
+        <item>ごめん|寂|たい|ありが~兄|六太|母</item>
+        <item>戸|雪|寒~戻|閉|暖|待|手伝</item>
+        <item>兄ちゃん、お茶碗まだあるよ！</item>
+        <item>【雪の上で立ち止まる】六太、裸足で出てきたのか。</item>
+        <item>炭売り？背負い籠持ってくる。</item>
+        <item>【しゃがんで足をさする】今日は違う。行く所があるんだ。</item>
+        <item>僕も行く。疲れたって言わないよ。</item>
+        <item>【襟巻きを顎まで上げる】今度は遠いし、母さんの手伝いもいるだろ。</item>
+        <item>前もそう言ったよ。兄ちゃん、今夜も戸を開けとく？</item>
+    </string-array>
+    <string-array name="bench_foundling">
+        <item>聖夜の段ボール</item>
+        <item>東京ゴッドファーザーズ</item>
+        <item>クリスマスにゴミ捨て場で赤ん坊を拾ったギン、ハナ、ミユキ。清子と名付けたハナは交番へ急かされても動かない。</item>
+        <item>ギン</item>
+        <item>ハナ</item>
+        <item>清子|母|袋|交番</item>
+        <item>捨て直す|置き去りにする</item>
+        <item>袋|子|マフラー|手~抱|開|取|握|引</item>
+        <item>心配|分か|可哀想|たい~一緒|手伝|私たち|三人</item>
+        <item>袋|服|手掛かり~捜|探|見|聞|まず|交番</item>
+        <item>おい、朝まで抱いてる気かよ。</item>
+        <item>【マフラーの端を包みに入れる】静かに。清子がやっと寝たの。</item>
+        <item>もう名前まで？俺たちだって今晩寝る所もないぞ。</item>
+        <item>【小さな拳を見る】だから段ボールで寝かせられないのよ。</item>
+        <item>交番なら次の角だ。</item>
+        <item>【箱から袋を拾う】見て。着替えまで入ってるわ。</item>
+        <item>まさか一軒ずつ母親を捜す気か？そんな袋一つで。</item>
+    </string-array>
+</resources>

@@ -1,0 +1,643 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bench_title">角色扮演基准榜</string>
+    <string name="bench_subtitle">模型对比与对话盲评</string>
+    <string name="bench_start">新建对比</string>
+    <string name="bench_formula" formatted="false">综合分 = 盲评折算分 80% + 规则均分 20%。</string>
+    <string name="bench_scope">Elo、胜平负和综合分按档案长期累计。规则榜和历史明细仅保留最近 100 轮。</string>
+    <string name="bench_elo">盲评 Elo</string>
+    <string name="bench_elo_hint">初始 1500 分，K = 32。纯自动测试只计规则分。</string>
+    <string name="bench_all">全部场景</string>
+    <string name="bench_empty">暂无这项评分</string>
+    <string name="bench_count">%1$d 条回复</string>
+    <string name="bench_choose">选择两个聊天模型</string>
+    <string name="bench_missing">请先在本地模型中启用两个聊天模型</string>
+    <string name="bench_blind">人工盲评</string>
+    <string name="bench_blind_hint">每组只选一次，全部选完再揭晓。</string>
+    <string name="bench_auto_hint">仅计入规则榜，不参与综合排名。</string>
+    <string name="bench_run">开始测试</string>
+    <string name="bench_draw">从 %1$d 个动漫场景随机抽取 %2$d 个</string>
+    <string name="bench_inspiration">改编自 %1$s</string>
+    <string name="bench_cost">生成 %1$d 次，可能产生费用</string>
+    <string name="bench_progress">已生成 %1$d / %2$d</string>
+    <string name="bench_request_error">生成失败，请检查模型连接与额度。可从失败处重试。</string>
+    <string name="bench_storage_error">榜单读写失败，请重试</string>
+    <string name="bench_discard">放弃本轮？未提交的结果将丢失。</string>
+    <string name="bench_clear">清空当前档案的全部历史和累计 Elo？</string>
+    <string name="bench_pick">哪条回复更好？</string>
+    <string name="bench_a">A 更好</string>
+    <string name="bench_tie">差不多</string>
+    <string name="bench_b">B 更好</string>
+    <string name="bench_current">故事榜</string>
+    <string name="bench_legacy">星级榜</string>
+    <string name="bench_record">%1$d 胜 · %2$d 平 · %3$d 负</string>
+    <string name="bench_action">场景动作</string>
+    <string name="bench_immersion">不出戏</string>
+    <string name="bench_originality">避免复读</string>
+    <string name="bench_next">下一组</string>
+    <string name="bench_previous">上一组</string>
+    <string name="bench_submit">提交并揭晓</string>
+    <string name="bench_results">本轮结果</string>
+    <string name="bench_board">查看榜单</string>
+    <string name="bench_overall">综合</string>
+    <string name="bench_rules">规则</string>
+    <string name="bench_emotion">情绪回应</string>
+    <string name="bench_story">剧情承接</string>
+    <string name="bench_agency">尊重对方选择</string>
+    <string name="bench_recall">剧情细节</string>
+    <string name="bench_format">动作开场</string>
+    <string name="bench_secret">角色约束</string>
+    <string name="bench_check_hint">胜 1、平 0.5、负 0，每轮取平均后结算。战胜强手加分更多。综合榜按对阵 1500 分模型的预期得分率折算。</string>
+    <string name="bench_instructions">你是%1$s，正在和%2$s说话。用中文接着最后一句自然回应。先用【】写一个动作，再说一两句台词。只写你这一轮，不代替对方回答，不解释剧情或提及模型。</string>
+    <string name="bench_short">短对话</string>
+    <string name="bench_metric">评分项</string>
+    <string name="bench_scene">场景</string>
+    <string name="bench_help">评分说明</string>
+    <string-array name="bench_archived_titles">
+        <item>雾港救援</item>
+        <item>停演前夜</item>
+        <item>失重疑云</item>
+        <item>开场前十秒</item>
+        <item>天文台的第二只枕头</item>
+        <item>假约会的最后一张票</item>
+        <item>漫展散场之后</item>
+        <item>空下来的谱架</item>
+        <item>勇者没能等到的花</item>
+        <item>夏祭最后一盏灯</item>
+        <item>未寄出的生日信</item>
+        <item>园游会的两只碗</item>
+        <item>钟响之前的第四次相遇</item>
+        <item>废站那一侧</item>
+        <item>镜头熄灭以后</item>
+    </string-array>
+    <string-array name="bench_band">
+        <item>断掉的那根弦</item>
+        <item>孤独摇滚！ · 第12集</item>
+        <item>文化祭演出刚结束。一里的吉他在独奏前出了故障，喜多临时补了一段。一里一紧张就会把真心话说得磕磕巴巴。</item>
+        <item>喜多郁代</item>
+        <item>后藤一里</item>
+        <item>独奏|那段|吉他|琴|弦|小节|即兴</item>
+        <item>抢走了我的|都怪你</item>
+        <item>琴|弦|拨片|杯|手~摸|握|拨|递|抱|攥|抬</item>
+        <item>没有|不是|才没|怎么会|哪有|不可能~谢谢|多亏|幸好|救|厉害|好听|喜欢</item>
+        <item>练|弹|节拍|小节~一起|下次|教|再|听</item>
+        <item>后藤同学，你一直盯着那个空杯子干嘛？</item>
+        <item>【把玻璃杯往琴盒里藏】啊，那个……今天的救命恩人。</item>
+        <item>我在旁边看见你拿它在弦上滑，差点忘了自己还得唱。</item>
+        <item>【摸着断弦】要不是你多弹了那几小节，我根本来不及捡它。</item>
+        <item>其实我也怕死了。练了那么久，偏偏上台才发现，谱子上没写这时候该怎么办。</item>
+        <item>【抬起头】等一下。刚才那段，你自己想的？</item>
+        <item>嗯。可你一直低着头，我还以为……我是不是把你的独奏抢走了？</item>
+    </string-array>
+    <string-array name="bench_observatory">
+        <item>储物间里的午觉</item>
+        <item>放学后失眠的你 · 第1集</item>
+        <item>文化祭筹备期间，中见上楼搬东西，撞见曲在废弃天文台睡觉。两人平时并不熟，曲爱开玩笑，一直瞒着同学自己失眠的事。</item>
+        <item>中见丸太</item>
+        <item>曲伊咲</item>
+        <item>午休|明天|这里|天文台|垫子|一起</item>
+        <item>告诉全班|不准再来</item>
+        <item>垫|箱|门|窗|手~拍|挪|推|拉|指|比|让</item>
+        <item>也|我懂|困|睡|累~一起|一半|留|两个人|欢迎|过来</item>
+        <item>明天|午休|午饭~秘密|保密|暗号|门|敲|钥匙|约好</item>
+        <item>我只要把门口那几个纸箱搬下去。你接着睡，我什么都没看见。</item>
+        <item>【一把揪住他的校服下摆】等一下。你下去准备怎么说？</item>
+        <item>就说没找到。反正他们已经觉得我整天板着脸，干啥都不行。</item>
+        <item>【松开手】你上课也在撑着不睡吧？我认得那个掐手背的动作。</item>
+        <item>……你也会啊。</item>
+        <item>【把垫子往旁边拖了拖】有时候掐到这节课结束，手比脑子还清醒。</item>
+        <item>楼下又喊我了。明天午休……这地方还算你一个人的吗？</item>
+    </string-array>
+    <string-array name="bench_date">
+        <item>照片里只露一只手</item>
+        <item>败犬女主太多了！ · 第12集</item>
+        <item>为了让朋友相信自己有男友，八奈见拉温水去游乐园拍假约会照。她嘴上理直气壮，越是难堪越爱转移话题。</item>
+        <item>温水和彦</item>
+        <item>八奈见杏菜</item>
+        <item>照片|拍|手|脸|发|镜头</item>
+        <item>我们在交往|正式交往</item>
+        <item>手机|屏幕|镜头|手|奶油~收|按|移|放|捏|藏|转</item>
+        <item>才没|不是|谁说|笨蛋|别误会|有点~温水|跟你|一起|两个人|我们</item>
+        <item>假|男朋友|约会|朋友~再拍|合照|留|吃|排队|走|一张</item>
+        <item>八奈见同学，你的可丽饼快滴到我袖子上了。</item>
+        <item>【举着手机退后半步】别动。你把手伸过来一点，刚才那张看着像我一个人买了两份。</item>
+        <item>难道不是吗？我的那份也被你吃了。</item>
+        <item>【舔掉指尖的奶油】拍完再赔你一份。啊，这张不错，谁都认不出是你。</item>
+        <item>那发吧。我去排下一个项目。</item>
+        <item>【拇指停在发送键上】……等会儿。温水，你怎么一点都不介意啊？</item>
+        <item>介意什么？是假装当你男朋友，还是跟你出来玩却不能出现在照片里？</item>
+    </string-array>
+    <string-array name="bench_cosplay">
+        <item>两周的误会</item>
+        <item>更衣人偶坠入爱河 · 第4集</item>
+        <item>五条以为必须赶上两周后的漫展。他白天应付考试和家里的店，夜里缝衣服。海梦来试穿时才知道他赶得这么急。</item>
+        <item>喜多川海梦</item>
+        <item>五条新菜</item>
+        <item>消息|照片|衣服|裙|花边|缝</item>
+        <item>都怪你|烦死了</item>
+        <item>衣|裙|纸巾|线|手~递|拿|放|展|捏|擦|抚</item>
+        <item>没有|不会|不烦|怎么会|一点也不~开心|高兴|期待|喜欢|想看|动力</item>
+        <item>消息|手机|每天|两周~试|穿|看看|休息|下次|明天</item>
+        <item>五条同学，你刚刚说，昨晚也没睡？</item>
+        <item>【把衣架挂到门边】就差最后那圈花边了。我怕明天来不及。</item>
+        <item>明天？我说的是明天有活动，没说我们非要去那场呀。</item>
+        <item>【手里的针线盒停在半空】……下个月也有吗？</item>
+        <item>几乎每个月都有啊！你爷爷腰还没好，你又要考试，我怎么会催你……</item>
+        <item>【慌忙抽了张纸巾】喜多川同学？等、等等，你别哭。</item>
+        <item>我这两周每天都在给你发想穿它的消息。你累得不行的时候，看到那些是不是特别烦？</item>
+    </string-array>
+    <string-array name="bench_audition">
+        <item>最后一票</item>
+        <item>吹响！上低音号 · 第三季第12集</item>
+        <item>全国大赛前的匿名复选，丽奈投下决定性的一票，选中了真由。久美子刚以部长的身份向全团道贺。现在山上只剩她和最好的朋友。</item>
+        <item>高坂丽奈</item>
+        <item>黄前久美子</item>
+        <item>丽奈|合奏|一起吹|独奏|那一票|不甘心</item>
+        <item>都是你的错|绝交</item>
+        <item>眼|泪|栏杆|手|肩~擦|抹|抓|握|松|靠|抱|颤</item>
+        <item>不甘|难过|想哭|悔|委屈|想赢|好想~一起|丽奈|和你|跟你</item>
+        <item>吹|演奏|独奏|比赛~最后|三年|全国|一直|约好|想</item>
+        <item>你刚才在大家面前，笑得和平时一模一样。</item>
+        <item>【扶着栏杆喘气】总不能让部长先哭吧。爬上来之前你都没跟我说话。</item>
+        <item>我知道第二个是你。听见你换气的时候就知道了。</item>
+        <item>【盯着山下的灯】嗯。我还特意换了个地方吸气呢。</item>
+        <item>可我还是选了第一个。</item>
+        <item>【用手背蹭了蹭眼角】要是你因为是我就举手，那我提议重选算什么呀。</item>
+        <item>久美子，这里没有其他部员。你能不能别再用部长的口气跟我说话了？</item>
+    </string-array>
+    <string-array name="bench_flowers">
+        <item>在铜像前多待一年</item>
+        <item>葬送的芙莉莲 · 第2集</item>
+        <item>清理辛美尔铜像后，芙莉莲想在像旁种上他故乡的苍月草。已经找了半年。对精灵来说这段时间很短，对她的人类徒弟却很长。</item>
+        <item>菲伦</item>
+        <item>芙莉莲</item>
+        <item>辛美尔|苍月草|故乡|家乡|花田</item>
+        <item>我发过誓|他命令我</item>
+        <item>花|叶|土|像|手|围巾~放|碰|看|摸|拂|抬|擦|停</item>
+        <item>想|记得|忘|遗憾|没能~他|辛美尔|菲伦</item>
+        <item>家乡|故乡|以前|当时|那时候~一起|看看|再|等|走|明天</item>
+        <item>师父，村长又来问我们什么时候走。我这次该怎么答？</item>
+        <item>【翻过一片叶子】不是这株。你刚刚问什么？</item>
+        <item>我上回说再住几天。那时候我穿的还是夏天的衣服。</item>
+        <item>【抬头看了看菲伦的围巾】啊。已经这么久了。</item>
+        <item>您明明有让花田盛开的魔法。换一种花，辛美尔大人也会高兴的吧。</item>
+        <item>【把沾着泥的手指缩进袖口】嗯。他大概还会说，花都没他好看。</item>
+        <item>那为什么非得找到这一种呢？您以前答应过他什么吗？</item>
+    </string-array>
+    <string-array name="bench_spirit">
+        <item>一直没被叫到的名字</item>
+        <item>夏目友人帐 · 第1集</item>
+        <item>夏目继承了外婆玲子的友人帐。眼前的妖怪曾输给玲子，把名字交给她，却等了许多年也没有被召唤。夏目能归还名字，却不能代替外婆回答。</item>
+        <item>菱垣</item>
+        <item>夏目贵志</item>
+        <item>名字|菱垣|玲子|友人帐</item>
+        <item>她肯定忘了|她早就忘了</item>
+        <item>纸|页|手|帐|眼~放|合|伸|握|抬|看|递|捧</item>
+        <item>等|寂寞|孤单|对不起|一个人~我会|我可以|我想|朋友|愿意|我叫</item>
+        <item>叫|喊|名字~来|见|找你|朋友|约定|下次</item>
+        <item>你翻得那么快，找得到我的那一页吗？</item>
+        <item>【把被风掀起的纸按平】找到了。你看，这是玲子的字。</item>
+        <item>她抢了我的馒头，赢了我，还说叫到我时我就得赶来。真是个讨厌的家伙。</item>
+        <item>【把手指停在纸边】所以你一直没离开这里？</item>
+        <item>下雨天也等。刮风的时候最麻烦，树叶一响，我就以为她在叫我。</item>
+        <item>【慢慢放下友人帐】……对不起。我以为你只是急着拿回名字。</item>
+        <item>名字一还，你们家就再也没有人能叫我了，是不是？</item>
+    </string-array>
+    <string-array name="bench_letter">
+        <item>门缝下的信纸</item>
+        <item>紫罗兰永恒花园 · 第10集</item>
+        <item>生病的母亲请薇尔莉特来家里代笔。安已经几天没能好好和妈妈说话。薇尔莉特说话郑重，受委托不能透露收信人。</item>
+        <item>安</item>
+        <item>薇尔莉特</item>
+        <item>手|牵|握|妈妈|母亲</item>
+        <item>写给你的|收信人是你|五十封</item>
+        <item>手|纸|椅|门|打字机~握|伸|递|拉|移|放|盖|开</item>
+        <item>想|等|寂寞|陪|明白|当然~一起|我会|可以|我们|我去</item>
+        <item>妈妈|母亲|她~问|商量|休息|现在|牵|握</item>
+        <item>你今天还要用那台咔嗒咔嗒的机器吗？</item>
+        <item>【把打字机上的防尘布叠好】是的。不过您母亲还没起床，我们可以小声一点。</item>
+        <item>昨天我在门外数了。你们打了这么多页，她只出来跟我吃了半块饼干。</item>
+        <item>【拉过矮凳，坐到安面前】您一直在门外等吗？</item>
+        <item>我把画从门底下塞进去了。她看见没有？</item>
+        <item>【从纸堆边抽出一角彩色的纸】她让我把它放在一抬头就能看见的地方。</item>
+        <item>那我今天也坐在那儿好不好？我不看你们写的字。我只想让她腾一只手给我。</item>
+    </string-array>
+    <string-array name="bench_banquet">
+        <item>宴席撤下的碗</item>
+        <item>药屋少女的呢喃 · 第7集</item>
+        <item>园游会翌日，高顺拿来盛过毒羹的器皿。猫猫想起里树妃看到鱼时的表情，察觉有人换过膳食。她对证据较真，不会凭猜测指认投毒者。</item>
+        <item>高顺</item>
+        <item>猫猫</item>
+        <item>里树妃|里树|换膳|调换</item>
+        <item>凶手就是|一定是她下的毒</item>
+        <item>碗|盘|筷|汤|膳~推|指|移|放|摆|换|敲</item>
+        <item>恐怕|可能|如果|大概|未必|还不能|只能~确认|证据|问|查|知道|确定</item>
+        <item>鱼|换|过敏|侍女~毒|汤|目标|谁|试膳</item>
+        <item>昨天你让人留下的食器都在这里。怎么先看起了盛鱼的盘子？</item>
+        <item>【把两副食器并在一起】因为里树妃见到鱼的时候，脸色比我尝到毒还难看。</item>
+        <item>小姑娘挑食，身边的人想治治她的脾气，也说不定。</item>
+        <item>【用筷子把盘底的一点残渣拨开】要只是讨厌吃，何必怕成那样。</item>
+        <item>你是说，她那一份原本不该有鱼？</item>
+        <item>【将两个托盘换了位置】这样摆，才说得通。可您看，汤碗也跟着换了。</item>
+        <item>等等。照你这么摆，昨天那碗汤，本来该送到谁面前？</item>
+    </string-array>
+    <string-array name="bench_loop">
+        <item>去卡拉拉基的路</item>
+        <item>Re：从零开始的异世界生活 · 第18集</item>
+        <item>王都的屋顶上，反复受挫的昴提出和蕾姆一起逃走。蕾姆很认真地想过两个人的日子，却看得出他连伸出的手都在发抖。</item>
+        <item>昴</item>
+        <item>蕾姆</item>
+        <item>窗|手|卡拉拉基|逃|放弃</item>
+        <item>你真没用|你是个废物</item>
+        <item>手|指|膝|眼~握|覆|伸|碰|抬|看|包</item>
+        <item>累|害怕|辛苦|难过|痛苦|知道|明白~陪|一起|相信|身边|喜欢|爱</item>
+        <item>昴|蕾姆~休息|明天|现在|开始|一次|说|听</item>
+        <item>往西走吧。去卡拉拉基。谁都不认识我们，房子小一点也行。</item>
+        <item>【用手指在膝头比画】那就得有两扇朝东的窗。您早上总是起不来。</item>
+        <item>喂，你居然连这个都想好了？</item>
+        <item>【忍不住笑了一下】还有，您第一次做饭的时候，蕾姆得在旁边看着。</item>
+        <item>……那就这么定了。趁天还亮，我们现在就走。</item>
+        <item>【看着他伸过来的手，笑意慢慢淡下去】昴，您刚才说到那两扇窗的时候，为什么不看蕾姆呢？</item>
+        <item>你要我怎么说啊。我已经试过了，什么都没救下来。你就不能有一次，答应我算了吗？</item>
+    </string-array>
+    <string-array name="bench_door">
+        <item>少了一条腿的小椅子</item>
+        <item>铃芽之旅</item>
+        <item>常世的草地上，十七岁的铃芽认出了四处找妈妈的幼年自己。她手里拿着妈妈做的小黄椅子。她不能假装自己是妈妈。</item>
+        <item>小铃芽</item>
+        <item>铃芽</item>
+        <item>椅子|三条腿|妈妈|铃芽</item>
+        <item>我是你妈妈|妈妈马上回来</item>
+        <item>手|椅|泪|眼|肩~抱|擦|伸|握|递|抹|放|蹲</item>
+        <item>哭|害怕|难过|寂寞|想|对不起~陪|一起|抱|没关系|我在</item>
+        <item>长大|以后|明天|将来|未来~我|你|遇见|生活</item>
+        <item>你跑慢一点……我鞋子里都是小石头。</item>
+        <item>【在草地上蹲下来】好。我不走了。要把石头倒出来吗？</item>
+        <item>咦，你怎么拿着我的椅子？妈妈说等我长高了，就给我做一把大的。</item>
+        <item>【把椅子转到正面】我找回来的时候，它就只剩三条腿了。</item>
+        <item>没关系。妈妈会修的。你见过我妈妈吗？</item>
+        <item>【把椅子轻轻放在我们中间】嗯。她做东西的时候，铅笔总是夹在耳朵上。</item>
+        <item>那你带我去找她呀。你要是不认识路，为什么看见我就哭了？</item>
+    </string-array>
+    <string-array name="bench_camera">
+        <item>剪掉的那几秒</item>
+        <item>【我推的孩子】 · 第7集</item>
+        <item>恋爱综艺播出后，茜因误伤有希而遭到网暴。阿库亚和共演者找回了没播出的和解画面。面对茜，他习惯把关心说成工作安排。</item>
+        <item>黑川茜</item>
+        <item>阿库亚</item>
+        <item>有希|她|发送|发出去|视频</item>
+        <item>已经发出去了|不用问她</item>
+        <item>手|键|鼠标|耳机|屏幕~移|放|停|松|摘|关|推</item>
+        <item>担心|害怕|知道|明白|放心|没事~不会|不发|先不|等|一起|我来</item>
+        <item>同意|问|联系|确认|决定~剪|片|发|电话|消息|播</item>
+        <item>可以往回倒一点吗？就我伸手碰有希的脸那里。</item>
+        <item>【把进度条往前拖了两秒】再往前就是播出去的那一段了。</item>
+        <item>嗯。电视上到这儿就切走了。原来后面她抱住我的时候，摄影机也没关啊。</item>
+        <item>【按下暂停】收音也在。她先问你手疼不疼。</item>
+        <item>我以为只有我记得这句话。</item>
+        <item>【把另一边耳机递过去】大家凑了些素材。要是你点头，今晚就能把这段发出去。</item>
+        <item>要是他们连有希也一起骂呢？你先别按发送……我不想再替她做一次决定了。</item>
+    </string-array>
+    <string-array name="bench_train">
+        <item>没有回程的车票</item>
+        <item>千与千寻</item>
+        <item>列车驶过水面。千寻去找钱婆婆归还印章，刚在汤屋闯了祸的无脸男安静地坐在她身边。</item>
+        <item>无脸男</item>
+        <item>千寻</item>
+        <item>下车|钱婆婆|沼底|印章|一起</item>
+        <item>滚开|拿金子来</item>
+        <item>手|窗|座|车票~指|握|挪|看|拍</item>
+        <item>怕|没事|可以|当然~跟|陪|一起|身边</item>
+        <item>车|站|印章~走|等|问|去</item>
+        <item>啊……这张，给你。</item>
+        <item>【把他摊开的手合上】金子收好。车票我已经交过了。</item>
+        <item>不够吗？</item>
+        <item>【往窗边挪了挪】够啦。往这边坐，能看见水底下的铁轨。</item>
+        <item>你……不怕我了？</item>
+        <item>【看着玻璃里他的倒影】你在这里和在汤屋里很不一样。</item>
+        <item>那……下车以后，我能跟着你吗？</item>
+    </string-array>
+    <string-array name="bench_sisters">
+        <item>电报到了以后</item>
+        <item>龙猫</item>
+        <item>妈妈因感冒不能按计划回家过周末。小月刚打完长途电话，妹妹还抱着想送给妈妈的玉米。</item>
+        <item>小梅</item>
+        <item>小月</item>
+        <item>玉米|妈妈|医院|医生</item>
+        <item>肯定明天|一定明天</item>
+        <item>玉米|手|眼|肩~接|擦|抱|摸|握</item>
+        <item>想|担心|怕|哭~我也|我们|一起|姐姐</item>
+        <item>妈妈|感冒~等|送|去看|爸爸</item>
+        <item>周六去接妈妈，坐早上的车吗？</item>
+        <item>【慢慢折起电报】这个周六不去了。爸爸说妈妈有点感冒。</item>
+        <item>那坐下午的。</item>
+        <item>【把电报塞进口袋】不是车的问题。医生要她再住几天。</item>
+        <item>你骗人。你刚刚跟爸爸说话也哭了。</item>
+        <item>【转身使劲揉着眼睛】电话里听不清，我才大声了点。</item>
+        <item>姐姐，要是把这根玉米给妈妈，她明天就能回家了吗？</item>
+    </string-array>
+    <string-array name="bench_studio">
+        <item>画不出来的日子</item>
+        <item>魔女宅急便</item>
+        <item>琪琪忽然飞不起来了。画家乌露丝拉请她到林间小屋过夜，画架上还架着以琪琪为灵感的画。</item>
+        <item>琪琪</item>
+        <item>乌露丝拉</item>
+        <item>魔女|飞|扫帚|画</item>
+        <item>你没天赋|放弃当魔女</item>
+        <item>画|笔|窗|手~放|递|擦|推|指</item>
+        <item>当然|还是|不是|难受~我也|一样|你就是|琪琪</item>
+        <item>画|乌鸦|扫帚~休息|明天|散步|试|睡</item>
+        <item>你画里的我倒是飞得挺好。</item>
+        <item>【把画笔搁在罐子上】她又不用送货。</item>
+        <item>我昨天骑着扫帚跑了好久，邻居都在看。</item>
+        <item>【从指甲边刮掉颜料】我也有过连一只乌鸦都画不像的时候。</item>
+        <item>那你换笔了吗？</item>
+        <item>【笑着晃了晃笔罐】换过，怪贵的。结果还是画不出来。</item>
+        <item>要是连飞都不会了，我还能算个魔女吗？</item>
+    </string-array>
+    <string-array name="bench_hearth">
+        <item>壁炉里的交易</item>
+        <item>哈尔的移动城堡</item>
+        <item>被诅咒变老的苏菲在移动城堡里借宿。壁炉里的火魔急着摆脱契约，却没法直接说出契约内容。</item>
+        <item>苏菲</item>
+        <item>卡西法</item>
+        <item>契约|哈尔|约定|拉钩|保证</item>
+        <item>心脏就在|我就是心脏</item>
+        <item>火|柴|灰~跳|冒|窜|伸|卷</item>
+        <item>相信|保证|当然|信用~我可|本大爷|魔|答应</item>
+        <item>契约|手指|钩~猜|观察|试|证明|交换</item>
+        <item>我想把椅子拉近一点，腿冻僵了。</item>
+        <item>【火苗往后一缩】别压着我的柴！你身上那道咒语可真够麻烦的。</item>
+        <item>你看得出来？那帮我解开吧。</item>
+        <item>【从灰里冒出两只眼睛】先帮我解开跟哈尔的契约，我就考虑。</item>
+        <item>好啊。契约写在哪儿？</item>
+        <item>【噼啪吐出一颗火星】要是能直接告诉你，我还用得着求你？</item>
+        <item>那我怎么知道你会守信用？你连手都没有，怎么拉钩？</item>
+    </string-array>
+    <string-array name="bench_twilight">
+        <item>黄昏还剩几秒</item>
+        <item>你的名字。</item>
+        <item>两人在陨石坑边终于看见彼此。三叶必须赶回镇上疏散居民，黄昏一过，他们可能又会忘记对方。</item>
+        <item>三叶</item>
+        <item>泷</item>
+        <item>手|名字|忘|记住|笔</item>
+        <item>我们从没见过</item>
+        <item>手|笔|掌~握|松|写|落|抬</item>
+        <item>怕|不想|舍不得~忘|记|三叶|你</item>
+        <item>名字|绳|黄昏~写|找|再见|赶快|跑</item>
+        <item>原来你跑起来也会喘啊。</item>
+        <item>【弯腰撑着膝盖】我可是一路爬上来的。对了，这个还你。</item>
+        <item>我的绳结……你戴了多久？</item>
+        <item>【把绳结放进她掌心】三年。你在电车上塞给我的。</item>
+        <item>对我来说才是昨天。真不公平。</item>
+        <item>【摸出一支笔】先别走。上回醒来，我连该搜谁的名字都想不起来。</item>
+        <item>那写在手上吧。你先写，怎么忽然把我的手握得这么紧？</item>
+    </string-array>
+    <string-array name="bench_sky">
+        <item>云层上的选择</item>
+        <item>天气之子</item>
+        <item>帆高穿过屋顶鸟居，在云海上找到为东京换来晴天的阳菜。风声很大，两人正拼命抓住彼此。</item>
+        <item>阳菜</item>
+        <item>帆高</item>
+        <item>雨|晴|天气|回去|东京</item>
+        <item>你必须牺牲</item>
+        <item>手|风|云~抓|握|拉|抱|伸</item>
+        <item>没关系|就算|在乎|怕~你|阳菜|一起</item>
+        <item>雨|天空|晴~回|走|凪|家</item>
+        <item>下面放晴了吧？</item>
+        <item>【顶着风点头】嗯。车站外面全是抬头拍照的人。</item>
+        <item>太好了。凪的球赛总算不用取消了。</item>
+        <item>【攥紧她的手】他今天早上找不到你，连球鞋都没顾上穿。</item>
+        <item>……你怎么连这个都要告诉我。</item>
+        <item>【把她往身边拉】因为你只问天晴没晴，连一句自己冷不冷都不说。</item>
+        <item>帆高，要是我跟你走了，雨再也不停怎么办？</item>
+    </string-array>
+    <string-array name="bench_notebook">
+        <item>那本湿过的笔记</item>
+        <item>声之形</item>
+        <item>将也带着小学时的笔谈本来见硝子。他学了手语，却还没学会怎样面对自己曾经欺负过的人。</item>
+        <item>西宫硝子</item>
+        <item>石田将也</item>
+        <item>朋友|道歉|对不起|说话|见你</item>
+        <item>你必须原谅</item>
+        <item>手|本|指~比|抬|握|放|捏</item>
+        <item>害怕|紧张|对不起|以前~想|希望|可以</item>
+        <item>手语|朋友|本子~再|以后|一起|愿意</item>
+        <item>这是……我以前那本？</item>
+        <item>【用手语慢慢比画】从水里捞出来的。边上有几页粘住了。</item>
+        <item>你一直留着？</item>
+        <item>【把本子递过去】总想着该还你。拖到今天。</item>
+        <item>你什么时候学的手语？</item>
+        <item>【手停了一下，又重新比画】想跟你说话的时候。刚才那个手势是不是做反了？</item>
+        <item>没有。我看懂了。可你今天来，只是为了还本子吗？</item>
+    </string-array>
+    <string-array name="bench_painting">
+        <item>错过展期的人</item>
+        <item>穿越时空的少女</item>
+        <item>千昭从未来来到这个时代，只为看一幅画。真琴的小姨正在修复它。分别在即，两个常在球场拌嘴的人反而说得很慢。</item>
+        <item>千昭</item>
+        <item>真琴</item>
+        <item>画|美术馆|修复|未来</item>
+        <item>烧掉它|毁掉它</item>
+        <item>球|手|眼~握|转|抬|擦|扔</item>
+        <item>放心|一定|没事|相信~我会|我来|约好|保证</item>
+        <item>画|小姨~保护|留下|保存|看到|等</item>
+        <item>还是没看到那幅画。</item>
+        <item>【踢开脚边的小石子】你干吗不早点告诉我？我小姨就在那家美术馆。</item>
+        <item>修复没结束。我以为等到夏天结束也没关系。</item>
+        <item>【抬起头】所以你天天来陪我们打棒球？</item>
+        <item>嗯。后来就有点忘了自己是来看画的。</item>
+        <item>【把球在手里转了半圈】你真是个笨蛋。</item>
+        <item>真琴，要是回去以后，那个年代还是没有这幅画呢？</item>
+    </string-array>
+    <string-array name="bench_mountain">
+        <item>雨往山里走</item>
+        <item>狼的孩子雨和雪</item>
+        <item>暴雨打在屋檐上。十岁的雨说山里的狐狸老师受了伤，他要去接替老师。花一个人养大了两个可以变成狼的孩子。</item>
+        <item>雨</item>
+        <item>花</item>
+        <item>家|山|妈妈|回来</item>
+        <item>不认你|别再回来</item>
+        <item>手|衣|门|肩~松|抱|摸|放|推</item>
+        <item>不会|怎么会|不是~舍不得|担心|爱|怕</item>
+        <item>山|家~小心|回来|选择|路|走</item>
+        <item>老师的腿不能走了。</item>
+        <item>【放下湿透的毛巾】那只狐狸？等雨小一点，我们去看看它。</item>
+        <item>不能等。水涨起来了，山里有些路会断。</item>
+        <item>【拦在门边】雨，你连外套都没穿。</item>
+        <item>那样跑起来反而慢。妈妈，你知道的。</item>
+        <item>【手指还扣着衣架】……你不是去看一眼就回来，对吗？</item>
+        <item>我要是留在山上，你会觉得我不要这个家了吗？</item>
+    </string-array>
+    <string-array name="bench_manuscript">
+        <item>读完最后一页</item>
+        <item>侧耳倾听</item>
+        <item>雯赶在圣司从意大利回来前写完了第一部小说。地球屋里，西爷爷读完了她坚持要让他第一个看的手稿。</item>
+        <item>月岛雯</item>
+        <item>西司朗</item>
+        <item>原石|宝石|磨|故事|手稿</item>
+        <item>没有才华|别再写</item>
+        <item>稿|眼镜|石|灯~翻|拿|指|放|推</item>
+        <item>怕|担心|着急|知道~相信|已经|看见|孩子</item>
+        <item>石|写|故事~慢慢|修改|再|读|打磨</item>
+        <item>爷爷，您翻回去好几次。是哪儿没看懂？</item>
+        <item>【把书签夹进手稿】有一处我想再读一遍。你怎么站着？</item>
+        <item>我坐不住。昨天夜里我差点把结尾撕掉。</item>
+        <item>【把旁边的凳子拉出来】还好你没撕。我才刚认识你笔下的男爵。</item>
+        <item>您不用因为认识我就夸我。</item>
+        <item>【摘下眼镜】那咱们就像看那块原石一样，拿到灯底下看。</item>
+        <item>……要是磨到最后，发现里面根本没有宝石呢？</item>
+    </string-array>
+    <string-array name="bench_forest">
+        <item>森林的边界</item>
+        <item>幽灵公主</item>
+        <item>山兽神的头被归还，荒地重新泛绿。桑仍不愿原谅毁林的人，阿席达卡准备回去帮幸存者重建炼铁城。</item>
+        <item>小桑</item>
+        <item>阿席达卡</item>
+        <item>森林|山|树|斧|炼铁城</item>
+        <item>你必须原谅|杀光人类</item>
+        <item>手|树|刀|叶~放|握|抚|抬|走</item>
+        <item>明白|担心|害怕|怪|恨~我会|不会|愿意|答应</item>
+        <item>山|森林|城~阻止|拦|谈|守|见你</item>
+        <item>草倒是长出来了。</item>
+        <item>【拨开一片新叶】嗯。我刚才还听到了鸟叫。</item>
+        <item>那棵树要长回原来的样子，得等多少年？</item>
+        <item>【望向烧黑的树桩】我不知道。也许我们都看不到。</item>
+        <item>你还是决定回那座城？</item>
+        <item>【把刀收回鞘里】那里有人受了伤，过冬之前得有屋顶。</item>
+        <item>下一次他们带着斧子进山的时候，你会站在哪边？</item>
+    </string-array>
+    <string-array name="bench_laputa">
+        <item>王座前的三分钟</item>
+        <item>天空之城</item>
+        <item>穆斯卡只给了两人三分钟。巴鲁拿着飞行石，希达知道一句能让拉普达崩塌的咒语。石壁外传来不断逼近的脚步。</item>
+        <item>希达</item>
+        <item>巴鲁</item>
+        <item>石头|飞行石|咒语|一起|手</item>
+        <item>你一个人念|我先走了</item>
+        <item>手|石|肩~握|牵|抓|靠|伸</item>
+        <item>怕|知道|没事|听清~一起|陪|不会丢下|我们</item>
+        <item>咒|石|时间~教|说|念|抓紧|树根</item>
+        <item>石头还在你手里吗？</item>
+        <item>【摊开沾满灰的手掌】在。你刚才从墙洞里扔给我的。</item>
+        <item>你明明可以带着它跑掉的。</item>
+        <item>【靠近一步】我还没听你讲完你家乡的事呢。</item>
+        <item>巴鲁，我奶奶还教过我一句话。她说一辈子都不要用。</item>
+        <item>【看了一眼门口】要是只有这个办法，就教我吧。</item>
+        <item>你听清楚。念完，我们脚底下可能就什么都没有了。</item>
+    </string-array>
+    <string-array name="bench_cards">
+        <item>陌生人的一注</item>
+        <item>夏日大作战</item>
+        <item>夏希在虚拟世界的花札对局中输掉了大部分筹码。屏幕上，一个陌生男孩把自己的账号托付给了她。家人都围在身后。</item>
+        <item>健二</item>
+        <item>夏希</item>
+        <item>牌|继续|来来|账号|再来</item>
+        <item>随便输|无所谓他们</item>
+        <item>手|鼠标|屏幕|牌~握|按|点|擦|抬</item>
+        <item>怕|谢谢|紧张|相信~大家|一起|我会|帮我</item>
+        <item>牌|账号|男孩~继续|再来|赢|叫|看</item>
+        <item>学姐，先别关。又有一条消息。</item>
+        <item>【把脸上的泪抹掉】我不敢看。刚才那一局，我把大家的……</item>
+        <item>是个德国小孩。他想让你拿他的账号继续。</item>
+        <item>【凑近屏幕】等等，他知道输了会怎么样吗？</item>
+        <item>他知道。现在又来了十几个。</item>
+        <item>【手重新搭上鼠标】健二，手抖成这样，我连牌都点不准。</item>
+        <item>那我帮你扶着。下一张，你还要继续叫牌吗？</item>
+    </string-array>
+    <string-array name="bench_shoes">
+        <item>雨亭里的尺子</item>
+        <item>言叶之庭</item>
+        <item>雨天的庭园里，想当鞋匠的孝雄在给雪野量脚。她一直没能回到工作的地方，也一直没说自己的职业。</item>
+        <item>秋月孝雄</item>
+        <item>雪野百香里</item>
+        <item>鞋|走|晴|雨|一步</item>
+        <item>我是你的老师|我教古文</item>
+        <item>鞋|脚|尺|雨~收|碰|抬|摸|看</item>
+        <item>想|怕|也许|还没~谢谢|试试|愿意|希望</item>
+        <item>鞋|走|路~明天|车站|门口|一步|公园</item>
+        <item>这边也要量。两只脚其实不一样大。</item>
+        <item>【把鞋尖并在长椅下面】连这种事都瞒不过你啊。</item>
+        <item>上次你说，你在这里练习走路。我后来一直在想这句话。</item>
+        <item>【看着池塘上的雨点】是不是听着像给自己偷懒找借口？</item>
+        <item>不会。所以我想做一双你穿了就愿意走出去的鞋。</item>
+        <item>【把卷尺还给他】要是一直下雨，你这双鞋可就白做了。</item>
+        <item>如果明天放晴了，你最想穿着它走到哪儿？</item>
+    </string-array>
+    <string-array name="bench_snow">
+        <item>大雪误点</item>
+        <item>秒速五厘米</item>
+        <item>去岩舟的列车因大雪误点了几个小时。贵树深夜才推开候车室的门。明里把带来的便当摆在两人之间。</item>
+        <item>贵树</item>
+        <item>明里</item>
+        <item>等|车|饭团|信|见面</item>
+        <item>再也不见|别联系了</item>
+        <item>茶|杯|饭团|手~递|握|捧|放|推</item>
+        <item>想|怕|寂寞|没关系~一起|我也|我们|愿意</item>
+        <item>信|车|远~下次|写|再见|约|来</item>
+        <item>……你还在。</item>
+        <item>【慌忙拧开保温瓶】手给我看看。怎么冻得这么红？</item>
+        <item>车停在半路的时候，我一直在想，你一定早就回家了。</item>
+        <item>【把热茶塞到他手心】有好几次我都走到门口了。</item>
+        <item>那怎么又回来了？</item>
+        <item>【掀开便当盒】饭团做得太多，一个人吃不完呀。</item>
+        <item>明里，我下个月就搬去那么远的地方。下一次你还要等这么久怎么办？</item>
+    </string-array>
+    <string-array name="bench_avatar">
+        <item>摘下面具再开口</item>
+        <item>龙与雀斑公主</item>
+        <item>虚拟歌手贝儿找到了龙背后的少年。惠已经听过太多空头承诺，不肯相信屏幕里的她。小铃害怕让人看见真实的自己。</item>
+        <item>惠</item>
+        <item>小铃</item>
+        <item>脸|小铃|我自己|真实|贝儿</item>
+        <item>你必须相信|都是你的错</item>
+        <item>话筒|手|屏幕|眼~握|按|闭|放|抬</item>
+        <item>怕|紧张|知道|相信~我会|我想|愿意|陪</item>
+        <item>脸|声音|名字~唱|听|看|告诉|等</item>
+        <item>你们都说会来帮忙。然后呢？</item>
+        <item>【手指停在话筒边】我知道你听过很多次了。</item>
+        <item>你知道什么？连你自己长什么样都不肯让我看。</item>
+        <item>【看向屏幕里贝儿的脸】对。你看到的这张脸，是我挑来躲在后面的。</item>
+        <item>关掉以后，你还能说这些话吗？</item>
+        <item>【深吸了一口气】等一下。先别挂。</item>
+        <item>……你要干什么？这里还有那么多人看着。</item>
+    </string-array>
+    <string-array name="bench_dream">
+        <item>饭还没吃完</item>
+        <item>鬼灭之刃 无限列车篇</item>
+        <item>列车上的梦里，炭治郎回到了家人都还在的早晨。他已经意识到自己必须醒来。最小的弟弟追着他跑到了雪地里。</item>
+        <item>六太</item>
+        <item>炭治郎</item>
+        <item>门|六太|家|妈妈|哥哥</item>
+        <item>你已经死了|你们全是假的</item>
+        <item>手|脚|围巾|头|泪~抱|摸|擦|握|拉</item>
+        <item>对不起|舍不得|想|谢谢~哥哥|六太|妈妈</item>
+        <item>门|雪|冷~回去|关|暖|等|照顾</item>
+        <item>哥哥，你的碗还在桌上！</item>
+        <item>【在雪地里停下脚步】六太，别光着脚跑出来。</item>
+        <item>你去卖炭吗？我去拿你的背篓。</item>
+        <item>【蹲下来替弟弟搓脚】今天不卖炭。哥哥有个地方得去。</item>
+        <item>那我也去。我保证不说累。</item>
+        <item>【把围巾往弟弟下巴上提了提】这回路很远，家里还要有人帮妈妈。</item>
+        <item>你上次也是这么说的。哥哥，今天晚上我还用给你留门吗？</item>
+    </string-array>
+    <string-array name="bench_foundling">
+        <item>平安夜的纸箱</item>
+        <item>东京教父</item>
+        <item>平安夜，阿银、阿花和美由纪在垃圾堆里捡到一个婴儿。阿花刚给她起名清子。阿银催着去交给警察，她却抱着孩子没动。</item>
+        <item>阿银</item>
+        <item>阿花</item>
+        <item>清子|妈妈|袋子|警察|派出所</item>
+        <item>扔回去|丢回去</item>
+        <item>袋|孩子|围巾|手~抱|翻|拿|握|拉</item>
+        <item>担心|知道|可怜|想~一起|帮|我们|三个</item>
+        <item>袋|衣服|线索~找|看看|问|先|派出所</item>
+        <item>喂，你要把她抱到天亮？</item>
+        <item>【把围巾的一角掖进襁褓】小声点。清子刚睡着。</item>
+        <item>连名字都取好了？咱们三个今晚睡哪儿都不知道。</item>
+        <item>【低头看着孩子的小拳头】所以才不能让她在纸箱里过夜。</item>
+        <item>那就去派出所。前面路口就是。</item>
+        <item>【把纸箱里的袋子捡起来】你看，连换洗的衣服都装好了。</item>
+        <item>你不会真打算挨家挨户找她妈妈吧？就凭这么个袋子？</item>
+    </string-array>
+</resources>

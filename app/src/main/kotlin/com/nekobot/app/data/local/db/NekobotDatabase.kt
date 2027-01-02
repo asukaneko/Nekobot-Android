@@ -1633,10 +1633,13 @@ abstract class NekobotDatabase : RoomDatabase() {
             if (profileName == com.nekobot.app.data.local.PrefsManager.DEFAULT_DB_NAME) return@synchronized false
             closeProfile(profileName)
             val dbName = if (profileName.endsWith(".db")) profileName else "$profileName.db"
+            val benchmark = com.nekobot.app.data.local.BenchmarkStore.path(context.noBackupFilesDir, dbName)
             val files = listOf(
                 context.getDatabasePath(dbName),
                 context.getDatabasePath("$dbName-journal"),
                 context.getDatabasePath("$dbName-wal"),
+                benchmark,
+                com.nekobot.app.data.local.BenchmarkStore.drawPath(benchmark),
                 context.getDatabasePath("$dbName-shm")
             )
             files.forEach { file ->

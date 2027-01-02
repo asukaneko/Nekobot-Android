@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Memory
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.nekobot.app.R
 import com.nekobot.app.ServiceContainer
 import com.nekobot.app.ui.components.GlassCard
+import com.nekobot.app.ui.navigation.Routes
 import kotlinx.coroutines.launch
 
 /**
@@ -188,6 +190,12 @@ fun AiConfigCenterScreen(
                         subtitle = stringResource(R.string.aiconfig_local_ai_models_subtitle),
                         status = stringResource(R.string.aiconfig_status_count_models, status.modelCount)
                     ) { onNavigate("local_ai_models") }
+                    RowDivider()
+                    ConfigRow(
+                        icon = Icons.Filled.EmojiEvents,
+                        title = stringResource(R.string.bench_title),
+                        subtitle = stringResource(R.string.bench_subtitle)
+                    ) { onNavigate(Routes.ROLEPLAY_BENCHMARK) }
                     RowDivider()
                     ConfigRow(
                         icon = Icons.Filled.AccountCircle,

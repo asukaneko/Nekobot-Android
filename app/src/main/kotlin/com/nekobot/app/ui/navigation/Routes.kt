@@ -74,6 +74,7 @@ object Routes {
         "ai_model_editor/$local" + (modelId?.let { "?modelId=${android.net.Uri.encode(it)}" } ?: "")
     const val AI_FAILOVER = "ai_failover"
     const val LOCAL_AI_MODELS = "local_ai_models"
+    const val ROLEPLAY_BENCHMARK = "roleplay_benchmark"
     const val MODEL_PROXY = "model_proxy"
     const val OAUTH_ACCOUNTS = "oauth_accounts"
     /** AI 模型余额查询 */

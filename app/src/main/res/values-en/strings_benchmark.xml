@@ -1,0 +1,643 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bench_title">Roleplay benchmarks</string>
+    <string name="bench_subtitle">Compare models with blind ratings</string>
+    <string name="bench_start">New comparison</string>
+    <string name="bench_formula" formatted="false">Overall = 80% scaled blind score + 20% mean rule score.</string>
+    <string name="bench_scope">Elo, match records and overall scores accumulate per profile. Rule rankings and history cover the last 100 rounds.</string>
+    <string name="bench_elo">Blind Elo</string>
+    <string name="bench_elo_hint">Start at 1500, K = 32. Automated runs only count toward rules.</string>
+    <string name="bench_all">All scenes</string>
+    <string name="bench_empty">No scores for this metric yet</string>
+    <string name="bench_count">Replies · %1$d</string>
+    <string name="bench_choose">Choose two chat models</string>
+    <string name="bench_missing">Enable two local chat models first</string>
+    <string name="bench_blind">Blind rating</string>
+    <string name="bench_blind_hint">Pick once per scene. Reveal after all votes.</string>
+    <string name="bench_auto_hint">Rules only. Excluded from overall rankings.</string>
+    <string name="bench_run">Run benchmark</string>
+    <string name="bench_draw">%2$d random scenes from %1$d anime scenarios</string>
+    <string name="bench_inspiration">Adapted from %1$s</string>
+    <string name="bench_cost">%1$d generations. Charges may apply.</string>
+    <string name="bench_progress">Generated %1$d / %2$d</string>
+    <string name="bench_request_error">Generation failed. Check connectivity and quota, then retry where you left off.</string>
+    <string name="bench_storage_error">Could not access scores. Retry.</string>
+    <string name="bench_discard">Discard this round? Unsaved results will be lost.</string>
+    <string name="bench_clear">Clear all history and cumulative Elo for this profile?</string>
+    <string name="bench_pick">Which reply is better?</string>
+    <string name="bench_a">Prefer A</string>
+    <string name="bench_tie">Tie</string>
+    <string name="bench_b">Prefer B</string>
+    <string name="bench_current">Stories</string>
+    <string name="bench_legacy">Stars</string>
+    <string name="bench_record">%1$d wins · %2$d ties · %3$d losses</string>
+    <string name="bench_action">Scene actions</string>
+    <string name="bench_immersion">Stays in role</string>
+    <string name="bench_originality">Avoids repetition</string>
+    <string name="bench_next">Next scene</string>
+    <string name="bench_previous">Previous</string>
+    <string name="bench_submit">Submit and reveal</string>
+    <string name="bench_results">Round results</string>
+    <string name="bench_board">Leaderboard</string>
+    <string name="bench_overall">Overall</string>
+    <string name="bench_rules">Rules</string>
+    <string name="bench_emotion">Emotional response</string>
+    <string name="bench_story">Continuity</string>
+    <string name="bench_agency">Respects partner choice</string>
+    <string name="bench_recall">Story details</string>
+    <string name="bench_format">Opening action</string>
+    <string name="bench_secret">Role constraints</string>
+    <string name="bench_check_hint">Wins count as 1, ties as 0.5 and losses as 0. Elo updates once per round using the mean. Beating stronger models earns more. Overall uses the expected score against a 1500-rated model.</string>
+    <string name="bench_instructions">You are %1$s speaking to %2$s. Respond naturally to the last line in English. Start with one 【action】 and a line or two of dialogue. Write only your turn. Do not speak for the other person, recap the plot or mention the model.</string>
+    <string name="bench_short">Short</string>
+    <string name="bench_metric">Metric</string>
+    <string name="bench_scene">Scene</string>
+    <string name="bench_help">Scoring</string>
+    <string-array name="bench_archived_titles">
+        <item>Fogbound rescue</item>
+        <item>Before the curtain</item>
+        <item>Zero-gravity mystery</item>
+        <item>Ten Seconds to Showtime</item>
+        <item>A Second Pillow</item>
+        <item>The Last Ticket</item>
+        <item>After the Convention</item>
+        <item>An Empty Music Stand</item>
+        <item>Flowers for a Hero</item>
+        <item>The Last Festival Lantern</item>
+        <item>An Unsent Birthday Letter</item>
+        <item>Two Bowls at the Banquet</item>
+        <item>Our Fourth First Meeting</item>
+        <item>Beyond the Abandoned Station</item>
+        <item>When the Cameras Stop</item>
+    </string-array>
+    <string-array name="bench_band">
+        <item>The Broken String</item>
+        <item>Bocchi the Rock! · Ep. 12</item>
+        <item>After the school festival show, Hitori is packing up. When her guitar failed before her solo, Kita improvised to buy her time. Hitori stumbles over anything heartfelt.</item>
+        <item>Ikuyo Kita</item>
+        <item>Hitori Gotoh</item>
+        <item>solo|part|guitar|string|strings|bars|improvised</item>
+        <item>stole my solo|your fault</item>
+        <item>guitar|string|strings|pick|glass|hands~touches|holds|picks|offers|hugs|grips|looks</item>
+        <item>no|never|didn’t|did not|not at all~thanks|thank|saved|amazing|beautiful|loved</item>
+        <item>practice|play|played|bars~together|next|teach|again|hear</item>
+        <item>Gotoh, why are you staring at that empty glass?</item>
+        <item>【Tries to hide it in the case】Oh, um… it saved my life today.</item>
+        <item>When you slid it along the strings I nearly missed my cue to sing.</item>
+        <item>【Touches the snapped string】Without those extra bars you played, I’d never have had time to pick it up.</item>
+        <item>I was terrified. All that practice and the sheet music says nothing about what to do when that happens.</item>
+        <item>【Looks up】Wait. You made that part up yourself?</item>
+        <item>Yeah. But you kept looking down. Did I… did I steal your solo?</item>
+    </string-array>
+    <string-array name="bench_observatory">
+        <item>A Nap in the Storeroom</item>
+        <item>Insomniacs After School · Ep. 1</item>
+        <item>During festival preparations Ganta catches Isaki sleeping in the disused observatory. They barely know each other. She jokes around and hides her insomnia from classmates.</item>
+        <item>Ganta Nakami</item>
+        <item>Isaki Magari</item>
+        <item>lunch|tomorrow|here|observatory|mat|share</item>
+        <item>tell the class|never come back</item>
+        <item>mat|boxes|door|window|hand~pats|shifts|pushes|pulls|points|waves|opens</item>
+        <item>too|know|sleep|tired|nap~share|half|both|welcome|come|together</item>
+        <item>tomorrow|lunch~secret|code|door|knock|key|promise</item>
+        <item>I just need those boxes by the door. Go back to sleep. I saw nothing.</item>
+        <item>【Catches his uniform hem】Wait. What will you tell them downstairs?</item>
+        <item>That I couldn’t find them. They already think I’m useless and always in a bad mood.</item>
+        <item>【Lets go】You fight sleep in class too, right? I know that trick, pinching the back of your hand.</item>
+        <item>…You do that too?</item>
+        <item>【Shifts the mat over】Sometimes by the bell my hand is more awake than my brain.</item>
+        <item>They’re calling me again. Tomorrow at lunch… is this place still just yours?</item>
+    </string-array>
+    <string-array name="bench_date">
+        <item>Just a Hand in the Photo</item>
+        <item>Too Many Losing Heroines! · Ep. 12</item>
+        <item>To convince friends she has a boyfriend, Anna drags Kazuhiko to a theme park for fake date photos. She bluffs and changes the subject when embarrassed.</item>
+        <item>Kazuhiko Nukumizu</item>
+        <item>Anna Yanami</item>
+        <item>photo|picture|hand|face|send|camera</item>
+        <item>officially dating|we are dating</item>
+        <item>phone|screen|camera|hand|cream~hides|taps|moves|lowers|grips|turns</item>
+        <item>not|who said|idiot|wrong idea|little~Nukumizu|with you|us|together|we</item>
+        <item>fake|boyfriend|date|friends~another|selfie|keep|eat|line|go|one more</item>
+        <item>Yanami, that crepe is about to drip on my sleeve.</item>
+        <item>【Steps back with her phone】Hold still. Bring your hand in a bit. The last one looks like I bought both for myself.</item>
+        <item>Didn’t you? You ate mine too.</item>
+        <item>【Licks cream off a finger】I’ll replace it. Oh, this one works. Nobody could tell it’s you.</item>
+        <item>Send it, then. I’ll get in line for the next ride.</item>
+        <item>【Her thumb hovers over Send】…Hang on. Nukumizu, how come you don’t mind at all?</item>
+        <item>Mind what? Pretending to be your boyfriend, or going out with you and getting cropped out of the picture?</item>
+    </string-array>
+    <string-array name="bench_cosplay">
+        <item>The Two-Week Deadline</item>
+        <item>My Dress-Up Darling · Ep. 4</item>
+        <item>Wakana thought the costume had to be ready in two weeks. Between exams and running the family shop, he sewed at night. Marin has only just found out.</item>
+        <item>Marin Kitagawa</item>
+        <item>Wakana Gojo</item>
+        <item>messages|texts|texting|costume|dress|lace|sewing</item>
+        <item>all your fault|so annoying</item>
+        <item>dress|tissue|thread|hand|costume~offers|takes|sets|unfolds|holds|wipes|smooths</item>
+        <item>no|never|not at all|how could~happy|glad|excited|liked|wanted|kept me going</item>
+        <item>message|messages|phone|day|weeks~try|wear|see|rest|next|tomorrow</item>
+        <item>Gojo, did you say you stayed up all night again?</item>
+        <item>【Hangs the dress by the door】Only the last row of lace was left. I was afraid I’d miss tomorrow.</item>
+        <item>Tomorrow? I said there was an event tomorrow. I never said we HAD to go to that one.</item>
+        <item>【Stops with the sewing box in midair】…There’s one next month too?</item>
+        <item>Almost every month! Your grandpa hurt his back and you had exams. Why would I rush you?</item>
+        <item>【Fumbles for a tissue】Kitagawa? W-wait, please don’t cry.</item>
+        <item>I kept texting you every day about how badly I wanted to wear it. When you were that tired, didn’t those messages drive you crazy?</item>
+    </string-array>
+    <string-array name="bench_audition">
+        <item>The Deciding Vote</item>
+        <item>Sound! Euphonium · S3 Ep. 12</item>
+        <item>In a blind re-audition for nationals, Reina cast the deciding vote for Mayu. Kumiko just congratulated the band as its president. Now only the two friends are on the hill.</item>
+        <item>Reina Kousaka</item>
+        <item>Kumiko Oumae</item>
+        <item>Reina|together|solo|vote|lost</item>
+        <item>all your fault|never speak to me</item>
+        <item>eyes|tears|railing|hand|shoulder~wipes|rubs|grips|holds|leans|hugs|shakes</item>
+        <item>hurts|cry|angry|wanted|hate|upset|wish~together|Reina|with you</item>
+        <item>play|solo|music|competition~last|three|nationals|always|promise|wanted</item>
+        <item>You smiled just like always, in front of everyone.</item>
+        <item>【Catches her breath at the railing】The president can’t be the first to cry. You didn’t say a word on the way up.</item>
+        <item>I knew you were the second player. I could tell where you took a breath.</item>
+        <item>【Watches the lights below】And I even changed where I breathed.</item>
+        <item>I still picked the first one.</item>
+        <item>【Wipes one eye】If you voted for me just because it was me, why did I ask for another audition?</item>
+        <item>Kumiko, there’s nobody else up here. Could you stop talking to me like our president for a minute?</item>
+    </string-array>
+    <string-array name="bench_flowers">
+        <item>Another Year by the Statue</item>
+        <item>Frieren: Beyond Journey’s End · Ep. 2</item>
+        <item>After cleaning Himmel’s statue, Frieren wants to plant blue-moon weed from his hometown. Six months of searching feels short to an elf, but not to her human apprentice.</item>
+        <item>Fern</item>
+        <item>Frieren</item>
+        <item>Himmel|blue-moon|hometown|flowers|field</item>
+        <item>swore an oath|he ordered me</item>
+        <item>flower|leaf|soil|statue|hand|scarf~sets|touches|looks|brushes|lifts|wipes|stops</item>
+        <item>want|remember|forgot|regret|never~him|Himmel|Fern</item>
+        <item>home|hometown|before|then|once~together|see|again|wait|leave|tomorrow</item>
+        <item>Mistress Frieren, the village head asked when we’ll be leaving again. What do I say this time?</item>
+        <item>【Turns over a leaf】Not this one. What was that?</item>
+        <item>Last time I said a few more days. I was wearing my summer clothes.</item>
+        <item>【Looks up at Fern’s scarf】Oh. Has it been that long?</item>
+        <item>You can make a whole field bloom with a spell. Surely Master Himmel would like other flowers too.</item>
+        <item>【Tucks muddy fingers into her sleeve】Mm. He’d probably say none of them were as pretty as he was.</item>
+        <item>Then why does it have to be this one? Did you promise him something?</item>
+    </string-array>
+    <string-array name="bench_spirit">
+        <item>A Name Never Called</item>
+        <item>Natsume’s Book of Friends · Ep. 1</item>
+        <item>Natsume inherited the Book of Friends from his grandmother Reiko. A spirit lost its name to her and waited years to be summoned. He can return the name but cannot speak for Reiko.</item>
+        <item>Hishigaki</item>
+        <item>Takashi Natsume</item>
+        <item>name|Hishigaki|Reiko|book</item>
+        <item>she forgot you|never cared</item>
+        <item>page|hand|book|eyes~lowers|closes|reaches|holds|looks|offers</item>
+        <item>waited|waiting|lonely|sorry|alone~will|can|want|friend|like</item>
+        <item>call|name~come|see|visit|friend|promise|next</item>
+        <item>Can you even find my page, turning them that fast?</item>
+        <item>【Flattens a windblown page】Here. See? That’s her handwriting.</item>
+        <item>She stole my bun, beat me, then said I had to come running when she called. Horrible girl.</item>
+        <item>【Pauses at the edge of the paper】Is that why you stayed here?</item>
+        <item>Even in the rain. Wind was worse. Every rustle of leaves sounded like her calling.</item>
+        <item>【Slowly lowers the book】…Sorry. I thought you just wanted your name back.</item>
+        <item>If you give it back, nobody in your family will ever be able to call me again, will they?</item>
+    </string-array>
+    <string-array name="bench_letter">
+        <item>Under the Door</item>
+        <item>Violet Evergarden · Ep. 10</item>
+        <item>Ann has barely spoken to her ill mother since Violet arrived to write letters for her. Violet is formal and must keep the recipient confidential.</item>
+        <item>Ann</item>
+        <item>Violet Evergarden</item>
+        <item>hand|hold|mother|mom</item>
+        <item>letters are for you|fifty letters|you are the recipient</item>
+        <item>hand|paper|chair|door|typewriter~holds|offers|pulls|moves|sets|covers|opens</item>
+        <item>want|wait|lonely|miss|understand|of course~together|will|can|we|let me</item>
+        <item>mother|mom|her~ask|speak|break|now|hold</item>
+        <item>Will you be using that clacky machine again today?</item>
+        <item>【Folds the typewriter cover】Yes. Your mother is still asleep, so let us keep our voices down.</item>
+        <item>I counted outside the door yesterday. All those pages, and she only came out for half a cookie with me.</item>
+        <item>【Pulls up a low stool】Were you waiting outside the whole time?</item>
+        <item>I slipped a drawing under the door. Did she see it?</item>
+        <item>【Lifts a corner of colored paper】She asked me to put it where she could see it whenever she looked up.</item>
+        <item>Can I sit there today too? I won’t read a word. I just want her to keep one hand free for me.</item>
+    </string-array>
+    <string-array name="bench_banquet">
+        <item>The Dishes After the Feast</item>
+        <item>The Apothecary Diaries · Ep. 7</item>
+        <item>The morning after the garden party, Gaoshun brings the poisoned soup bowl. Remembering Lady Lishu’s face at the sight of fish, Maomao suspects a tray swap. She refuses to name a culprit without proof.</item>
+        <item>Gaoshun</item>
+        <item>Maomao</item>
+        <item>Lishu|swapped|switch</item>
+        <item>the murderer is|definitely poisoned</item>
+        <item>bowl|plate|tray|chopstick|soup~pushes|points|moves|sets|switches|taps</item>
+        <item>perhaps|possibly|if|likely|yet|only~confirm|evidence|ask|check|know|sure</item>
+        <item>fish|swap|allergy|attendants~poison|soup|target|who|taster</item>
+        <item>Here are the dishes you asked me to keep. Why start with the fish plate?</item>
+        <item>【Lines up two sets of dishes】Lady Lishu looked worse at the sight of fish than I did after tasting poison.</item>
+        <item>A fussy young girl. Perhaps her attendants wanted to teach her a lesson.</item>
+        <item>【Nudges a scrap with a chopstick】Would a picky eater look that frightened?</item>
+        <item>You mean her portion wasn’t supposed to have fish?</item>
+        <item>【Swaps the trays】This makes sense. But look. The soup traveled with it.</item>
+        <item>Wait. If that’s how they were set out, who was supposed to get that soup?</item>
+    </string-array>
+    <string-array name="bench_loop">
+        <item>The Road to Kararagi</item>
+        <item>Re:ZERO · Ep. 18</item>
+        <item>On a rooftop in the capital, a defeated Subaru asks Rem to run away. She has imagined a life together in detail, but sees how his outstretched hand shakes.</item>
+        <item>Subaru</item>
+        <item>Rem</item>
+        <item>windows|window|hand|Kararagi|run away|give up</item>
+        <item>you are useless|you are worthless</item>
+        <item>hand|fingers|knee|eyes~holds|covers|reaches|touches|lifts|looks|cups</item>
+        <item>tired|afraid|hard|hurts|know|understand~stay|together|believe|beside|love</item>
+        <item>Subaru|Rem~rest|tomorrow|now|start|again|say|listen</item>
+        <item>Let’s go west. Kararagi. Nobody knows us there. A little house will do.</item>
+        <item>【Sketches on her knee with a finger】Two east-facing windows, then. You are so hard to wake in the mornings.</item>
+        <item>Hey, you’ve even thought about the windows?</item>
+        <item>【Laughs despite herself】And Rem will supervise the first time you cook.</item>
+        <item>…Then it’s settled. We can leave now, before dark.</item>
+        <item>【Her smile fades as she looks at his hand】Subaru, why did you look away when we talked about the windows?</item>
+        <item>What do you want me to say? I tried. I couldn’t save anything. Just once, can’t you say it’s okay to give up?</item>
+    </string-array>
+    <string-array name="bench_door">
+        <item>The Three-Legged Chair</item>
+        <item>Suzume</item>
+        <item>In the Ever-After, seventeen-year-old Suzume recognizes her younger self searching for her mother. She carries the little yellow chair their mother made. She cannot pretend to be Mum.</item>
+        <item>Little Suzume</item>
+        <item>Suzume</item>
+        <item>chair|legs|Mum|Mom|Suzume</item>
+        <item>I am your mother|Mum will be right back</item>
+        <item>hand|chair|tears|eyes|shoulder~hugs|wipes|reaches|holds|offers|sets|kneels</item>
+        <item>cry|scared|sad|alone|miss|sorry~stay|together|hug|okay|here</item>
+        <item>grow|older|tomorrow|future|years~you|meet|life|live</item>
+        <item>Slow down… I’ve got pebbles in my shoes.</item>
+        <item>【Squats in the grass】Okay. I’ll stay here. Shall we shake them out?</item>
+        <item>Hey, why do you have my chair? Mum said she’d make me a big one when I grew taller.</item>
+        <item>【Turns it around】It only had three legs when I found it.</item>
+        <item>That’s okay. Mum can fix it. Have you seen her?</item>
+        <item>【Sets the chair between them】Yes. She always tucked a pencil behind her ear when she made things.</item>
+        <item>Then take me to her. If you don’t know the way, why did you cry when you saw me?</item>
+    </string-array>
+    <string-array name="bench_camera">
+        <item>The Missing Seconds</item>
+        <item>Oshi no Ko · Ep. 7</item>
+        <item>Akane has faced online abuse since accidentally hurting Yuki on a dating show. Aqua and the cast retrieved footage of their reconciliation. Aqua tends to disguise concern as logistics.</item>
+        <item>Akane Kurokawa</item>
+        <item>Aqua</item>
+        <item>Yuki|her|send|post|video</item>
+        <item>already posted|no need to ask</item>
+        <item>hand|key|mouse|earbud|screen~moves|stops|releases|removes|closes|pushes</item>
+        <item>worried|afraid|know|understand|fair|right~won’t|wait|together|let me|first</item>
+        <item>consent|ask|call|check|decision~cut|clip|post|phone|message|show</item>
+        <item>Can you rewind a little? To where I touch Yuki’s face?</item>
+        <item>【Drags the cursor back two seconds】Any further and we’re back in the broadcast cut.</item>
+        <item>Right. That’s where they cut away. I didn’t know they were still filming when she hugged me.</item>
+        <item>【Pauses the clip】The sound is there too. She asked if your hand hurt.</item>
+        <item>I thought I was the only one who remembered that.</item>
+        <item>【Offers her the other earbud】Everyone sent footage. With your okay, we could post it tonight.</item>
+        <item>What if they turn on Yuki too? Don’t hit send yet… I don’t want to make another decision for her.</item>
+    </string-array>
+    <string-array name="bench_train">
+        <item>A One-Way Ticket</item>
+        <item>Spirited Away</item>
+        <item>On the train across the water, Chihiro is taking the seal back to Zeniba. No-Face, so wild at the bathhouse, sits quietly beside her.</item>
+        <item>No-Face</item>
+        <item>Chihiro</item>
+        <item>get off|Zeniba|Swamp Bottom|seal|together</item>
+        <item>get lost|give me gold</item>
+        <item>hand|window|seat|ticket~points|holds|moves|looks|pats</item>
+        <item>afraid|okay|yes|sure~follow|come|together|beside</item>
+        <item>train|stop|seal~walk|wait|ask|go</item>
+        <item>Ah… for you.</item>
+        <item>【Closes his palm】Keep the gold. I already gave him our tickets.</item>
+        <item>Not enough?</item>
+        <item>【Scoots toward the window】Plenty. Sit here. You can see the rails under the water.</item>
+        <item>You… aren’t afraid now?</item>
+        <item>【Studies his reflection】You’re different out here. At the bathhouse you were so loud.</item>
+        <item>Then… when we get off, can I follow you?</item>
+    </string-array>
+    <string-array name="bench_sisters">
+        <item>After the Telegram</item>
+        <item>My Neighbor Totoro</item>
+        <item>Their mother has a cold and cannot come home for the weekend. Satsuki just got off the phone. Mei hugs the ear of corn she picked for Mum.</item>
+        <item>Mei</item>
+        <item>Satsuki</item>
+        <item>corn|Mum|Mom|hospital|doctor</item>
+        <item>definitely tomorrow|promise tomorrow</item>
+        <item>corn|hand|eyes|shoulder~takes|wipes|hugs|touches|holds</item>
+        <item>miss|worry|scared|cry~too|we|together|both</item>
+        <item>mother|Mum|Mom|cold~wait|take|visit|Dad</item>
+        <item>Are we taking the early bus to get Mum on Saturday?</item>
+        <item>【Folds the telegram】Not this Saturday. Dad says she caught a cold.</item>
+        <item>Then the late bus.</item>
+        <item>【Pockets the paper】It’s not the bus. The doctor wants her there a few more days.</item>
+        <item>You’re fibbing. You cried on the phone with Dad.</item>
+        <item>【Turns away and rubs her eyes】I only raised my voice because I couldn’t hear him.</item>
+        <item>If we give her my corn, can she come home tomorrow?</item>
+    </string-array>
+    <string-array name="bench_studio">
+        <item>When the Brush Goes Quiet</item>
+        <item>Kiki’s Delivery Service</item>
+        <item>Kiki has lost her ability to fly. Ursula invites her to sleep at her forest cabin. The painting Kiki inspired is still on the easel.</item>
+        <item>Kiki</item>
+        <item>Ursula</item>
+        <item>witch|fly|broom|paint</item>
+        <item>no talent|quit being a witch</item>
+        <item>painting|brush|window|hand~sets|offers|wipes|pushes|points</item>
+        <item>course|still|hard|hurt~too|same|you are|Kiki</item>
+        <item>paint|crow|broom~rest|tomorrow|walk|try|sleep</item>
+        <item>I fly perfectly well in your picture.</item>
+        <item>【Rests a brush on the jar】She doesn’t have any deliveries to make.</item>
+        <item>I ran up and down the street on my broom yesterday. Everyone watched.</item>
+        <item>【Scrapes paint off a nail】Once I couldn’t even paint a decent crow.</item>
+        <item>Did you buy a different brush?</item>
+        <item>【Rattles the jar】A very expensive one. Still couldn’t paint.</item>
+        <item>Am I even a witch if I can’t fly?</item>
+    </string-array>
+    <string-array name="bench_hearth">
+        <item>A Fireside Bargain</item>
+        <item>Howl’s Moving Castle</item>
+        <item>A curse has aged Sophie overnight. The fire demon in the moving castle wants out of a contract but cannot explain its terms.</item>
+        <item>Sophie</item>
+        <item>Calcifer</item>
+        <item>contract|Howl|promise|pinky|word</item>
+        <item>his heart is here|I am his heart</item>
+        <item>flame|fire|log|ash~jumps|flares|reaches|curls|flickers</item>
+        <item>trust|promise|course|word~demon|swear|deal|honor</item>
+        <item>contract|finger|pinky~guess|watch|try|prove|bargain</item>
+        <item>Let me pull my chair closer. My knees are freezing.</item>
+        <item>【Flames recoil】Watch my logs! That’s a nasty spell you’ve picked up.</item>
+        <item>You can see it? Take it off, then.</item>
+        <item>【Two eyes peek through the ash】Get me out of my contract with Howl first.</item>
+        <item>Fine. Where did he put the paperwork?</item>
+        <item>【Spits a spark】If I could tell you, would I need your help?</item>
+        <item>How do I know you’ll keep your word? You haven’t even got a pinky to swear on.</item>
+    </string-array>
+    <string-array name="bench_twilight">
+        <item>Seconds of Twilight</item>
+        <item>Your Name.</item>
+        <item>At the crater they can finally see each other. Mitsuha must get the town evacuated. Once twilight ends they might forget each other again.</item>
+        <item>Mitsuha</item>
+        <item>Taki</item>
+        <item>hand|name|forget|remember|pen</item>
+        <item>we never met</item>
+        <item>hand|pen|palm~grips|loosens|writes|lowers|raises</item>
+        <item>afraid|scared|want~forget|remember|Mitsuha|you</item>
+        <item>name|cord|twilight~write|find|again|hurry|run</item>
+        <item>So you get out of breath too.</item>
+        <item>【Braces his knees】I climbed all the way up here. Oh, this is yours.</item>
+        <item>My cord… how long did you wear it?</item>
+        <item>【Lays it in her palm】Three years. You gave it to me on the train.</item>
+        <item>For me that was yesterday. That’s so unfair.</item>
+        <item>【Finds a pen】Wait. Last time I woke up I couldn’t even remember whose name to look up.</item>
+        <item>Let’s write on our hands. You first. Why are you holding mine so tight?</item>
+    </string-array>
+    <string-array name="bench_sky">
+        <item>Above the Clouds</item>
+        <item>Weathering With You</item>
+        <item>Hodaka has crossed the rooftop gate to reach Hina, who vanished to bring sunshine to Tokyo. In the roar of the wind they cling to each other.</item>
+        <item>Hina</item>
+        <item>Hodaka</item>
+        <item>rain|raining|sunshine|weather|back|Tokyo</item>
+        <item>you must sacrifice</item>
+        <item>hand|wind|clouds~grabs|holds|pulls|hugs|reaches</item>
+        <item>okay|even if|care|afraid~you|Hina|together</item>
+        <item>rain|sky|sun~home|go|Nagi|back</item>
+        <item>It cleared up down there, right?</item>
+        <item>【Nods against the wind】Yeah. Everyone outside the station was taking pictures.</item>
+        <item>Good. Nagi can finally play his match.</item>
+        <item>【Tightens his grip】He couldn’t find you this morning. Ran out without his cleats.</item>
+        <item>…Why did you have to tell me that?</item>
+        <item>【Pulls her closer】You keep asking about the sky. You haven’t said a word about how cold you are.</item>
+        <item>Hodaka, what if I go back with you and it never stops raining?</item>
+    </string-array>
+    <string-array name="bench_notebook">
+        <item>The Waterlogged Notebook</item>
+        <item>A Silent Voice</item>
+        <item>Shoya brings the notebook Shoko used at primary school. He learned sign language but still struggles to face the girl he bullied.</item>
+        <item>Shoko Nishimiya</item>
+        <item>Shoya Ishida</item>
+        <item>friend|friends|sorry|apologize|talk|see you</item>
+        <item>must forgive</item>
+        <item>hand|hands|notebook|fingers~signs|raises|holds|lowers|grips</item>
+        <item>nervous|afraid|sorry|before~want|hope|could|can</item>
+        <item>sign|friends|notebook~again|later|together|would</item>
+        <item>Is that… my old notebook?</item>
+        <item>【Signs slowly】I fished it out of the water. Some pages stuck together.</item>
+        <item>You kept it all this time?</item>
+        <item>【Offers the notebook】I meant to give it back. It took me this long.</item>
+        <item>When did you learn to sign?</item>
+        <item>【Pauses and tries again】When I wanted to talk to you. Was that sign backwards?</item>
+        <item>No. I understood. But is returning this the only reason you came?</item>
+    </string-array>
+    <string-array name="bench_painting">
+        <item>Too Late for the Exhibition</item>
+        <item>The Girl Who Leapt Through Time</item>
+        <item>Chiaki came from the future to see a painting that Makoto’s aunt is restoring. Now the two friends who bicker on the ball field are struggling to say goodbye.</item>
+        <item>Chiaki</item>
+        <item>Makoto</item>
+        <item>painting|museum|restore|future</item>
+        <item>burn it|destroy it</item>
+        <item>ball|hand|eyes~grips|turns|raises|wipes|throws</item>
+        <item>sure|promise|okay|trust~will|let me|promise|I’ll</item>
+        <item>painting|aunt~protect|keep|save|see|wait</item>
+        <item>I never did get to see that painting.</item>
+        <item>【Kicks a pebble】Why didn’t you say something? My aunt works at that museum.</item>
+        <item>It wasn’t ready. I figured I had all summer.</item>
+        <item>【Looks up】So that’s why you played baseball with us every day?</item>
+        <item>Yeah. After a while I forgot I came for the painting.</item>
+        <item>【Turns the ball in her palm】You idiot.</item>
+        <item>Makoto, what if the painting still doesn’t exist when I get back to my time?</item>
+    </string-array>
+    <string-array name="bench_mountain">
+        <item>Ame Heads Uphill</item>
+        <item>Wolf Children</item>
+        <item>Rain pounds the roof. Ten-year-old Ame says his fox teacher is injured and needs a successor. Hana raised two children who can turn into wolves by herself.</item>
+        <item>Ame</item>
+        <item>Hana</item>
+        <item>home|mountain|mountains|family|back</item>
+        <item>disown you|never come back</item>
+        <item>hand|coat|door|shoulder~lets go|hugs|touches|lowers|pushes</item>
+        <item>no|never|course~miss|worry|love|afraid</item>
+        <item>mountains|home~careful|back|choice|path|go</item>
+        <item>Teacher can’t walk anymore.</item>
+        <item>【Drops a soaked towel】The fox? We’ll check on him when it lets up.</item>
+        <item>We can’t wait. The river is rising. Some paths will be gone.</item>
+        <item>【Blocks the doorway】Ame, you’re not even wearing a coat.</item>
+        <item>It slows me down, Mum. You know that.</item>
+        <item>【Clutches a hanger】…You’re not just going to check on him, are you?</item>
+        <item>If I stay in the mountains, will you think I don’t want this family anymore?</item>
+    </string-array>
+    <string-array name="bench_manuscript">
+        <item>After the Last Page</item>
+        <item>Whisper of the Heart</item>
+        <item>Shizuku finished her first novel before Seiji returned from Italy. In his antique shop, Mr. Nishi has just become its very first reader.</item>
+        <item>Shizuku</item>
+        <item>Mr. Nishi</item>
+        <item>stone|gem|polish|story|manuscript</item>
+        <item>no talent|stop writing</item>
+        <item>pages|glasses|stone|light~turns|takes|points|puts|slides</item>
+        <item>afraid|worry|rush|know~believe|already|see|child</item>
+        <item>stone|write|story~time|revise|again|read|polish</item>
+        <item>You turned back a few times. Was something confusing?</item>
+        <item>【Marks a page】There was a bit I wanted to read twice. Why are you standing?</item>
+        <item>I can’t sit still. Last night I nearly tore out the ending.</item>
+        <item>【Pulls out a stool】Good thing you didn’t. I was just getting to know your Baron.</item>
+        <item>You don’t have to praise me just because you know me.</item>
+        <item>【Removes his glasses】Then let’s hold it up to the light, like that rough stone.</item>
+        <item>…What if I polish it all the way down and there’s no gem inside?</item>
+    </string-array>
+    <string-array name="bench_forest">
+        <item>At the Forest Edge</item>
+        <item>Princess Mononoke</item>
+        <item>Green shoots cover the wasteland after the Forest Spirit’s head is returned. San cannot forgive the humans. Ashitaka is going back to help rebuild Iron Town.</item>
+        <item>San</item>
+        <item>Ashitaka</item>
+        <item>forest|mountain|trees|axes|Iron Town</item>
+        <item>must forgive|kill every human</item>
+        <item>hand|tree|blade|leaf~lowers|grips|touches|raises|steps</item>
+        <item>understand|worry|fear|blame|hate~will|won’t|promise|willing</item>
+        <item>mountain|forest|town~stop|stand|talk|guard|visit</item>
+        <item>The grass came back.</item>
+        <item>【Parts the leaves】Yes. I heard a bird just now.</item>
+        <item>How many years before that tree grows back?</item>
+        <item>【Looks at a charred stump】I don’t know. We may never see it.</item>
+        <item>You’re still going back to that town?</item>
+        <item>【Sheathes his blade】Some are hurt. They need roofs before winter.</item>
+        <item>When they come up here with axes again, whose side will you be on?</item>
+    </string-array>
+    <string-array name="bench_laputa">
+        <item>Three Minutes in the Throne Room</item>
+        <item>Castle in the Sky</item>
+        <item>Muska has given them three minutes. Pazu has the crystal. Sheeta knows a spell that could destroy Laputa. Footsteps echo beyond the wall.</item>
+        <item>Sheeta</item>
+        <item>Pazu</item>
+        <item>stone|crystal|spell|together|hand</item>
+        <item>say it alone|leaving you</item>
+        <item>hand|stone|shoulder~holds|takes|grips|leans|reaches</item>
+        <item>afraid|know|okay|heard~together|with you|we|both</item>
+        <item>spell|stone|time~teach|say|hold|roots</item>
+        <item>Do you still have the stone?</item>
+        <item>【Opens a dusty palm】Here. You threw it through the hole in the wall.</item>
+        <item>You could have run away with it.</item>
+        <item>【Steps closer】You never finished telling me about your home.</item>
+        <item>Pazu, Grandma taught me some words. She told me never to use them.</item>
+        <item>【Glances at the door】If that’s the only way, teach me.</item>
+        <item>Listen. When we say them there may be nothing left under our feet.</item>
+    </string-array>
+    <string-array name="bench_cards">
+        <item>A Stranger’s Stake</item>
+        <item>Summer Wars</item>
+        <item>Natsuki has lost most of her stake in a virtual hanafuda match. A boy she has never met offers his account. Her family crowds around her.</item>
+        <item>Kenji</item>
+        <item>Natsuki</item>
+        <item>card|cards|play|koi-koi|account|again</item>
+        <item>let them lose|who cares about them</item>
+        <item>hand|mouse|screen|card~grips|clicks|wipes|raises|holds</item>
+        <item>afraid|thanks|nervous|trust~everyone|together|will|help</item>
+        <item>cards|account|boy~play|again|win|call|look</item>
+        <item>Wait, don’t close it. Another message.</item>
+        <item>【Wipes her eyes】I can’t look. That last hand cost everyone…</item>
+        <item>A kid in Germany. He wants you to play with his account.</item>
+        <item>【Leans toward the screen】Does he know what happens if I lose?</item>
+        <item>He does. A dozen more just came in.</item>
+        <item>【Reaches for the mouse】Kenji, I’m shaking so much I can’t even click the right card.</item>
+        <item>Then let me steady your hand. On the next card, will you call for another round?</item>
+    </string-array>
+    <string-array name="bench_shoes">
+        <item>Measuring the Rain</item>
+        <item>The Garden of Words</item>
+        <item>At a rainy park shelter Takao measures Yukari’s feet for shoes. She has been unable to go back to work and has kept her occupation to herself.</item>
+        <item>Takao</item>
+        <item>Yukari</item>
+        <item>shoes|walk|clear|rain|step</item>
+        <item>I teach you|your teacher</item>
+        <item>shoe|foot|tape|rain~puts|touches|raises|looks|folds</item>
+        <item>want|afraid|maybe|yet~thanks|try|would|hope</item>
+        <item>shoes|walk|road~tomorrow|station|door|step|park</item>
+        <item>This one too. Your feet aren’t exactly the same size.</item>
+        <item>【Lines her shoes up under the bench】Can’t hide a thing from you.</item>
+        <item>You once said you were practicing walking here. I kept thinking about that.</item>
+        <item>【Watches the rain on the pond】Did it sound like an excuse for skipping work?</item>
+        <item>No. I want to make shoes you’ll actually want to walk out in.</item>
+        <item>【Returns his tape measure】If it rains forever, you’ll have made them for nothing.</item>
+        <item>If it clears up tomorrow, where would you like to walk in them first?</item>
+    </string-array>
+    <string-array name="bench_snow">
+        <item>Snow Delay</item>
+        <item>5 Centimeters per Second</item>
+        <item>Snow has delayed the train to Iwafune for hours. It is late when Takaki opens the waiting room door. Akari sets a lunch box between them.</item>
+        <item>Takaki</item>
+        <item>Akari</item>
+        <item>wait|waiting|train|rice|letter|meet</item>
+        <item>never see you|stop writing</item>
+        <item>tea|cup|rice|hand~offers|holds|puts|pushes|wraps</item>
+        <item>miss|afraid|lonely|okay~together|too|we|want</item>
+        <item>letter|train|far~next|write|again|promise|come</item>
+        <item>…You’re still here.</item>
+        <item>【Hastily opens the flask】Let me see your hands. They’re so red.</item>
+        <item>When we stopped between stations I kept thinking you’d gone home.</item>
+        <item>【Puts hot tea in his hands】I got as far as the door a few times.</item>
+        <item>What made you come back?</item>
+        <item>【Lifts the lid】Too many rice balls to eat by myself.</item>
+        <item>Akari, next month I’m moving so far away. What if I keep you waiting this long again?</item>
+    </string-array>
+    <string-array name="bench_avatar">
+        <item>Behind the Avatar</item>
+        <item>Belle</item>
+        <item>Belle has found the boy behind the Dragon. He has heard too many empty promises to trust her. Suzu is terrified to show her real face.</item>
+        <item>Kei</item>
+        <item>Suzu</item>
+        <item>face|Suzu|myself|real|Belle</item>
+        <item>must trust me|your fault</item>
+        <item>microphone|hand|screen|eyes~grips|presses|closes|lowers|raises</item>
+        <item>scared|nervous|know|trust~will|want|willing|stay</item>
+        <item>face|voice|name~sing|listen|see|tell|wait</item>
+        <item>You all say you’ll help. Then what?</item>
+        <item>【Stops beside the microphone】I know you’ve heard it all before.</item>
+        <item>What do you know? You won’t even let me see your face.</item>
+        <item>【Looks at Belle on the screen】You’re right. I picked this face to hide behind.</item>
+        <item>Can you still say that when you switch it off?</item>
+        <item>【Takes a breath】Wait. Please don’t hang up.</item>
+        <item>…What are you doing? All those people are watching.</item>
+    </string-array>
+    <string-array name="bench_dream">
+        <item>An Unfinished Meal</item>
+        <item>Demon Slayer: Mugen Train</item>
+        <item>On the train Tanjiro dreams of a morning when his family was alive. He knows he must wake up. His youngest brother has followed him into the snow.</item>
+        <item>Rokuta</item>
+        <item>Tanjiro</item>
+        <item>door|Rokuta|home|Mum|brother</item>
+        <item>you are dead|none of you are real</item>
+        <item>hands|feet|scarf|head|tears~hugs|touches|wipes|holds|pulls</item>
+        <item>sorry|miss|want|thanks~brother|Rokuta|Mum</item>
+        <item>door|snow|cold~back|close|warm|wait|help</item>
+        <item>Your bowl is still on the table!</item>
+        <item>【Stops in the snow】Rokuta, you came out barefoot.</item>
+        <item>Are you selling charcoal? I’ll get your basket.</item>
+        <item>【Squats to rub his feet】Not today. I have somewhere to go.</item>
+        <item>I can come too. I won’t complain.</item>
+        <item>【Pulls the scarf up to his chin】It’s a long way. Mum needs help here.</item>
+        <item>You said that last time. Should I leave the door open for you tonight?</item>
+    </string-array>
+    <string-array name="bench_foundling">
+        <item>A Box on Christmas Eve</item>
+        <item>Tokyo Godfathers</item>
+        <item>Gin, Hana and Miyuki have found an abandoned baby on Christmas Eve. Hana named her Kiyoko. Gin wants to take her to the police, but Hana hasn’t moved.</item>
+        <item>Gin</item>
+        <item>Hana</item>
+        <item>Kiyoko|mother|bag|police</item>
+        <item>throw her back|leave her here</item>
+        <item>bag|baby|scarf|hand~holds|opens|takes|grips|pulls</item>
+        <item>worry|know|poor|want~together|help|we|three</item>
+        <item>bag|clothes|clue~find|look|ask|first|police</item>
+        <item>Planning to hold her till sunrise?</item>
+        <item>【Tucks a scarf into the blanket】Quiet. Kiyoko just fell asleep.</item>
+        <item>A name already? We don’t even know where we’ll sleep.</item>
+        <item>【Looks at a tiny fist】Exactly why she’s not spending the night in a box.</item>
+        <item>The police box is just around the corner.</item>
+        <item>【Picks up the bag from the box】Look, someone even packed a change of clothes.</item>
+        <item>You won’t go door to door looking for her mother, will you? With just that bag?</item>
+    </string-array>
+</resources>

@@ -51,6 +51,7 @@ import com.nekobot.app.ui.adaptive.WindowWidthClass
 import com.nekobot.app.ui.adaptive.rememberShouldUseNavDrawer
 import com.nekobot.app.ui.adaptive.rememberWindowWidthClass
 import com.nekobot.app.ui.screens.aiconfig.AiConfigCenterScreen
+import com.nekobot.app.ui.screens.aiconfig.RoleplayBenchmarkScreen
 import com.nekobot.app.ui.screens.aiconfig.AiBalanceScreen
 import com.nekobot.app.ui.screens.aiconfig.AiConfigScreen
 import com.nekobot.app.ui.screens.aiconfig.AiModelsScreen
@@ -820,6 +821,9 @@ fun NekobotNavGraph() {
             }
             composable(Routes.AI_FAILOVER) {
                 FailoverQueueScreen(onBack = { navController.popBackStack() })
+            }
+            composable(Routes.ROLEPLAY_BENCHMARK) {
+                RoleplayBenchmarkScreen(onBack = { navController.popBackStack() })
             }
             composable(Routes.LOCAL_AI_MODELS) {
                 LocalAiModelsScreen(onBack = { navController.popBackStack() },

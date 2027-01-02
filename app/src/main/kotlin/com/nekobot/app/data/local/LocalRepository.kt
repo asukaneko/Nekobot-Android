@@ -162,6 +162,8 @@ import com.nekobot.app.data.model.CharacterPreset
 import com.nekobot.app.data.model.GreetingOption
 import com.nekobot.app.data.model.GreetingProfileCodec
 import com.nekobot.app.data.model.CharacterLife
+import com.nekobot.app.data.model.BenchmarkModel
+import com.nekobot.app.data.model.BenchmarkScene
 import com.nekobot.app.data.model.LifeClock
 import com.nekobot.app.data.model.RoleplayScene
 import com.nekobot.app.data.local.db.LocalStateSnapshotEntity
@@ -16052,6 +16054,41 @@ ${AiOutputLanguage.directive()}
 
     private fun maskKeyValue(key: String): String =
         if (key.length <= 8) "****" else key.take(4) + "****" + key.takeLast(4)
+
+    // ==================== 角色扮演基准测试 ====================
+
+    internal val benchmarkStore by lazy {
+        BenchmarkStore(BenchmarkStore.path(requireNotNull(appContext).noBackupFilesDir, db.dbName))
+    }
+
+    internal suspend fun benchmarkModels() = aiModelDao.listAllStored()
+        .filter { it.enabled && it.purpose == "chat" }
+        .map { BenchmarkModel(it.id, it.name, it.model) }
+
+    internal suspend fun benchmarkReply(candidate: BenchmarkModel, scene: BenchmarkScene, tag: String) =
+        withContext(Dispatchers.IO) {
+            val model = requireNotNull(aiModelDao.getById(candidate.id))
+            require(model.enabled && model.purpose == "chat" && model.model == candidate.model)
+            val messages = scene.messages()
+            // 单模型队列保留限额、冷却和超时检查，不能让备用模型代答。
+            val execution = failoverCoordinator.execute(listOf(model), purpose = "chat") { chosen ->
+                aiClient.chatOnce(chosen, messages, requestTag = tag).also {
+                    it.error?.let { error -> throw FailoverHttpException(it.statusCode, error) }
+                }
+            }
+            val result = execution.value
+            val usage = resolveLocalTokenUsage(result.usage, messages, result.content)
+            appendTokenUsageRecord(
+                sessionId = "", model = model.name, actualModel = model.model,
+                inputTokens = usage.inputTokens, outputTokens = usage.outputTokens,
+                estimated = usage.estimated, durationMs = execution.actualDurationMs?.toDouble(),
+                cachedInputTokens = usage.cachedInputTokens, cacheWriteTokens = usage.cacheWriteTokens,
+                cacheReadPricePerMillion = model.cacheReadPrice, cacheWritePricePerMillion = model.cacheWritePrice,
+                timestamp = nowIsoTimestamp(), source = "roleplay_benchmark", purpose = TokenStatsManager.PURPOSE_UTILITY,
+                provider = model.provider, inputPricePerMillion = model.inputPrice, outputPricePerMillion = model.outputPrice
+            )
+            result.content.trim().also { require(it.isNotEmpty()) }
+        }
 
     // ==================== AI 模型余额查询 ====================
 

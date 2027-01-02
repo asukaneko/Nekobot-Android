@@ -1,6 +1,9 @@
 package com.nekobot.app.data.repository
 
 import com.nekobot.app.data.model.CharacterLife
+import com.nekobot.app.data.model.BenchmarkModel
+import com.nekobot.app.data.model.BenchmarkRound
+import com.nekobot.app.data.model.BenchmarkScene
 import com.nekobot.app.data.model.LifeJournal
 import com.nekobot.app.data.model.LifeClock
 import com.nekobot.app.data.model.RoleplayScene
@@ -1604,6 +1607,33 @@ class UnifiedRepository(
 
     suspend fun testLocalModel(model: LocalAiModelEntity) =
         if (isLocal) local.testModel(model) else null
+
+    internal suspend fun benchmarkModels() = if (isLocal) local.benchmarkModels() else emptyList()
+
+    internal suspend fun drawBenchmark(pool: List<BenchmarkScene>, blind: Boolean) = withContext(Dispatchers.IO) {
+        check(isLocal)
+        local.benchmarkStore.draw(pool, blind)
+    }
+
+    internal suspend fun benchmarkReply(model: BenchmarkModel, scene: BenchmarkScene, tag: String): String {
+        check(isLocal)
+        return local.benchmarkReply(model, scene, tag)
+    }
+
+    internal suspend fun benchmarkHistory() = withContext(Dispatchers.IO) {
+        check(isLocal)
+        local.benchmarkStore.history()
+    }
+
+    internal suspend fun saveBenchmark(round: BenchmarkRound) = withContext(Dispatchers.IO) {
+        check(isLocal)
+        local.benchmarkStore.save(round)
+    }
+
+    internal suspend fun clearBenchmark() = withContext(Dispatchers.IO) {
+        check(isLocal)
+        local.benchmarkStore.clear()
+    }
 
     fun modelCapabilityReport(modelId: String) = local.modelCapabilityReport(modelId)
     fun cancelModelCapabilityProbe(requestTag: String) = local.cancelModelCapabilityProbe(requestTag)
