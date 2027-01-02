@@ -35,4 +35,13 @@ class ProviderLogoTest {
             providerLogoAsset("doubao", null, null).endsWith("/doubao-dark.svg")
         )
     }
+
+    @Test
+    fun `moss logos resolve from provider url and model names`() {
+        assertTrue(providerLogoAsset("moss", null, null).endsWith("/moss.svg"))
+        assertTrue(providerLogoAsset("moss", "https://api.moss.cn/v1", null).endsWith("/moss.svg"))
+        assertTrue(providerLogoAsset(null, "https://api.moss.cn/v1", null).endsWith("/moss.svg"))
+        assertTrue(providerLogoAsset(null, null, "moss-tts-2.0-flash-preview").endsWith("/moss.svg"))
+        assertTrue(providerLogoAsset(null, null, "moss-live-1.1").endsWith("/moss.svg"))
+    }
 }
