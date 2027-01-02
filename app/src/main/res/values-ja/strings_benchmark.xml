@@ -52,6 +52,8 @@
     <string name="bench_short">短編</string>
     <string name="bench_metric">評価項目</string>
     <string name="bench_scene">シーン</string>
+    <string name="bench_hide_context">前の会話を閉じる</string>
+    <string name="bench_show_context">前の会話を表示</string>
     <string name="bench_help">採点方法</string>
     <string-array name="bench_archived_titles">
         <item>霧の港の救助</item>

@@ -52,6 +52,8 @@
     <string name="bench_short">Short</string>
     <string name="bench_metric">Metric</string>
     <string name="bench_scene">Scene</string>
+    <string name="bench_hide_context">Hide earlier lines</string>
+    <string name="bench_show_context">Show earlier lines</string>
     <string name="bench_help">Scoring</string>
     <string-array name="bench_archived_titles">
         <item>Fogbound rescue</item>

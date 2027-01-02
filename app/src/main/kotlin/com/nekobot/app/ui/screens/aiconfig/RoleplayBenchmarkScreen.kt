@@ -1,6 +1,7 @@
 package com.nekobot.app.ui.screens.aiconfig
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material3.*
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,6 +44,7 @@ import com.nekobot.app.ui.components.NekoPrimaryAction
 import com.nekobot.app.ui.components.NekoSegmentedControl
 import com.nekobot.app.ui.components.NekoSheet
 import com.nekobot.app.ui.components.NekoSheetHeader
+import com.nekobot.app.ui.components.chatBubbleShape
 import java.util.Locale
 
 private val BenchmarkRule.label get() = when (this) {
@@ -402,6 +406,85 @@ private fun Ranking(
     }
 }
 
+private val openingAction = Regex("""^【[^【】\r\n]+】""")
+
+@Composable
+private fun DialogueText(text: String, modifier: Modifier = Modifier) {
+    val line = text.trimStart()
+    val action = openingAction.find(line)?.value
+    val speech = if (action == null) text else line.removePrefix(action).trimStart()
+    val colors = MaterialTheme.colorScheme
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (action != null) {
+            Text(action, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface.copy(alpha = 0.72f))
+        }
+        if (speech.isNotBlank()) {
+            val body = MaterialTheme.typography.bodyLarge
+            Text(speech, style = body, lineHeight = body.fontSize * 1.65f, color = colors.onSurface)
+        }
+    }
+}
+
+@Composable
+private fun SceneTurn(scene: BenchmarkScene, index: Int) {
+    val partner = scene.isPartner(index)
+    val align = if (partner) Alignment.End else Alignment.Start
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        horizontalAlignment = align,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            if (partner) scene.partner else scene.character, Modifier.padding(horizontal = 6.dp),
+            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+            color = if (partner) colors.onSurface else colors.secondary
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.88f).wrapContentWidth(align),
+            shape = chatBubbleShape(isUser = partner),
+            color = if (partner) colors.primaryContainer else colors.surface,
+            border = if (partner) null else BorderStroke(1.dp, colors.outline)
+        ) {
+            DialogueText(scene.dialogue[index], Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+        }
+    }
+}
+
+@Composable
+private fun SceneConversation(scene: BenchmarkScene, reveal: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by rememberSaveable(scene.id) { mutableStateOf(true) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().background(colors.surfaceVariant, MaterialTheme.shapes.large).padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(Icons.Filled.AutoStories, null, Modifier.size(20.dp), tint = colors.secondary)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val body = MaterialTheme.typography.bodyMedium
+                Text(scene.setting, style = body, lineHeight = body.fontSize * 1.6f)
+                if (reveal) Hint(stringResource(R.string.bench_inspiration, scene.inspiration))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            HorizontalDivider(Modifier.weight(1f))
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(stringResource(if (expanded) R.string.bench_hide_context else R.string.bench_show_context),
+                    color = colors.onSurfaceVariant)
+                Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            }
+            HorizontalDivider(Modifier.weight(1f))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // 收起时保留最后一句，方便与两条候选回复对照。
+            val first = if (expanded) 0 else scene.dialogue.lastIndex
+            for (i in first..scene.dialogue.lastIndex) SceneTurn(scene, i)
+        }
+    }
+}
+
 @Composable
 private fun Dialogue(vm: RoleplayBenchmarkViewModel, reveal: Boolean) {
     val index = vm.sceneIndex
@@ -421,26 +504,27 @@ private fun Dialogue(vm: RoleplayBenchmarkViewModel, reveal: Boolean) {
         Text(scene.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Hint("${index + 1} / ${vm.scenes.size}")
     }
-    if (reveal) Hint(stringResource(R.string.bench_inspiration, scene.inspiration))
-    GlassCard(Modifier.fillMaxWidth()) {
-        Hint(scene.setting)
-        HorizontalDivider(Modifier.padding(vertical = 10.dp))
-        scene.dialogue.forEachIndexed { i, line ->
-            val partner = scene.isPartner(i)
-            val speaker = if (partner) scene.partner else scene.character
-            if (i > 0) Spacer(Modifier.height(8.dp))
-            Text("$speaker · $line", color = if (partner) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.primary)
-        }
-    }
+    SceneConversation(scene, reveal)
+    HorizontalDivider(Modifier.padding(vertical = 8.dp))
     val vote = vm.votes[scene.id]
     if (reveal && vote != null) Text(stringResource(vote.label), fontWeight = FontWeight.SemiBold)
     pair.forEachIndexed { side, reply ->
-        GlassCard(Modifier.fillMaxWidth()) {
-            val letter = if (side == 0) "A" else "B"
-            Text(if (reveal) "$letter  ·  ${reply.model.name}  ${reply.model.model}" else "$letter  ·  ${scene.character}",
-                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
-            Text(if (reveal) reply.content else reply.masked(vm.selected), Modifier.padding(vertical = 12.dp))
+        GlassCard(Modifier.fillMaxWidth(), containerColor = MaterialTheme.colorScheme.surface,
+            borderWidth = 1, borderColor = MaterialTheme.colorScheme.outline) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.sizeIn(minWidth = 32.dp, minHeight = 32.dp)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    Text(if (side == 0) "A" else "B", style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(if (reveal) reply.model.name else scene.character, style = MaterialTheme.typography.titleMedium)
+                    if (reveal && reply.model.model != reply.model.name) Hint(reply.model.model)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            DialogueText(if (reveal) reply.content else reply.masked(vm.selected))
             if (reveal) {
                 var expanded by rememberSaveable { mutableStateOf(false) }
                 TextButton({ expanded = !expanded }) {

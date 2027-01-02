@@ -52,6 +52,8 @@
     <string name="bench_short">단문</string>
     <string name="bench_metric">평가 항목</string>
     <string name="bench_scene">장면</string>
+    <string name="bench_hide_context">이전 대화 접기</string>
+    <string name="bench_show_context">이전 대화 펼치기</string>
     <string name="bench_help">채점 방식</string>
     <string-array name="bench_archived_titles">
         <item>안개 항구 구조</item>

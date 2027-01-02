@@ -52,6 +52,8 @@
     <string name="bench_short">短對話</string>
     <string name="bench_metric">評分項目</string>
     <string name="bench_scene">情境</string>
+    <string name="bench_hide_context">收合前文</string>
+    <string name="bench_show_context">展開前文</string>
     <string name="bench_help">評分說明</string>
     <string-array name="bench_archived_titles">
         <item>霧港救援</item>
